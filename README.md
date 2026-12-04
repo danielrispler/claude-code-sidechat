@@ -13,8 +13,6 @@ The `sidechat` plugin opens a side window for a live Claude Code session. It mir
 /plugin install sidechat --marketplace danielrispler/claude-code-sidechat
 ```
 
-The repo is private while v1 is built, so this works only for accounts with access.
-
 ## Docs
 
 - [SPEC.md](docs/sidechat/SPEC.md): the v1 spec
