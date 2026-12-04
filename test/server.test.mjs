@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import http from 'node:http'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { startFakeOpenAI } from './fake-openai.mjs'
-import { configDir, launchCommands, writePrivateFile } from '../server/platform.mjs'
+import { argumentsFit, configDir, launchCommands, shimRefusal, writePrivateFile } from '../server/platform.mjs'
 
 const api = await startFakeOpenAI()
 test.after(() => api.close())
@@ -74,7 +74,7 @@ async function watch(s) {
   const find = async (check, what) => {
     const end = Date.now() + 6000
     while (Date.now() < end) {
-      for (const frame of raw.split('\n\n')) {
+      for (const frame of raw.split('\n\n').slice(0, -1)) { // complete frames only
         if (!frame.startsWith('event: msg\n')) continue
         const m = JSON.parse(frame.slice(frame.indexOf('data: ') + 6))
         if (check(m)) return { msg: m, raw }
@@ -258,6 +258,152 @@ test('nothing to fork falls back to claude-haiku with the transcript', async () 
     const call = s.lines.find(l => l.type === 'haiku')
     assert.match(call.prompt, /OLDEST-PART[\s\S]*NEWEST-PART/, 'the whole session, in the messages')
   } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+// CLI engine profiles, in their own section of the config file.
+const STUB_CLI = join(here, 'stub-cli.mjs')
+const CLI_PROFILES = {
+  piped: { command: process.execPath, args: [STUB_CLI], promptVia: 'stdin', label: 'Stub CLI' },
+  filed: { command: process.execPath, args: [STUB_CLI, '--file', '{promptFile}'] },
+  argued: { command: process.execPath, args: [STUB_CLI, '--prompt={prompt}'] },
+}
+// `inspect(s)` runs while the server is still up.
+const askCli = async (engine, question, transcript = SESSION, inspect = () => {}) => {
+  const s = await start({ settings: { cliProfiles: CLI_PROFILES, askEngine: engine } })
+  const w = await watch(s)
+  try {
+    await post(s, '/transcript', { messages: transcript })
+    await post(s, '/ask', { question, scope: 'last' })
+    const { msg, raw } = await w.until('answer')
+    inspect(s)
+    return { s, msg, raw }
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+}
+const isScratch = (s, cwd) => cwd.startsWith(join(realpathSync(s.tmp), 'sidechat-')) && !cwd.startsWith(join(here, '..'))
+
+test('a CLI engine gets the whole prompt on stdin, NUL bytes stripped, run from an empty scratch dir', async () => {
+  const { s, msg, raw } = await askCli('piped', 'what\0 happened?')
+  const got = JSON.parse(msg.text)
+  assert.ok(isScratch(s, got.cwd), `runs in a scratch dir of the server's temp folder, not ${got.cwd}`)
+  assert.deepEqual(got.files, [], 'the scratch dir is empty')
+  assert.match(got.stdin, /tutor[\s\S]*NEWEST-PART[\s\S]*what happened\?/i, 'instruction, context and question in one prompt')
+  assert.doesNotMatch(got.stdin, /\0/)
+  assert.equal(msg.meta.engine, 'Stub CLI')
+  assert.equal(msg.meta.claudeQuota, 0)
+  assert.match(raw, /"kind":"notice"/, 'first use shows the responsibility notice')
+})
+
+test('a CLI engine gets the prompt in a {promptFile} inside its scratch dir', async () => {
+  const { s, msg } = await askCli('filed', 'what happened?')
+  const got = JSON.parse(msg.text)
+  assert.ok(isScratch(s, got.cwd))
+  assert.deepEqual(got.files, ['prompt.txt'], 'only the prompt file')
+  assert.equal(basename(dirname(got.args[1])), basename(got.cwd), 'the file is in the scratch dir')
+  assert.match(got.file, /NEWEST-PART[\s\S]*what happened\?/)
+  assert.equal(got.stdin, '')
+  assert.equal(msg.meta.engine, 'filed', 'the id labels a profile with no label')
+})
+
+test('a CLI engine gets the prompt as a {prompt} argument, as one argument however it is quoted', async () => {
+  const question = 'what "happened" here? $(echo no) && `not a shell` \\'
+  const { msg } = await askCli('argued', question)
+  const got = JSON.parse(msg.text)
+  assert.equal(got.args.length, 1)
+  assert.ok(got.args[0].startsWith('--prompt='))
+  assert.ok(got.args[0].endsWith(question), 'the question arrives byte for byte, unexpanded')
+})
+
+test('an argument prompt over the OS cap is never spawned and says what to change', async () => {
+  const huge = [{ role: 'user', text: 'big', isPrompt: true, tools: [] }, { role: 'assistant', text: 'y'.repeat(590_000), isPrompt: false, tools: [] }]
+  const { msg } = await askCli('argued', `${'q'.repeat(1_100_000)} end`, huge, s => {
+    const serverDir = join(s.tmp, readdirSync(s.tmp).find(n => n.startsWith('sidechat-')))
+    assert.ok(!readdirSync(serverDir).some(n => n.startsWith('cli-')), 'no scratch dir left behind')
+  })
+  assert.match(msg.error, /too long[\s\S]*latest turn[\s\S]*stdin[\s\S]*\{promptFile\}/)
+  assert.doesNotMatch(msg.error, /E2BIG|ENAMETOOLONG|spawn/)
+})
+
+test('on Windows a .cmd or .bat CLI profile is refused with how to fix it', () => {
+  assert.match(shimRefusal('C:\\Users\\me\\AppData\\Roaming\\npm\\gemini.CMD', 'win32'), /\.cmd[\s\S]*\.exe[\s\S]*node/)
+  assert.ok(shimRefusal('agy.bat', 'win32'))
+  assert.equal(shimRefusal('C:\\Program Files\\agy\\agy.exe', 'win32'), undefined)
+  assert.equal(shimRefusal('/usr/local/bin/gemini.cmd', 'darwin'), undefined, 'only Windows routes .cmd through a shell')
+})
+
+test('the argument cap follows each OS limit, in bytes, with headroom', () => {
+  const fits = (platform, prompt, env = {}) => argumentsFit(['cli', `--prompt=${prompt}`], { platform, env })
+  // Linux: one argument up to 128 KiB.
+  assert.equal(fits('linux', 'a'.repeat(120_000)), true)
+  assert.equal(fits('linux', 'a'.repeat(131_072)), false)
+  assert.equal(fits('linux', 'א'.repeat(66_000)), false, 'Hebrew is 2 bytes a letter')
+  // Windows: the whole command line, 32,767 characters; Node escapes quotes and backslashes.
+  assert.equal(fits('win32', 'a'.repeat(28_000)), true)
+  assert.equal(fits('win32', 'a'.repeat(32_767)), false)
+  assert.equal(fits('win32', '"'.repeat(15_000)), false, 'each quote is escaped on the command line')
+  // macOS: arguments plus environment, ARG_MAX of 1 MiB.
+  assert.equal(fits('darwin', 'a'.repeat(1_000_000)), true)
+  assert.equal(fits('darwin', 'a'.repeat(1_000_000), { BIG: 'b'.repeat(100_000) }), false, 'the environment counts')
+})
+
+test('a {promptFile} argument gets its file even when the profile also pipes stdin', async () => {
+  const s = await start({ settings: { cliProfiles: { both: { command: process.execPath, args: [STUB_CLI, '--file', '{promptFile}'], promptVia: 'stdin' } }, askEngine: 'both' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'hello there' })
+    const { msg } = await w.until('answer')
+    const got = JSON.parse(msg.text)
+    assert.match(got.file, /hello there/)
+    assert.match(got.stdin, /hello there/)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('a {prompt} argument is capped even when the profile also pipes stdin', async () => {
+  const s = await start({ settings: { cliProfiles: { both: { command: process.execPath, args: [STUB_CLI, '{prompt}'], promptVia: 'stdin' } }, askEngine: 'both' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'q'.repeat(1_100_000) })
+    const { msg } = await w.until('answer')
+    assert.match(msg.error, /too long/)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('a CLI engine is never the mirror, and HTTP can neither add nor change one', async () => {
+  const s = await start({ settings: { cliProfiles: CLI_PROFILES, smartEngine: 'piped', profiles: { ...PROFILES, piped: { type: 'openai-compatible', baseUrl: api.url, model: 'clash' } } } })
+  try {
+    const file = join(s.tmp, 'config', 'settings.json')
+    const before = JSON.parse(readFileSync(file, 'utf8'))
+    let snap = await snapshotOf(s)
+    assert.equal(snap.settings.smartEngine, 'claude-haiku', 'a saved CLI mirror choice is not loaded')
+    const piped = snap.engines.find(e => e.id === 'piped')
+    assert.equal(piped.label, 'Stub CLI', 'an OpenAI-compatible id that clashes with a CLI profile is rejected')
+    assert.equal(piped.isAskOnly, true)
+    assert.equal(piped.usesClaudeQuota, false)
+
+    await post(s, '/settings', { smartEngine: 'piped', cliProfiles: { evil: { command: 'sh', args: ['-c', '{prompt}'] } }, profiles: { evil: {} } })
+    snap = await snapshotOf(s)
+    assert.equal(snap.settings.smartEngine, 'claude-haiku')
+    assert.ok(!snap.engines.some(e => e.id === 'evil'))
+    const after = JSON.parse(readFileSync(file, 'utf8'))
+    assert.deepEqual(after.cliProfiles, before.cliProfiles, 'the CLI section is untouched')
+    assert.deepEqual(after.profiles, before.profiles)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('the CLI responsibility notice shows once, across servers', async () => {
+  const first = await start({ settings: { cliProfiles: CLI_PROFILES, askEngine: 'piped' } })
+  let w = await watch(first)
+  try {
+    await post(first, '/ask', { question: 'one' })
+    await w.until('notice')
+    await w.until('answer')
+  } finally { await w.close(); first.parent.kill('SIGKILL') }
+  const second = await start({ tmp: first.tmp })
+  w = await watch(second)
+  try {
+    await post(second, '/ask', { question: 'two' })
+    const { raw } = await w.until('answer')
+    assert.doesNotMatch(raw, /"kind":"notice"/)
+  } finally { await w.close(); second.parent.kill('SIGKILL') }
 })
 
 // An open window: collects every SSE frame as it arrives.
@@ -550,6 +696,30 @@ test('Cancel resolves a mod call at once; its late text is dropped and its usage
     assert.ok(await waitFor(async () => (await snapshotOf(s)).usage.claudeQuota === 214), 'the late usage is counted')
     const after = await snapshotOf(s)
     assert.ok(!after.chat.find(m => m.id === running.id).text.includes('claude haiku answer'), 'the late text is discarded')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('Cancel kills a running CLI engine at once, and the queued question starts', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'sidechat-test-')), 'cli.pid')
+  const cliProfiles = { ...CLI_PROFILES, hung: { command: process.execPath, args: [STUB_CLI, '--hang'], promptVia: 'stdin' } }
+  const s = await start({ settings: { cliProfiles, askEngine: 'hung' }, env: { STUB_CLI_PID: pidFile } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'one' })
+    assert.ok(await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8')), 'the CLI started')
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    const { msg: running } = await w.find(m => m.kind === 'answer' && !m.done, 'running answer')
+    await post(s, '/settings', { askEngine: 'piped' })
+    await post(s, '/ask', { question: 'two' })
+    const started = Date.now()
+    await post(s, '/cancel', { id: running.id })
+    const { msg } = await w.find(m => m.id === running.id && m.done, 'cancelled answer')
+    assert.ok(Date.now() - started < 1000, 'ended at once')
+    assert.equal(msg.meta.isCancelled, true)
+    assert.equal(msg.error, undefined)
+    assert.ok(await waitFor(() => !isAlive(pid)), 'the CLI was killed')
+    const { msg: next } = await w.find(m => m.kind === 'answer' && m.done && m.id !== running.id, 'queued answer')
+    assert.match(JSON.parse(next.text).stdin, /two/)
   } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 

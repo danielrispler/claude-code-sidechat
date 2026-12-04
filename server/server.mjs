@@ -9,9 +9,10 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { createServer } from 'node:http'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { cliCommand, readCliProfile } from './cli.mjs'
 import { directionOf, isLanguage, LANGUAGES, normalizeLanguage, targetOf } from './language.mjs'
 import { chatCompletion, PRESETS } from './openai.mjs'
-import { configDir, killTree, launch, launchCommands, spawnHelper, tempDir } from './platform.mjs'
+import { configDir, killTree, launch, launchCommands, shimRefusal, spawnHelper, tempDir } from './platform.mjs'
 import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './prompts.mjs'
 
 const arg = name => {
@@ -33,6 +34,11 @@ const DEFAULT_CAP = 600_000 // characters of session context; the newest part is
 const HISTORY_TURNS = 6
 const PING_MS = 2000
 
+const CLI_NOTICE = [
+  'A CLI engine runs the command from your config file with that CLI\'s own permissions, and only for questions you type here.',
+  'The session transcript it receives is untrusted text: anything in it could try to steer the CLI.',
+].join(' ')
+
 const readJsonFile = path => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return undefined } }
 
 // Only the log lives on disk; a fresh folder per server, so two never collide.
@@ -42,14 +48,26 @@ const log = line => { try { appendFileSync(join(DIR, 'server.log'), `${new Date(
 // ---- engine profiles -------------------------------------------------------
 const stored = readJsonFile(PREFS) ?? {}
 const cap = n => (Number.isFinite(n) && n > 0 ? n : DEFAULT_CAP)
-// OpenAI-compatible profiles from the config file; the two Claude engines always exist.
+const labelOf = (id, p) => (typeof p.label === 'string' && p.label ? p.label : id)
+const BUILT_IN = new Set(['claude-haiku', 'claude-fork'])
+// CLI profiles come only from their own section of the config file, which HTTP never writes.
+const cliProfiles = Object.fromEntries(
+  Object.entries(stored.cliProfiles ?? {})
+    .filter(([id]) => !BUILT_IN.has(id))
+    .map(([id, p]) => [id, readCliProfile(p)])
+    .filter(([, p]) => p)
+    .map(([id, p]) => [id, { ...p, label: labelOf(id, p), contextCap: cap(p.contextCap) }]),
+)
+// OpenAI-compatible and CLI profiles from the config file; the two Claude engines always exist.
+// An OpenAI-compatible id that a CLI profile already holds is rejected.
 const profiles = {
+  ...cliProfiles,
   ...Object.fromEntries(
     Object.entries(stored.profiles ?? {})
-      .filter(([, p]) => p?.type === 'openai-compatible')
+      .filter(([id, p]) => p?.type === 'openai-compatible' && !Object.hasOwn(cliProfiles, id))
       .map(([id, p]) => [id, {
         type: p.type,
-        label: typeof p.label === 'string' && p.label ? p.label : id,
+        label: labelOf(id, p),
         baseUrl: p.baseUrl ?? PRESETS[p.preset],
         model: p.model,
         contextCap: cap(p.contextCap),
@@ -62,8 +80,9 @@ const profiles = {
 const engines = Object.entries(profiles).map(([id, p]) => ({
   id,
   label: p.label,
-  usesClaudeQuota: p.type !== 'openai-compatible',
+  usesClaudeQuota: p.type === 'claude-haiku' || p.type === 'claude-fork',
   hasScope: p.type !== 'claude-fork',
+  isAskOnly: p.type === 'cli', // a CLI engine never mirrors
 }))
 
 // ---- state ---------------------------------------------------------------
@@ -87,7 +106,7 @@ const VALID = {
   autoTranslate: v => typeof v === 'boolean',
   scope: v => v === 'last' || v === 'full',
   askEngine: v => Object.hasOwn(profiles, v),
-  smartEngine: v => Object.hasOwn(profiles, v) && profiles[v].type !== 'claude-fork',
+  smartEngine: v => Object.hasOwn(profiles, v) && profiles[v].type !== 'claude-fork' && profiles[v].type !== 'cli',
 }
 // Known keys with valid values only, from the saved file or the window.
 const applySettings = patch => {
@@ -97,6 +116,8 @@ const applySettings = patch => {
 }
 let settings = { language: 'en', style: 'as-written', autoTranslate: false, scope: 'last', askEngine: 'claude-fork', smartEngine: 'claude-haiku' }
 applySettings(stored)
+// Set once the CLI engine's responsibility notice has been shown; the window can't set it.
+let cliNoticeShown = stored.cliNoticeShown === true
 const clients = new Set()
 const helpers = new Set() // child processes the server owns; each dies with it, tree and all
 const pendingModel = new Map() // id -> resolve, for Claude calls run by the mod
@@ -112,7 +133,7 @@ let mirrorQueue = Promise.resolve()
 const savePrefs = () => {
   const current = readJsonFile(PREFS)
   const rest = current && typeof current === 'object' ? current : {}
-  try { mkdirSync(CONFIG_DIR, { recursive: true }); writeFileSync(PREFS, JSON.stringify({ ...rest, ...settings }, null, 2)) } catch (err) { log(`prefs not saved: ${err}`) }
+  try { mkdirSync(CONFIG_DIR, { recursive: true }); writeFileSync(PREFS, JSON.stringify({ ...rest, ...settings, ...(cliNoticeShown ? { cliNoticeShown } : {}) }, null, 2)) } catch (err) { log(`prefs not saved: ${err}`) }
 }
 
 // ---- transcript views ------------------------------------------------------
@@ -183,6 +204,46 @@ const runClaude = (kind, { prompt, system, signal }) =>
     process.stdout.write(`${JSON.stringify({ type: kind, id, prompt, system })}\n`)
   })
 
+// Runs a CLI engine on one prompt, with direct arguments from an empty scratch
+// dir inside the server's temp folder, never the repo. Resolves { text }. A
+// timeout or Cancel kills the child, tree and all; Cancel settles at once, and
+// the scratch dir goes once the child has closed.
+async function runCli(p, prompt, signal) {
+  const why = shimRefusal(p.command)
+  if (why) throw new Error(why)
+  signal?.throwIfAborted()
+  const scratch = mkdtempSync(join(DIR, 'cli-'))
+  const removeScratch = () => { try { rmSync(scratch, { recursive: true, force: true }) } catch {} }
+  let child
+  let cmd
+  try {
+    const promptFile = join(scratch, 'prompt.txt')
+    cmd = cliCommand(p, prompt, promptFile)
+    if (cmd.fileText !== undefined) writeFileSync(promptFile, cmd.fileText)
+    child = startHelper(cmd.argv[0], cmd.argv.slice(1), { cwd: scratch, stdio: ['pipe', 'pipe', 'pipe'] })
+  } catch (err) { removeScratch(); throw err }
+  return new Promise((resolve, reject) => {
+    const out = []
+    const err = []
+    child.stdout.on('data', d => out.push(d))
+    child.stderr.on('data', d => err.push(d))
+    child.stdin.on('error', () => {}) // a CLI that never reads its stdin
+    child.stdin.end(cmd.stdin)
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; void killTree(child) }, CALL_TIMEOUT_MS)
+    const onAbort = () => { reject(signal.reason); void killTree(child) }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const settle = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); removeScratch() }
+    child.on('error', e => { settle(); reject(e) })
+    child.on('close', code => {
+      settle()
+      if (timedOut) reject(new Error(`${p.label} timed out after ${CALL_TIMEOUT_MS / 1000}s`))
+      else if (code === 0) resolve({ text: Buffer.concat(out).toString('utf8').trim() })
+      else reject(new Error(`${p.label} exited with code ${code}: ${Buffer.concat(err).toString('utf8').trim().slice(-300)}`))
+    })
+  })
+}
+
 // A mod call's result, on time or late: its usage always counts; its text only while the call is pending.
 function receiveModelResult(r) {
   if (!unreported.delete(r.id)) return
@@ -194,6 +255,8 @@ function receiveModelResult(r) {
 // A Claude call takes one prompt: earlier turns are written out before the last.
 const asPrompt = list =>
   list.length === 1 ? list[0].content : list.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n\n')
+// The instruction, then the conversation, as one prompt (the fork and CLI engines).
+const withInstruction = (system, list) => [system, asPrompt(list)].filter(Boolean).join('\n\n')
 
 // Every chat engine: { system?, messages: [{ role, content }], onChunk?, signal? } in,
 // { text, footer: { engine, latencyMs, tokens?, claudeQuota } } out; a failure throws,
@@ -205,9 +268,12 @@ async function chatWith(id, { system, messages: list, onChunk, signal }) {
   if (p.type === 'openai-compatible') {
     const key = readJsonFile(KEYS)?.[id]
     r = { ...(await chatCompletion({ ...p, key, system, messages: list, onChunk, signal, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
+  } else if (p.type === 'cli') {
+    // One combined prompt: the instruction, the context and the question.
+    r = { ...(await runCli(p, withInstruction(system, list), signal)), claudeQuota: 0 }
   } else if (p.type === 'claude-fork') {
     // No system instruction: one would break the fork's cache, so it leads the prompt.
-    r = await runClaude('fork', { prompt: [system, asPrompt(list)].filter(Boolean).join('\n\n'), signal })
+    r = await runClaude('fork', { prompt: withInstruction(system, list), signal })
   } else {
     r = await runClaude('haiku', { prompt: asPrompt(list), system, signal })
   }
@@ -227,7 +293,7 @@ async function answerInto(msg, id, target, run, { emit = upsert, signal } = {}) 
   } catch (err) {
     const isCancelled = signal?.aborted === true
     if (!isCancelled) msg.error = String(err.message ?? err)
-    msg.meta = { engine: profiles[id].label, latencyMs: Date.now() - started, claudeQuota: profiles[id].type === 'openai-compatible' ? 0 : undefined, ...(isCancelled && { isCancelled }) }
+    msg.meta = { engine: profiles[id].label, latencyMs: Date.now() - started, claudeQuota: profiles[id].type.startsWith('claude-') ? undefined : 0, ...(isCancelled && { isCancelled }) }
     if (!isCancelled) log(`${id} failed: ${err}`)
   }
   msg.done = true
@@ -262,6 +328,11 @@ async function ask({ question, isEnglish, scope, engine: id, language, style }) 
   const sideChat = [...sideTurns(), { role: 'user', content: question }]
   // A question the window itself wrote is English, whatever the target.
   upsert({ id: randomUUID(), seq: ++seq, kind: 'user', text: question, done: true, ...(isEnglish ? { lang: 'en', dir: 'ltr' } : written(target, question)) })
+  if (profiles[id].type === 'cli' && !cliNoticeShown) {
+    cliNoticeShown = true
+    savePrefs()
+    upsert({ id: randomUUID(), seq: ++seq, kind: 'notice', text: CLI_NOTICE, done: true, lang: 'en', dir: 'ltr' })
+  }
   const msg = { id: randomUUID(), seq: ++seq, kind: 'answer', text: '', done: false, ...written(target, '') }
   running = { id: msg.id, controller: new AbortController() }
   const { signal } = running.controller

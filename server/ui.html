@@ -51,6 +51,7 @@
   .working { color: var(--accent); font-size: 12px; }
   .small { font-size: 12px; color: var(--dim); }
   #title { flex-basis: 100%; font-size: 14px; }
+  .msg.notice { border-color: var(--accent); }
   .msg .tag { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
   .msg p, .msg ul, .msg ol { margin: 4px 0; }
   .msg ul, .msg ol { padding-inline-start: 20px; }
@@ -132,10 +133,10 @@ const STR = {
   scope: 'Context scope', scopeLast: 'Latest turn', scopeFull: 'Whole session',
   scopeLastTitle: "The latest turn and the session's first request", scopeFullTitle: 'The full session transcript',
   askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
-  claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)',
+  claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
   question: 'Question', placeholder: 'Ask about the session… (Enter to send, Shift+Enter for a new line)', send: 'Ask',
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
-  user: 'You', answer: 'Answer', mirror: 'Mirror', divider: 'New session',
+  user: 'You', answer: 'Answer', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
   error: 'Error', claudeTokens: 'Claude tokens', cancel: 'Cancel', cancelled: 'Cancelled',
   mirrorTag: 'MIRROR', youToClaude: 'You → Claude', claude: 'Claude', toolStep: 'tool step', toolSteps: 'tool steps',
   answered: 'answered in terminal', waiting: 'waiting: answer in the terminal',
@@ -411,8 +412,8 @@ function fillEngines() {
   for (const [sel, key] of [[$('ask-engine'), 'askEngine'], [$('smart-engine'), 'smartEngine']]) {
     const groups = {}
     for (const e of engines) {
-      if (key === 'smartEngine' && e.id === 'claude-fork') continue // the fork never mirrors
-      ;(groups[e.usesClaudeQuota ? STR.claudeGroup : STR.apiGroup] ??= []).push(e)
+      if (key === 'smartEngine' && (e.id === 'claude-fork' || e.isAskOnly)) continue // the fork and CLI engines never mirror
+      ;(groups[e.usesClaudeQuota ? STR.claudeGroup : e.isAskOnly ? STR.cliGroup : STR.apiGroup] ??= []).push(e)
     }
     sel.innerHTML = Object.entries(groups).map(([g, es]) =>
       `<optgroup label="${esc(g)}">${es.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
