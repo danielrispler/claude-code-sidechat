@@ -21,3 +21,5 @@ Each shows a short example first; "Show every state" in the dashed bar switches 
 - **V1 bubbles** (`v1-bubbles.html`), green on paper: the session is a plain document, and only your private chat uses bubbles.
 - **V2 names** (`v2-names.html`), black, white and orange: every message has a name badge; the private chat is an orange box.
 - **V3 folded** (`v3-folded.html`), navy and yellow: each private question folds to one line inside the session.
+
+- **V4 dark** (`v4-dark.html`), the latest ask: dark, laid out like the Claude web chat, with everything mirrored from the session highlighted in orange.

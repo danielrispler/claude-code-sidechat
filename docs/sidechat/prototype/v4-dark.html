@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>sidechat V4 dark</title>
+<link rel="stylesheet" href="variants.css">
+<style>
+:root { --bg: #262624; --soft: #1f1e1d; --line: #43423e; --text: #f5f4ee; --dim: #b0ada3; --accent: #d97757; --on: #1f1e1d; --warn: #e6b35c; --mirror: #3a2f29; }
+body { font-size: 15.5px; }
+.top { border-bottom: 0; }
+main { padding-inline: max(18px, calc((100% - 720px) / 2)); }
+
+/* The mirror is the highlighted part: everything that comes from the main session. */
+.turn > .divider, .main-msg, .turn > .card, .turn > .tools { background: var(--mirror); border-left: 4px solid var(--accent); padding: 10px 14px; border-radius: 0 12px 12px 0; }
+.turn > .who { display: none; }
+.turn > .divider::before { content: "MIRROR · You → Claude" / "Mirror, you to Claude: "; display: block; }
+.main-msg > .who::before { content: "MIRROR · " / "Mirror, "; }
+.turn > .divider::before, .main-msg > .who { color: var(--accent); font-size: 11.5px; font-weight: 700; letter-spacing: .04em; margin-bottom: 4px; }
+.main-msg { font-family: ui-serif, Georgia, "Times New Roman", serif; font-size: 16.5px; }
+.main-msg :is(.who, .foot, button) { font-family: system-ui, sans-serif; }
+.main-msg .fallback { border: 0; padding: 0; }
+.turn > .card { border-block: 0; border-right: 0; }
+.card li { background: var(--soft); }
+[lang="he"] { font-family: system-ui, sans-serif; }
+.turn > .tools { margin-top: 6px; padding-block: 6px; }
+
+/* The private chat looks like an ordinary assistant chat. */
+section.side { padding: 0; }
+.side .q { width: fit-content; max-width: 85%; margin-left: auto; background: #141413; padding: 10px 16px; border-radius: 18px; }
+.side .a { margin-top: 14px; font-family: ui-serif, Georgia, serif; font-size: 16.5px; }
+.side .a :is(.who, .foot, button, .files, .tag) { font-family: system-ui, sans-serif; }
+.side .a > .who::before { content: "✳ " / ""; color: var(--accent); }
+
+.dock { border-top: 0; padding-inline: max(14px, calc((100% - 728px) / 2)); }
+.composer { display: grid; grid-template-columns: 1fr auto; background: #30302e; border: 1px solid var(--line); border-radius: 20px; padding: 10px 12px; box-shadow: 0 6px 24px #0004; }
+.composer:focus-within { border-color: #6b6a64; }
+.composer textarea { grid-area: 1 / 1 / 2 / 3; border: 0; background: transparent; min-height: 48px; }
+.composer > :not(textarea) { grid-row: 2; }
+.composer > span:last-child { grid-column: 2; }
+.composer button, .composer select { background: transparent; }
+.composer button.primary { background: var(--accent); }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1 translate="no">claude-code-sidechat<span>main</span></h1>
+  <span data-slot="mode"></span>
+  <button type="button" popovertarget="settings">Settings</button>
+  <div id="settings" popover role="dialog" aria-label="Settings">
+    <div data-slot="language"></div><div data-slot="style"></div><div data-slot="engines"></div><div data-slot="auto"></div>
+    <button type="button" popovertarget="settings" popovertargetaction="hide">Close</button>
+  </div>
+  <div data-slot="notice" aria-live="polite"></div>
+</header>
+<nav class="demo" aria-label="Demo controls (not part of the design)">
+  <strong>V4 · dark</strong> <a href="v1-bubbles.html">other variants</a>
+  <label><input type="checkbox" data-demo="all"> Show every state</label>
+  <label><input type="checkbox" data-demo="fastBlocked"> Fast off</label>
+  <label><input type="checkbox" data-demo="answered"> Answered</label>
+  <label><input type="checkbox" data-demo="plainAsk"> Plain Ask running</label>
+  <span id="toast" role="status"></span>
+</nav>
+<main data-slot="story" aria-label="Session and side questions"></main>
+<div class="dock"><div data-slot="waiting"></div><div data-slot="composer"></div></div>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
