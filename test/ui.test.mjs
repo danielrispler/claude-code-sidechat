@@ -290,3 +290,30 @@ test('XSS payloads in replies, prompts, tool summaries and AskUserQuestion cards
   assert.ok(w.log.textContent.includes('<img src=x onerror='), 'the payload shows as text')
   assert.equal(globalThis.pwned, undefined)
 })
+
+test('Fast is disabled with its reason and fix until it is ready for the target, then picks the Fast mirror', () => {
+  const he = { code: 'he', dir: 'rtl' }
+  const settings = { language: 'he', style: 'as-written', mirrorMode: 'smart' }
+  const ui = openUi({ settings, target: he, fast: { state: 'disabled', target: 'he', reason: 'The English → Hebrew language pack isn\'t downloaded.', fix: 'Download it in System Settings.' } })
+  assert.equal(ui.$('#fast').disabled, true)
+  assert.match(ui.$('#fast').title, /pack isn't downloaded\. Download it in System Settings/)
+  ui.emit('settings', { settings, target: he, fast: { state: 'ready', target: 'he' } })
+  assert.equal(ui.$('#fast').disabled, false)
+  ui.$('#fast').click()
+  assert.deepEqual(ui.posts.at(-1), ['/settings', { mirrorMode: 'fast' }])
+  assert.equal(ui.$('#fast').getAttribute('aria-pressed'), 'true')
+  assert.equal(ui.$('#smart').getAttribute('aria-pressed'), 'false')
+})
+
+test('a Fast block that lost a mask shows English, its error and Retry with Smart', () => {
+  const w = openWindow()
+  const r = reply('Fixed in `a.ts`.', { error: 'A masked span did not come back.', via: 'fast' })
+  w.emit('snapshot', snapshot({ blocks: [prompt('go'), r] }))
+  const el = w.log.querySelector('[data-kind="reply"]')
+  assert.match(el.textContent, /Fixed in/)
+  assert.match(el.textContent, /masked span/)
+  const retry = el.querySelector('[data-retry]')
+  assert.equal(retry.textContent, 'Retry with Smart')
+  w.click(retry)
+  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { keys: [r.key], retry: true } })
+})

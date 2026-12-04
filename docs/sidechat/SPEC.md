@@ -207,7 +207,7 @@ The rules:
 - **Origin**: fanyi's Swift helper (MIT, credited in the plugin's license notes), changed to a **long-lived JSON-lines process**. It keeps one translation session per language pair, restarts on crash, shuts down after a few idle minutes, and is killed with the server. The prototype research measured about 1.5 s of warm-up per new process, which is why it isn't run once per block.
 - **Build**: compiled on first use with the system Swift compiler, and cached by a hash of its source.
 - **Fast eligibility** is checked in this order, and each failure disables Fast with its own reason and fix:
-  1. The OS is macOS at or above the minimum version that supports headless translation sessions. The review says 26.4; the exact number is confirmed in the Apple ticket.
+  1. The OS is macOS 26.0 or later, the first version with headless translation sessions (settled in #13; see Further Notes).
   2. A Swift compiler is available, checked with `xcode-select -p` before any Swift tool is invoked, so a Mac without the tools never shows the install dialog. The fix: install the Xcode Command Line Tools.
   3. The language pair is supported and its pack is installed. The fix: download it in System Settings.
 - **Masking**: port fanyi's zero-dependency markdown splitter, a conscious trade-off against a full markdown parser. It masks fenced code, inline code, URLs and file paths before translation. After translation, a validator checks that every masked span came back unchanged. If one didn't, the block is shown in English with a "Retry with Smart" button.
@@ -371,7 +371,6 @@ Cases:
 - **Open facts, each resolved in the ticket that needs it**:
   - the spike: cache reuse, `--verbose`, session-file writes, Investigate's budget accounting
   - the mod's budget size and window, and whether cache reads count
-  - the minimum macOS for headless Apple translation
   - Apple quality on real dev text (the 20-turn check)
   - Gemini's OpenAI-compatible endpoint and model ids, confirmed at the first live run
 - **Parent-exit signal (settled in the platform adapter ticket, #4)**: the mod's `$.process.spawn` gives the child no stdin pipe: with no `input`, "standard input is closed from the start" (`ProcessSpawnRequest.input` in Claude Code 2.1.332's `claude-code.d.ts`). So the server can't wait for stdin to close. Instead of a heartbeat from the mod, the server writes a `ping` line to its stdout every 2 s, a pipe only the mod reads: once the parent is gone, the write fails (`EPIPE`) and the server exits, killing its helpers' process trees. It needs no mod code, works the same on every OS, and is tested by killing the fake parent.
@@ -382,4 +381,6 @@ Cases:
   - A prompt arrives twice: once by the door `queue` (the queue record's text) and once by `prompt`. The mirror keeps only `prompt`.
   - The mod is loaded at session start: `session.start` fired before the first append. Rows a load returns are never appends (`--resume`, and every row from before a mod was enabled or hot-reloaded mid-session), so those turns come from the session message list as history.
   - `/clear` raises `session.end` with reason `clear`, then the process goes on under a new id with no `session.start`. The mod keeps the server on `clear` and `resume`, and the server learns the new id from the next mirror push.
+- **Minimum macOS for Fast, settled in #13**: 26.0. The headless `TranslationSession(installedSource:target:)` initializer is `@available(macOS 26.0)` in the Translation framework's interface (`Translation.swiftinterface`, macOS 27.2 SDK); the 26.4 the review gave is the overload that also takes a `preferredStrategy`, which the helper doesn't use. The helper compiled with `swiftc` and translated English to Hebrew on macOS 27.2 (the smoke test). It is built into `~/Library/Caches/sidechat/sidechat-apple-<source hash>`.
+- **Fast until the auto-mirror ticket lands (#12)**: `mirrorMode` defaults to `fast`, which applies to `as-written` only. Eligibility is checked per target language when a window opens (that first use builds the helper) and again on each new window or language change while Fast isn't ready. While Fast is disabled, a Fast mirror leaves blocks in English rather than switch engines. A block Fast can't translate cleanly keeps its English with `error` and `via: 'fast'`, so the window offers "Retry with Smart"; every retry runs on Smart. In Fast, AskUserQuestion cards go through Apple too, and live prompts follow auto-mirror while Fast is ready, since that path is free.
 - **Repo**: the plugin lives in its own repo, `claude-code-sidechat`, with its own marketplace file and CI. The dsh repo removes the `he-sidecar` plugin and links sidechat from its README. The research notes move with the spec into the sidechat repo.

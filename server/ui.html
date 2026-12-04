@@ -129,7 +129,7 @@ const post = (path, body) => fetch(path, {
 const STR = {
   language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code',
   style: 'Style', asWritten: 'As written', explainSimply: 'Explain simply',
-  mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', requiresSmart: 'Requires Smart', noFast: 'On-device translation is not available yet',
+  mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
   scope: 'Context scope', scopeLast: 'Latest turn', scopeFull: 'Whole session',
   scopeLastTitle: "The latest turn and the session's first request", scopeFullTitle: 'The full session transcript',
   askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
@@ -230,7 +230,8 @@ const oneLine = s => { const t = String(s).replace(/\s+/g, ' ').trim(); return t
 const button = (attr, value, label) => `<button type="button" ${attr}="${esc(value)}">${esc(label)}</button>`
 const isTranslated = b => b.translation !== undefined && b.via !== 'pass-through'
 // Fast output gets a Smart retry; Smart output a plain one. Both spend only when clicked.
-const retry = b => isTranslated(b) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
+// A Fast block that failed (a lost mask) stays English, and offers Smart too.
+const retry = b => (isTranslated(b) || (b.error && b.via === 'fast')) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
 const translating = b => b.isTranslating ? `<span class="working">${STR.translating}</span>` : ''
 const failed = b => b.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(b.error)}</div>` : ''
 
@@ -399,13 +400,24 @@ function showPreferences(s) {
   if (target.code) $('input').setAttribute('lang', target.code)
   else $('input').removeAttribute('lang')
   if (target.dir || isNewLanguage) setInputDirection(target.dir)
+  fast = s.fast ?? fast
   showStyle()
 }
-// Explain simply always uses Smart; Fast itself arrives with the on-device helper.
+// Explain simply always uses Smart. Otherwise Fast is offered once the on-device
+// translator is ready for the target, and its reason and fix show while it isn't.
+let fast = { state: 'checking' }
 function showStyle() {
   $('style').value = settings.style
-  $('fast').title = settings.style === 'explain-simply' ? STR.requiresSmart : STR.noFast
+  const isSimply = settings.style === 'explain-simply'
+  const isReady = fast.state === 'ready' && fast.target === target.code
+  const isFast = settings.mirrorMode === 'fast' && !isSimply
+  $('fast').disabled = isSimply || !isReady
+  $('fast').title = isSimply ? STR.requiresSmart : isReady ? '' : fast.state === 'disabled' && fast.target === target.code ? `${fast.reason} ${fast.fix}` : STR.checkingFast
+  $('fast').setAttribute('aria-pressed', isFast)
+  $('smart').setAttribute('aria-pressed', !isFast)
 }
+$('fast').onclick = () => { save({ mirrorMode: 'fast' }); showStyle() }
+$('smart').onclick = () => { save({ mirrorMode: 'smart' }); showStyle() }
 const save = patch => { Object.assign(settings, patch); post('/settings', patch) }
 let engines = []
 function fillEngines() {

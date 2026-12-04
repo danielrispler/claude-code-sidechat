@@ -9,8 +9,10 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { createServer } from 'node:http'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createApple } from './apple.mjs'
 import { cliCommand, readCliProfile } from './cli.mjs'
 import { directionOf, isLanguage, LANGUAGES, normalizeLanguage, targetOf } from './language.mjs'
+import { splitMarkdown } from './markdown.mjs'
 import { chatCompletion, PRESETS } from './openai.mjs'
 import { configDir, killTree, launch, launchCommands, shimRefusal, spawnHelper, tempDir } from './platform.mjs'
 import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './prompts.mjs'
@@ -33,6 +35,7 @@ const CALL_TIMEOUT_MS = 120_000
 const DEFAULT_CAP = 600_000 // characters of session context; the newest part is kept
 const HISTORY_TURNS = 6
 const PING_MS = 2000
+const SOURCE_LANG = 'en' // Claude writes English
 
 const CLI_NOTICE = [
   'A CLI engine runs the command from your config file with that CLI\'s own permissions, and only for questions you type here.',
@@ -107,6 +110,7 @@ const VALID = {
   scope: v => v === 'last' || v === 'full',
   askEngine: v => Object.hasOwn(profiles, v),
   smartEngine: v => Object.hasOwn(profiles, v) && profiles[v].type !== 'claude-fork' && profiles[v].type !== 'cli',
+  mirrorMode: v => v === 'fast' || v === 'smart',
 }
 // Known keys with valid values only, from the saved file or the window.
 const applySettings = patch => {
@@ -114,7 +118,7 @@ const applySettings = patch => {
   for (const [key, valid] of Object.entries(VALID)) if (key in patch && valid(patch[key])) settings[key] = patch[key]
   settings.language = normalizeLanguage(settings.language)
 }
-let settings = { language: 'en', style: 'as-written', autoTranslate: false, scope: 'last', askEngine: 'claude-fork', smartEngine: 'claude-haiku' }
+let settings = { language: 'en', style: 'as-written', autoTranslate: false, scope: 'last', askEngine: 'claude-fork', smartEngine: 'claude-haiku', mirrorMode: 'fast' }
 applySettings(stored)
 // Set once the CLI engine's responsibility notice has been shown; the window can't set it.
 let cliNoticeShown = stored.cliNoticeShown === true
@@ -128,6 +132,9 @@ let usage = { claudeQuota: 0 } // Claude tokens sidechat's mod calls spent while
 let askQueue = Promise.resolve()
 let running // the answer being written: { id, controller }; Cancel aborts its controller
 let mirrorQueue = Promise.resolve()
+// Whether Fast can run here for `target`: 'checking', 'ready', or 'disabled' with a reason and a fix.
+let fast = { state: 'checking' }
+let fastCheck // the check in flight, if any
 
 // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
 const savePrefs = () => {
@@ -170,7 +177,7 @@ const upsert = msg => {
   else chat.push(msg)
   send('msg', msg)
 }
-const preferences = () => ({ settings, target: targetOf(settings.language) })
+const preferences = () => ({ settings, target: targetOf(settings.language), fast })
 const snapshot = () => ({ chat, mirror, engines, languages: LANGUAGES, usage, title, ...preferences() })
 // What an item written in the target language carries, so the window can show it:
 // it keeps its own language and direction when the setting changes later.
@@ -379,9 +386,10 @@ function receiveMirror({ session, blocks, history, isOpening }) {
     const block = { ...(b.kind === 'ask' ? { ...rest, questions: questionsOf(input) } : b), key, seq: ++seq, isEarlier: isOpening === true || clients.size === 0 }
     mirror.blocks.push(block)
     showBlock(block)
-    // A live prompt follows auto-mirror only while the path is free (pass-through, until Fast lands);
-    // otherwise it waits for Translate.
-    const isFree = isPassThrough(targetOf(settings.language), settings.style)
+    // A live prompt follows auto-mirror only while the path is free (pass-through, or Fast
+    // ready for the target); otherwise it waits for Translate.
+    const target = targetOf(settings.language)
+    const isFree = isPassThrough(target, settings.style) || (settings.mirrorMode === 'fast' && settings.style === 'as-written' && fast.state === 'ready' && fast.target === target.code)
     if (settings.autoTranslate && !block.isEarlier && (block.kind === 'reply' || block.kind === 'ask' || (block.kind === 'prompt' && isFree))) translate(block)
   }
 }
@@ -392,7 +400,7 @@ const TRANSLATABLE = new Set(['prompt', 'reply', 'ask'])
 function translateKeys({ keys, retry }) {
   for (const key of list(keys)) {
     const block = mirror.blocks.find(b => b.key === key)
-    if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined)) translate(block)
+    if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined)) translate(block, retry === true)
   }
 }
 
@@ -404,10 +412,12 @@ function parseStrings(text, length) {
   } catch { return undefined }
 }
 
-function translate(block) {
+// A retry always uses Smart: "Retry with Smart" after Fast, "Retry" after Smart.
+function translate(block, isRetry = false) {
   if (block.isTranslating) return // queued or running: one call per click
   const { smartEngine: id, language, style } = settings
   const target = targetOf(language)
+  const isFast = !isRetry && settings.mirrorMode === 'fast' && style === 'as-written'
   // A block whose session's mirror was reset is never translated, nor shown.
   const isCurrent = () => mirror.blocks.includes(block)
   block.isTranslating = true
@@ -419,6 +429,13 @@ function translate(block) {
       const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: q.header, question: q.question, options: q.options.map(o => o.description) })) : block.text
       Object.assign(block, { translation, via: 'pass-through', error: undefined, isTranslating: false }, written(target, ''))
       showBlock(block)
+      return
+    }
+    // Fast never falls back to another engine: while it can't run, blocks stay English.
+    if (isFast) {
+      // A language change during a check chains another; wait for the last.
+      while (fastCheck) await fastCheck
+      if (fast.state === 'ready' && fast.target === target.code && isCurrent()) await translateFast(block, target, isCurrent)
       return
     }
     if (block.kind === 'ask') { await translateCard(block, id, target, style, isCurrent); return }
@@ -475,6 +492,37 @@ const refreshTitle = () => {
 }
 refreshTitle()
 
+// Masks code, URLs and paths, translates the prose on device, and puts the masks
+// back. A lost mask or a helper failure leaves the block as it was (English, the
+// first time) with the error, offering "Retry with Smart"; nothing is spent either way.
+async function translateFast(block, target, isCurrent) {
+  const started = Date.now()
+  // A card's prose is its header, question and option descriptions, in that order.
+  const strings = block.kind === 'ask' ? block.questions.flatMap(q => [q.header, q.question, ...q.options.map(o => o.description)]) : [block.text]
+  const splits = strings.map(text => splitMarkdown(String(text ?? '')))
+  let out = null
+  let error = 'A masked span (code, a URL or a path) did not come back from translation.'
+  try {
+    const translated = await apple.translate(splits.flatMap(x => x.segments), SOURCE_LANG, target.code)
+    let i = 0
+    const rebuilt = splits.map(x => x.rebuild(translated.slice(i, (i += x.segments.length))))
+    if (!rebuilt.includes(null)) out = rebuilt
+  } catch (err) {
+    error = `Apple translation failed: ${err.message}`
+    log(`fast failed: ${err}`)
+  }
+  if (!isCurrent()) return
+  const meta = { engine: 'Apple (on device)', latencyMs: Date.now() - started, claudeQuota: 0 }
+  if (!out) Object.assign(block, { error, via: 'fast' })
+  else {
+    let i = 0
+    const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: out[i++], question: out[i++], options: q.options.map(() => out[i++]) })) : out[0]
+    Object.assign(block, { translation, error: undefined, meta, via: 'fast' }, written(target, out.join('\n')))
+  }
+  block.isTranslating = false
+  showBlock(block)
+}
+
 // A new session id from the mod (a /clear or a resume): the transcript and
 // mirror start over, and the Ask thread gets a divider.
 function followSession(session) {
@@ -519,6 +567,7 @@ const server = createServer(async (req, res) => {
   if (req.method === 'GET' && url.pathname === '/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
     clients.add(res)
+    checkFast()
     res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`)
     req.on('close', () => clients.delete(res))
     return
@@ -556,6 +605,7 @@ const server = createServer(async (req, res) => {
       applySettings(body)
       savePrefs()
       send('settings', preferences())
+      if (clients.size) checkFast()
       log(`settings: ${JSON.stringify(settings)}`)
       break
     case '/reset':
@@ -617,5 +667,29 @@ server.listen(0, '127.0.0.1', () => {
   port = server.address().port
   process.stdout.write(`${JSON.stringify({ type: 'ready', url: `http://127.0.0.1:${port}`, token: TOKEN })}\n`)
 })
+const apple = createApple({ start: startHelper, log })
+// Checked on first use, when a window opens (the mirror runs only then), and
+// again on each new window while Fast is disabled: a pack may have been downloaded since.
+function checkFast() {
+  const target = targetOf(settings.language)
+  if (fastCheck || (fast.state === 'ready' && fast.target === target.code)) return
+  // A re-check shows the last result until its own lands.
+  fastCheck = (target.code === SOURCE_LANG
+    ? Promise.resolve({ state: 'ready' }) // English as written passes through; nothing runs
+    : target.code
+      ? apple.check(SOURCE_LANG, target.code)
+      : Promise.resolve({ state: 'disabled', reason: `Fast needs a language from the list, and "${target.name}" isn't one.`, fix: 'Pick it from the list, or use Smart for the mirror instead.' })
+  ).then(result => {
+    fastCheck = undefined
+    const next = { ...result, target: target.code }
+    if (JSON.stringify(next) !== JSON.stringify(fast)) {
+      fast = next
+      log(`fast: ${JSON.stringify(fast)}`)
+      send('settings', preferences())
+    }
+    // The language changed while it was checked.
+    if (targetOf(settings.language).code !== target.code) checkFast()
+  })
+}
 // Tests stand a stub in for the helpers (Apple, CLI engines, Investigate) until those land.
 if (process.env.SIDECHAT_STUB_HELPER) startHelper(process.execPath, [process.env.SIDECHAT_STUB_HELPER], { stdio: 'ignore' })

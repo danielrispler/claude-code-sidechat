@@ -1,7 +1,7 @@
 // The platform adapter: every OS-specific choice lives here, and nothing else
 // in sidechat branches on the OS (SPEC: Platform adapter).
 
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { posix, win32 } from 'node:path'
@@ -17,6 +17,19 @@ export function configDir({ platform = process.platform, env = process.env, home
 }
 
 export const tempDir = () => tmpdir()
+
+// Where built helpers are cached across sessions.
+export function cacheDir({ platform = process.platform, env = process.env, home = homedir() } = {}) {
+  if (platform === 'win32') return win32.join(env.LOCALAPPDATA || win32.join(home, 'AppData', 'Local'), 'sidechat', 'cache')
+  if (platform === 'linux') return posix.join(env.XDG_CACHE_HOME || posix.join(home, '.cache'), 'sidechat')
+  return posix.join(home, 'Library', 'Caches', 'sidechat')
+}
+
+// The macOS version (`26.0`), or null on any other OS.
+export function macosVersion({ platform = process.platform } = {}) {
+  if (platform !== 'darwin') return Promise.resolve(null)
+  return new Promise(resolve => execFile('sw_vers', ['-productVersion'], (err, out) => resolve(err ? null : out.trim())))
+}
 
 // Writes a secret atomically, readable by its owner only. Windows has no chmod:
 // the file relies on the user profile's ACL (a documented caveat).
