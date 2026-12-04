@@ -161,8 +161,11 @@ function draw(m) {
   const atBottom = $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 60
   if (!el) { el = document.createElement('div'); el.id = 'm-' + m.id; $('log').append(el) }
   el.className = `msg ${m.kind}`
-  const cancel = m.kind === 'answer' && !m.done ? `<button class="cancel" data-cancel="${esc(m.id)}">בטל</button>` : ''
-  el.innerHTML = `<div class="tag">${TAGS[m.kind]}</div><div class="${m.done ? '' : 'typing'}">${md(m.text)}</div>${m.done ? foot(m.meta) : cancel}`
+  // A running answer's Cancel button is kept across streamed chunks, so a click never lands on a replaced one.
+  const cancel = m.kind === 'answer' && !m.done && (el.querySelector('.cancel') ?? Object.assign(document.createElement('button'), { className: 'cancel', textContent: 'בטל' }))
+  if (cancel) cancel.dataset.cancel = m.id
+  el.innerHTML = `<div class="tag">${TAGS[m.kind]}</div><div class="${m.done ? '' : 'typing'}">${md(m.text)}</div>${m.done ? foot(m.meta) : ''}`
+  if (cancel) el.append(cancel)
   if (atBottom) $('log').scrollTop = $('log').scrollHeight
 }
 let settings = {}
