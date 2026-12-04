@@ -13,6 +13,20 @@ The `sidechat` plugin opens a side window for a live Claude Code session. It mir
 /plugin install sidechat --marketplace danielrispler/claude-code-sidechat
 ```
 
+## Engines
+
+Ask uses Claude Fork by default and the mirror uses Claude Haiku; both spend Claude quota. To use your own OpenAI-compatible API instead, add a profile to `~/.config/sidechat/settings.json`, and its key, if it needs one, to `keys.json` beside it:
+
+```json
+{ "profiles": { "gemini": { "type": "openai-compatible", "preset": "gemini", "model": "gemini-3.5-flash" } } }
+```
+
+```json
+{ "gemini": "<your key>" }
+```
+
+Presets: `openai`, `gemini`, `openrouter`, `ollama` (localhost, no key). Instead of a preset, give `baseUrl`. Optional: `label`, and `contextCap` (characters of session context, default 600000). The profile then shows in the window's engine lists.
+
 ## Docs
 
 - [SPEC.md](docs/sidechat/SPEC.md): the v1 spec

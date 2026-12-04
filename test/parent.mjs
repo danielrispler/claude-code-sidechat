@@ -1,8 +1,30 @@
-// Plays Claude Code in tests: starts the server and relays its stdout, then idles.
+// Plays Claude Code in tests: starts the server, relays its stdout, and answers
+// its Claude calls the way the mod does. SIDECHAT_FAKE_FORK=nothing-to-fork makes
+// every fork report that there is nothing to fork yet.
 // Detached: on Windows, libuv puts a child spawned without it in a job object that kills it with
 // its parent, which would end the server before its own shutdown runs.
 import { spawn } from 'node:child_process'
 const child = spawn(process.execPath, process.argv.slice(2), { stdio: ['ignore', 'pipe', 'inherit'], detached: true, windowsHide: true })
-child.stdout.on('data', d => process.stdout.write(d))
+let server
+let buffer = ''
+child.stdout.on('data', d => {
+  process.stdout.write(d)
+  buffer += d
+  let nl
+  while ((nl = buffer.indexOf('\n')) >= 0) {
+    const line = buffer.slice(0, nl)
+    buffer = buffer.slice(nl + 1)
+    let m
+    try { m = JSON.parse(line) } catch { continue }
+    if (m.type === 'ready') server = m
+    if ((m.type === 'fork' || m.type === 'haiku') && server) void answer(m)
+  }
+})
+const answer = m => {
+  const result = m.type === 'fork' && process.env.SIDECHAT_FAKE_FORK === 'nothing-to-fork'
+    ? { id: m.id, ok: false, reason: 'nothing-to-fork' }
+    : { id: m.id, ok: true, text: `claude ${m.type} answer`, usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 } }
+  return fetch(`${server.url}/model-result`, { method: 'POST', headers: { 'x-sidechat-token': server.token }, body: JSON.stringify(result) })
+}
 process.stdout.write(JSON.stringify({ type: 'pid', pid: child.pid }) + '\n')
 setInterval(() => {}, 1000)

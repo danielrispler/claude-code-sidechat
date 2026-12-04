@@ -24,6 +24,7 @@
   button { padding: 3px 10px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg[hidden] { display: none; }
   .seg button { border: 0; border-radius: 0; background: transparent; }
   .seg button[aria-pressed="true"] { background: var(--accent); color: #10131a; }
   #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -59,13 +60,13 @@
 </head>
 <body>
 <header>
-  <span class="seg" role="group" aria-label="היקף הקשר">
+  <span class="seg" id="scope" role="group" aria-label="היקף הקשר">
     <button id="scope-last" aria-pressed="true" title="Last turn + the session's first request">תור אחרון</button>
     <button id="scope-full" aria-pressed="false" title="The full session transcript">כל הסשן</button>
   </span>
-  <label>מודל <select id="qa-model"></select></label>
+  <label>מודל <select id="ask-engine"></select></label>
   <label><input type="checkbox" id="auto"> תרגום אוטומטי</label>
-  <label>מנוע <select id="auto-engine"></select></label>
+  <label>מנוע <select id="smart-engine"></select></label>
   <button id="new-chat">שיחה חדשה</button>
 </header>
 <div id="banner" role="status"></div>
@@ -143,14 +144,13 @@ function md(src) {
 
 // ---- rendering
 const TAGS = { user: 'אתה', answer: 'תשובה', mirror: 'תרגום אוטומטי' }
-let modelLabels = {}
 function foot(meta) {
   if (!meta) return ''
-  const free = meta.claudeTokens === 0
+  const free = meta.claudeQuota === 0
   const badge = free ? '<span class="badge zero">Claude tokens: 0</span>'
-    : `<span class="badge cost">Claude tokens: ${meta.claudeTokens ?? '?'}</span>`
+    : `<span class="badge cost">Claude tokens: ${meta.claudeQuota ?? '?'}</span>`
   const t = meta.tokens ? Object.entries(meta.tokens).filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`).join(' · ') : ''
-  return `<div class="foot">${badge}${esc(meta.model)} · ${meta.seconds.toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
+  return `<div class="foot">${badge}${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
 }
 function draw(m) {
   $('log').querySelector('.empty')?.remove()
@@ -163,22 +163,22 @@ function draw(m) {
 }
 let settings = {}
 const save = patch => { Object.assign(settings, patch); post('/settings', patch) }
-function fillModels(models, defaults) {
-  modelLabels = Object.fromEntries(models.map(m => [m.id, m.label]))
-  for (const [sel, key, def] of [[$('qa-model'), 'qaModel', defaults.qa], [$('auto-engine'), 'autoEngine', defaults.auto]]) {
+let engines = []
+function fillEngines() {
+  for (const [sel, key] of [[$('ask-engine'), 'askEngine'], [$('smart-engine'), 'smartEngine']]) {
     const groups = {}
-    for (const m of models) {
-      if (key === 'autoEngine' && m.id === 'claude:fork') continue
-      ;(groups[m.group] ??= []).push(m)
+    for (const e of engines) {
+      if (key === 'smartEngine' && e.id === 'claude-fork') continue // the fork never mirrors
+      ;(groups[e.usesClaudeQuota ? 'Claude (uses Claude quota)' : 'Your API (no Claude quota)'] ??= []).push(e)
     }
-    sel.innerHTML = Object.entries(groups).map(([g, ms]) =>
-      `<optgroup label="${esc(g)}">${ms.map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('')}</optgroup>`).join('')
-    const want = settings[key] ?? def
-    // Never fall back to a Claude model: that would spend Claude quota unasked.
-    const firstGemini = models.find(m => m.id.startsWith('gemini:'))?.id ?? ''
-    sel.value = models.some(m => m.id === want) ? want : models.some(m => m.id === def) ? def : firstGemini
+    sel.innerHTML = Object.entries(groups).map(([g, es]) =>
+      `<optgroup label="${esc(g)}">${es.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
+    sel.value = settings[key]
   }
+  showScope()
 }
+// The fork always sees the whole session, so it has no scope to pick.
+const showScope = () => { $('scope').hidden = engines.find(e => e.id === settings.askEngine)?.hasScope === false }
 
 // ---- controls (choices are saved by the server, so they survive new windows)
 let scope = 'last'
@@ -190,13 +190,13 @@ const setScope = (s, isSaved) => {
 }
 $('scope-last').onclick = () => setScope('last', true)
 $('scope-full').onclick = () => setScope('full', true)
-$('qa-model').onchange = e => save({ qaModel: e.target.value })
+$('ask-engine').onchange = e => { save({ askEngine: e.target.value }); showScope() }
 $('auto').onchange = e => save({ autoTranslate: e.target.checked })
-$('auto-engine').onchange = e => save({ autoEngine: e.target.value })
+$('smart-engine').onchange = e => save({ smartEngine: e.target.value })
 $('new-chat').onclick = () => post('/reset', {})
 const ask = async q => {
   if (!q.trim()) return false
-  try { return (await post('/ask', { question: q.trim(), scope, model: $('qa-model').value })).ok } catch { return false }
+  try { return (await post('/ask', { question: q.trim(), scope })).ok } catch { return false }
 }
 $('send').onclick = async () => {
   const q = $('input').value
@@ -206,10 +206,6 @@ $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isCompo
 document.querySelectorAll('.chips button').forEach(b => { b.onclick = () => ask(b.dataset.q) })
 
 // ---- status
-const STATUS = {
-  'missing-key': 'אין מפתח Gemini API: הגדר GEMINI_API_KEY או ‎~/.config/sidechat/gemini-api-key‎. בינתיים זמינים רק מודלי Claude.',
-  'models-failed': 'לא הצלחתי לטעון את רשימת מודלי Gemini. בדוק את המפתח והחיבור.',
-}
 function banner(text) { $('banner').textContent = text || ''; $('banner').classList.toggle('show', !!text) }
 
 // ---- live updates
@@ -217,18 +213,12 @@ const events = new EventSource('/events?t=' + TOKEN)
 events.addEventListener('snapshot', e => {
   const s = JSON.parse(e.data)
   settings = s.settings
-  banner(STATUS[s.status])
   $('auto').checked = !!settings.autoTranslate
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
-  window.__defaults = s.defaults
-  if (s.models.length) fillModels(s.models, s.defaults)
+  engines = s.engines
+  fillEngines()
   $('log').innerHTML = s.chat.length ? '' : '<div class="empty">שאל שאלה על הסשן, או הפעל תרגום אוטומטי.</div>'
   s.chat.forEach(draw)
-})
-events.addEventListener('models', e => {
-  const d = JSON.parse(e.data)
-  banner(STATUS[d.status])
-  fillModels(d.models, window.__defaults)
 })
 events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner('החיבור לשרת נסגר. הרץ ‎/sidechat‎ שוב.') }
 events.onopen = () => { if ($('banner').textContent.startsWith('החיבור')) banner('') }
