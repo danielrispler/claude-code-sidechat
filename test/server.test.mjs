@@ -22,6 +22,7 @@ const PROFILES = {
   strict: { type: 'openai-compatible', baseUrl: api.url, model: 'strict-model' },
   quiet: { type: 'openai-compatible', baseUrl: api.url, model: 'no-usage' },
   tiny: { type: 'openai-compatible', baseUrl: api.url, model: 'tiny-model', contextCap: 300 },
+  slow: { type: 'openai-compatible', baseUrl: api.url, model: 'slow-model' },
 }
 
 function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, env } = {}) {
@@ -53,8 +54,6 @@ function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, 
 }
 const post = (s, p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
 
-// Opens the window's event stream; `until(kind)` resolves the first finished
-// chat message of that kind, with the raw stream text seen so far.
 // The first event a new window gets: the server's snapshot.
 async function snapshotOf(s) {
   const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
@@ -63,25 +62,30 @@ async function snapshotOf(s) {
   return JSON.parse(new TextDecoder().decode(value).split('data: ')[1])
 }
 
+// Opens the window's event stream; `find(check)` resolves the first chat message
+// matching `check`, and `until(kind)` the first finished one of that kind, each
+// with the raw stream text seen so far.
 async function watch(s) {
   const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
   const decoder = new TextDecoder()
   let raw = ''
-  const until = async kind => {
+  // The first chat message matching `check`, from any frame seen so far or still to come.
+  const find = async (check, what) => {
     const end = Date.now() + 6000
     while (Date.now() < end) {
       for (const frame of raw.split('\n\n').slice(0, -1)) { // complete frames only
         if (!frame.startsWith('event: msg\n')) continue
         const m = JSON.parse(frame.slice(frame.indexOf('data: ') + 6))
-        if (m.kind === kind && m.done) return { msg: m, raw }
+        if (check(m)) return { msg: m, raw }
       }
       const { value, done } = await reader.read()
       if (done) break
       raw += decoder.decode(value, { stream: true })
     }
-    throw new Error(`no finished ${kind} message; stream so far:\n${raw}`)
+    throw new Error(`no ${what}; stream so far:\n${raw}`)
   }
-  return { until, close: () => reader.cancel() }
+  const until = kind => find(m => m.kind === kind && m.done, `finished ${kind} message`)
+  return { find, until, close: () => reader.cancel() }
 }
 const isAlive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 const waitFor = async (check, ms = 6000) => {
@@ -519,6 +523,84 @@ test('two quick questions run one after the other', async () => {
     const second = JSON.stringify(api.requests.at(-1).body.messages)
     assert.match(second, /שלום `code`/, 'the second question saw the first answer in its history')
   } finally { s.parent.kill('SIGKILL') }
+})
+
+test('Cancel aborts an HTTP answer at once, keeps what streamed, and the queued question starts', async () => {
+  const s = await start({ settings: { askEngine: 'slow' } })
+  const w = await watch(s)
+  try {
+    const before = api.requests.length
+    await post(s, '/ask', { question: 'one' })
+    const { msg: running } = await w.find(m => m.kind === 'answer' && !m.done && m.text === 'PARTIAL', 'streaming answer')
+    await post(s, '/ask', { question: 'two' })
+    assert.equal(api.requests.length, before + 1, 'the second question waits its turn')
+    const started = Date.now()
+    assert.equal((await post(s, '/cancel', { id: running.id })).status, 204)
+    const { msg } = await w.find(m => m.id === running.id && m.done, 'cancelled answer')
+    assert.ok(Date.now() - started < 1000, 'ended at once')
+    assert.equal(msg.meta.isCancelled, true)
+    assert.match(msg.text, /^PARTIAL/, 'what streamed before Cancel stays')
+    assert.ok(await waitFor(() => api.requests[before].isAborted), 'the HTTP request was aborted')
+    assert.ok(await waitFor(() => api.requests.length === before + 2), 'the queued question started')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('Cancel resolves a mod call at once; its late text is dropped and its usage still counted', async () => {
+  const s = await start({ settings: { askEngine: 'claude-haiku' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'one SLOW' })
+    const { msg: running } = await w.find(m => m.kind === 'answer' && !m.done, 'running answer')
+    await post(s, '/ask', { question: 'two' })
+    const started = Date.now()
+    await post(s, '/cancel', { id: running.id })
+    const { msg } = await w.find(m => m.id === running.id && m.done, 'cancelled answer')
+    assert.ok(Date.now() - started < 1000, 'ended at once, without waiting for the mod')
+    assert.equal(msg.meta.isCancelled, true)
+    const { msg: second } = await w.find(m => m.kind === 'answer' && m.done && m.id !== running.id, 'second answer')
+    assert.equal(second.text, 'claude haiku answer')
+    assert.ok(Date.now() - started < 2500, 'the next question ran before the cancelled call came back')
+    // The fake mod reports 107 Claude tokens per call: both calls count, the cancelled one too.
+    assert.ok(await waitFor(async () => (await snapshotOf(s)).usage.claudeQuota === 214), 'the late usage is counted')
+    const after = await snapshotOf(s)
+    assert.ok(!after.chat.find(m => m.id === running.id).text.includes('claude haiku answer'), 'the late text is discarded')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('Cancel kills a running CLI engine at once, and the queued question starts', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'sidechat-test-')), 'cli.pid')
+  const cliProfiles = { ...CLI_PROFILES, hung: { command: process.execPath, args: [STUB_CLI, '--hang'], promptVia: 'stdin' } }
+  const s = await start({ settings: { cliProfiles, askEngine: 'hung' }, env: { STUB_CLI_PID: pidFile } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'one' })
+    assert.ok(await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8')), 'the CLI started')
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    const { msg: running } = await w.find(m => m.kind === 'answer' && !m.done, 'running answer')
+    await post(s, '/settings', { askEngine: 'piped' })
+    await post(s, '/ask', { question: 'two' })
+    const started = Date.now()
+    await post(s, '/cancel', { id: running.id })
+    const { msg } = await w.find(m => m.id === running.id && m.done, 'cancelled answer')
+    assert.ok(Date.now() - started < 1000, 'ended at once')
+    assert.equal(msg.meta.isCancelled, true)
+    assert.equal(msg.error, undefined)
+    assert.ok(await waitFor(() => !isAlive(pid)), 'the CLI was killed')
+    const { msg: next } = await w.find(m => m.kind === 'answer' && m.done && m.id !== running.id, 'queued answer')
+    assert.match(JSON.parse(next.text).stdin, /two/)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('Cancel names its answer: a stale id leaves the running one alone', async () => {
+  const s = await start({ settings: { askEngine: 'slow' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'one' })
+    const { msg: running } = await w.find(m => m.kind === 'answer' && !m.done && m.text === 'PARTIAL', 'streaming answer')
+    await post(s, '/cancel', { id: 'not-the-running-one' })
+    await new Promise(r => setTimeout(r, 300))
+    assert.equal((await snapshotOf(s)).chat.find(m => m.id === running.id).done, false)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
 test('a queued question keeps the engine chosen when it was asked', async () => {

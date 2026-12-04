@@ -114,7 +114,12 @@ let cliNoticeShown = stored.cliNoticeShown === true
 const clients = new Set()
 const helpers = new Set() // child processes the server owns; each dies with it, tree and all
 const pendingModel = new Map() // id -> resolve, for Claude calls run by the mod
+// Every mod call whose result hasn't come back, settled or not: a cancelled or
+// timed-out call's late result still spends Claude quota, and is counted.
+const unreported = new Set()
+let usage = { claudeQuota: 0 } // Claude tokens sidechat's mod calls spent while this server ran
 let askQueue = Promise.resolve()
+let running // the answer being written: { id, controller }; Cancel aborts its controller
 let mirrorQueue = Promise.resolve()
 
 // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
@@ -159,7 +164,7 @@ const upsert = msg => {
   send('msg', msg)
 }
 const preferences = () => ({ settings, target: targetOf(settings.language) })
-const snapshot = () => ({ chat, mirror, engines, languages: LANGUAGES, ...preferences() })
+const snapshot = () => ({ chat, mirror, engines, languages: LANGUAGES, usage, ...preferences() })
 // What an item written in the target language carries, so the window can show it:
 // it keeps its own language and direction when the setting changes later.
 const written = (target, text) => ({ lang: target.code, dir: directionOf(target, text) })
@@ -167,59 +172,77 @@ const written = (target, text) => ({ lang: target.code, dir: directionOf(target,
 setInterval(() => send('ping', {}), 15_000).unref()
 
 // ---- engines -------------------------------------------------------------
+const USAGE_KEYS = { in: 'input_tokens', out: 'output_tokens', cached: 'cache_read_input_tokens', written: 'cache_creation_input_tokens' }
+const tokensOf = u => u ? Object.fromEntries(Object.entries(USAGE_KEYS).map(([k, key]) => [k, u[key] ?? 0])) : undefined
+const claudeQuotaOf = u => u ? Object.values(tokensOf(u)).reduce((a, b) => a + b, 0) : undefined
+
 // Asks the mod to run a Claude call; it answers on POST /model-result.
 // Resolves { text, tokens?, claudeQuota? }; rejects with the mod's `reason`.
-const runClaude = (kind, prompt, system) =>
+// The mod can't abort its call, so an aborted `signal` only settles it here, at once.
+const runClaude = (kind, { prompt, system, signal }) =>
   new Promise((resolve, reject) => {
     const id = randomUUID()
     const finish = r => {
       if (!pendingModel.delete(id)) return
+      signal?.removeEventListener('abort', cancel)
       if (!r.ok) { reject(Object.assign(new Error(r.reason ?? r.error ?? 'failed'), { reason: r.reason })); return }
-      const u = r.usage
-      const n = k => u?.[k] ?? 0
-      resolve({
-        text: r.text,
-        tokens: u ? { in: n('input_tokens'), out: n('output_tokens'), cached: n('cache_read_input_tokens'), written: n('cache_creation_input_tokens') } : undefined,
-        claudeQuota: u ? n('input_tokens') + n('output_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens') : undefined,
-      })
+      resolve({ text: r.text, tokens: tokensOf(r.usage), claudeQuota: claudeQuotaOf(r.usage) })
     }
+    const cancel = () => finish({ ok: false, error: 'cancelled' })
+    if (signal?.aborted) { reject(new Error('cancelled')); return }
     pendingModel.set(id, finish)
+    unreported.add(id)
+    signal?.addEventListener('abort', cancel, { once: true })
     setTimeout(() => finish({ ok: false, error: 'timed out' }), CALL_TIMEOUT_MS).unref()
     process.stdout.write(`${JSON.stringify({ type: kind, id, prompt, system })}\n`)
   })
 
 // Runs a CLI engine on one prompt, with direct arguments from an empty scratch
-// dir inside the server's temp folder, never the repo. Resolves { text }.
-async function runCli(p, prompt) {
+// dir inside the server's temp folder, never the repo. Resolves { text }. A
+// timeout or Cancel kills the child, tree and all; Cancel settles at once, and
+// the scratch dir goes once the child has closed.
+async function runCli(p, prompt, signal) {
   const why = shimRefusal(p.command)
   if (why) throw new Error(why)
+  signal?.throwIfAborted()
   const scratch = mkdtempSync(join(DIR, 'cli-'))
+  const removeScratch = () => { try { rmSync(scratch, { recursive: true, force: true }) } catch {} }
+  let child
+  let cmd
   try {
     const promptFile = join(scratch, 'prompt.txt')
-    const cmd = cliCommand(p, prompt, promptFile)
+    cmd = cliCommand(p, prompt, promptFile)
     if (cmd.fileText !== undefined) writeFileSync(promptFile, cmd.fileText)
-    const child = startHelper(cmd.argv[0], cmd.argv.slice(1), { cwd: scratch, stdio: ['pipe', 'pipe', 'pipe'] })
-    return await new Promise((resolve, reject) => {
-      const out = []
-      const err = []
-      child.stdout.on('data', d => out.push(d))
-      child.stderr.on('data', d => err.push(d))
-      child.stdin.on('error', () => {}) // a CLI that never reads its stdin
-      child.stdin.end(cmd.stdin)
-      // A timed-out child is killed, tree and all; 'close' then settles, so the scratch dir goes only once it has.
-      let timedOut = false
-      const timer = setTimeout(() => { timedOut = true; void killTree(child) }, CALL_TIMEOUT_MS)
-      child.on('error', e => { clearTimeout(timer); reject(e) })
-      child.on('close', code => {
-        clearTimeout(timer)
-        if (timedOut) reject(new Error(`${p.label} timed out after ${CALL_TIMEOUT_MS / 1000}s`))
-        else if (code === 0) resolve({ text: Buffer.concat(out).toString('utf8').trim() })
-        else reject(new Error(`${p.label} exited with code ${code}: ${Buffer.concat(err).toString('utf8').trim().slice(-300)}`))
-      })
+    child = startHelper(cmd.argv[0], cmd.argv.slice(1), { cwd: scratch, stdio: ['pipe', 'pipe', 'pipe'] })
+  } catch (err) { removeScratch(); throw err }
+  return new Promise((resolve, reject) => {
+    const out = []
+    const err = []
+    child.stdout.on('data', d => out.push(d))
+    child.stderr.on('data', d => err.push(d))
+    child.stdin.on('error', () => {}) // a CLI that never reads its stdin
+    child.stdin.end(cmd.stdin)
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; void killTree(child) }, CALL_TIMEOUT_MS)
+    const onAbort = () => { reject(signal.reason); void killTree(child) }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const settle = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); removeScratch() }
+    child.on('error', e => { settle(); reject(e) })
+    child.on('close', code => {
+      settle()
+      if (timedOut) reject(new Error(`${p.label} timed out after ${CALL_TIMEOUT_MS / 1000}s`))
+      else if (code === 0) resolve({ text: Buffer.concat(out).toString('utf8').trim() })
+      else reject(new Error(`${p.label} exited with code ${code}: ${Buffer.concat(err).toString('utf8').trim().slice(-300)}`))
     })
-  } finally {
-    try { rmSync(scratch, { recursive: true, force: true }) } catch {}
-  }
+  })
+}
+
+// A mod call's result, on time or late: its usage always counts; its text only while the call is pending.
+function receiveModelResult(r) {
+  if (!unreported.delete(r.id)) return
+  const spent = claudeQuotaOf(r.ok ? r.usage : undefined)
+  if (spent) usage = { claudeQuota: usage.claudeQuota + spent }
+  pendingModel.get(r.id)?.(r)
 }
 
 // A Claude call takes one prompt: earlier turns are written out before the last.
@@ -228,30 +251,32 @@ const asPrompt = list =>
 // The instruction, then the conversation, as one prompt (the fork and CLI engines).
 const withInstruction = (system, list) => [system, asPrompt(list)].filter(Boolean).join('\n\n')
 
-// Every chat engine: { system?, messages: [{ role, content }], onChunk? } in,
-// { text, footer: { engine, latencyMs, tokens?, claudeQuota } } out; a failure throws.
-async function chatWith(id, { system, messages: list, onChunk }) {
+// Every chat engine: { system?, messages: [{ role, content }], onChunk?, signal? } in,
+// { text, footer: { engine, latencyMs, tokens?, claudeQuota } } out; a failure throws,
+// and so does an aborted `signal`, at once.
+async function chatWith(id, { system, messages: list, onChunk, signal }) {
   const p = profiles[id]
   const started = Date.now()
   let r
   if (p.type === 'openai-compatible') {
     const key = readJsonFile(KEYS)?.[id]
-    r = { ...(await chatCompletion({ ...p, key, system, messages: list, onChunk, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
+    r = { ...(await chatCompletion({ ...p, key, system, messages: list, onChunk, signal, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
   } else if (p.type === 'cli') {
     // One combined prompt: the instruction, the context and the question.
-    r = { ...(await runCli(p, withInstruction(system, list))), claudeQuota: 0 }
+    r = { ...(await runCli(p, withInstruction(system, list), signal)), claudeQuota: 0 }
   } else if (p.type === 'claude-fork') {
     // No system instruction: one would break the fork's cache, so it leads the prompt.
-    r = await runClaude('fork', withInstruction(system, list))
+    r = await runClaude('fork', { prompt: withInstruction(system, list), signal })
   } else {
-    r = await runClaude('haiku', asPrompt(list), system)
+    r = await runClaude('haiku', { prompt: asPrompt(list), system, signal })
   }
   return { text: r.text, footer: { engine: p.label, latencyMs: Date.now() - started, tokens: r.tokens, claudeQuota: r.claudeQuota } }
 }
 
 // Fills `msg` from `run`, streaming when the engine streams; `emit` shows each change.
 // A failure is kept apart in `msg.error`: it is English, whatever the target.
-async function answerInto(msg, id, target, run, emit = upsert) {
+// A cancelled answer keeps what streamed before Cancel, with no error.
+async function answerInto(msg, id, target, run, { emit = upsert, signal } = {}) {
   const started = Date.now()
   const put = text => Object.assign(msg, { text }, written(target, text))
   try {
@@ -259,9 +284,10 @@ async function answerInto(msg, id, target, run, emit = upsert) {
     put(r.text)
     msg.meta = r.footer
   } catch (err) {
-    msg.error = String(err.message ?? err)
-    msg.meta = { engine: profiles[id].label, latencyMs: Date.now() - started, claudeQuota: profiles[id].type.startsWith('claude-') ? undefined : 0 }
-    log(`${id} failed: ${err}`)
+    const isCancelled = signal?.aborted === true
+    if (!isCancelled) msg.error = String(err.message ?? err)
+    msg.meta = { engine: profiles[id].label, latencyMs: Date.now() - started, claudeQuota: profiles[id].type.startsWith('claude-') ? undefined : 0, ...(isCancelled && { isCancelled }) }
+    if (!isCancelled) log(`${id} failed: ${err}`)
   }
   msg.done = true
   emit({ ...msg })
@@ -301,16 +327,20 @@ async function ask({ question, isEnglish, scope, engine: id, language, style }) 
     upsert({ id: randomUUID(), kind: 'notice', text: CLI_NOTICE, done: true, lang: 'en', dir: 'ltr' })
   }
   const msg = { id: randomUUID(), kind: 'answer', text: '', done: false, ...written(target, '') }
+  running = { id: msg.id, controller: new AbortController() }
+  const { signal } = running.controller
   upsert(msg)
-  await answerInto(msg, id, target, async onChunk => {
-    try {
-      return await chatWith(id, { ...askRequest(id, scope, tutor, sideChat), onChunk })
-    } catch (err) {
-      if (err.reason !== 'nothing-to-fork') throw err
-      // Before the session's first turn there is nothing to fork: Haiku reads the transcript instead.
-      return chatWith('claude-haiku', { ...askRequest('claude-haiku', 'full', tutor, sideChat), onChunk })
-    }
-  })
+  try {
+    await answerInto(msg, id, target, async onChunk => {
+      try {
+        return await chatWith(id, { ...askRequest(id, scope, tutor, sideChat), onChunk, signal })
+      } catch (err) {
+        if (err.reason !== 'nothing-to-fork' || signal.aborted) throw err
+        // Before the session's first turn there is nothing to fork: Haiku reads the transcript instead.
+        return chatWith('claude-haiku', { ...askRequest('claude-haiku', 'full', tutor, sideChat), onChunk, signal })
+      }
+    }, { signal })
+  } finally { running = undefined }
 }
 
 // ---- mirror ----------------------------------------------------------------
@@ -363,7 +393,7 @@ function translate(block) {
       showBlock(block)
     }
     const system = mirrorPrompt(target, style)
-    await answerInto({ text: '', done: false, ...written(target, '') }, id, target, onChunk => chatWith(id, { system, messages: [{ role: 'user', content: block.text }], onChunk }), emit)
+    await answerInto({ text: '', done: false, ...written(target, '') }, id, target, onChunk => chatWith(id, { system, messages: [{ role: 'user', content: block.text }], onChunk }), { emit })
   }).catch(err => log(`mirror failed: ${err}`))
 }
 
@@ -436,6 +466,10 @@ const server = createServer(async (req, res) => {
         askQueue = askQueue.then(() => ask(q)).catch(err => log(`ask failed: ${err}`))
       }
       break
+    case '/cancel':
+      // Only the answer the window means: a click that lands after it finished cancels nothing.
+      if (running && body.id === running.id) running.controller.abort()
+      break
     case '/settings':
       applySettings(body)
       savePrefs()
@@ -447,7 +481,7 @@ const server = createServer(async (req, res) => {
       send('snapshot', snapshot())
       break
     case '/model-result':
-      pendingModel.get(body.id)?.(body)
+      receiveModelResult(body)
       break
     case '/open': {
       // One window per session: a connected one is never duplicated.

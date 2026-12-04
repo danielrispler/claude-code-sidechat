@@ -47,6 +47,7 @@
   .badge { display: inline-block; padding: 0 6px; border-radius: 10px; margin-inline-end: 6px; }
   .badge.zero { background: #1e3a28; color: var(--ok); }
   .badge.cost { background: #3d2a17; color: var(--warn); }
+  .cancel { margin-top: 6px; font-size: 12px; padding: 1px 8px; }
   .typing::after { content: "▍"; animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8px 12px; }
@@ -115,7 +116,7 @@ const STR = {
   question: 'Question', placeholder: 'Ask about the session… (Enter to send, Shift+Enter for a new line)', send: 'Ask',
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
   user: 'You', answer: 'Answer', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
-  error: 'Error', claudeTokens: 'Claude tokens',
+  error: 'Error', claudeTokens: 'Claude tokens', cancel: 'Cancel', cancelled: 'Cancelled',
   explainChip: 'Explain simply what happened in the latest turn.',
   risks: 'Risks?', risksChip: 'What are the risks of this change?',
   diff: 'Explain the diff', diffChip: 'Explain the diff and the code changes.',
@@ -185,7 +186,7 @@ function foot(meta) {
   const free = meta.claudeQuota === 0
   const badge = `<span class="badge ${free ? 'zero' : 'cost'}">${STR.claudeTokens}: ${meta.claudeQuota ?? '?'}</span>`
   const t = meta.tokens ? Object.entries(meta.tokens).filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`).join(' · ') : ''
-  return `<div class="foot" dir="ltr">${badge}${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
+  return `<div class="foot" dir="ltr">${badge}${meta.isCancelled ? `${STR.cancelled} · ` : ''}${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
 }
 // Until the mirror's own view lands, only translated and failed blocks show.
 const isShown = b => b.translation !== undefined || b.error !== undefined
@@ -202,12 +203,16 @@ function draw(m) {
   const atBottom = $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 60
   if (!el) { el = document.createElement('div'); el.id = 'm-' + m.id; $('log').append(el) }
   el.className = `msg ${m.kind}`
+  // A running answer's Cancel button is kept across streamed chunks, so a click never lands on a replaced one.
+  const cancel = m.kind === 'answer' && !m.done && (el.querySelector('.cancel') ?? Object.assign(document.createElement('button'), { className: 'cancel', textContent: STR.cancel }))
+  if (cancel) cancel.dataset.cancel = m.id
   const body = m.kind === 'divider' ? ''
     : `<div class="body${m.done ? '' : ' typing'}" dir="${m.dir === 'rtl' ? 'rtl' : 'ltr'}"${m.lang ? ` lang="${esc(m.lang)}"` : ''}>${md(m.text)}</div>`
   const error = m.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(m.error)}</div>` : ''
   el.innerHTML = `<div class="tag">${STR[m.kind]}</div>${body}${error}${m.done ? foot(m.meta) : ''}`
   // A language the server doesn't know: the input follows what was last written in it.
   if ((m.kind === 'answer' || m.kind === 'mirror') && !m.lang && !m.error && m.text && !target.dir) setInputDirection(m.dir)
+  if (cancel) el.append(cancel)
   if (atBottom) $('log').scrollTop = $('log').scrollHeight
 }
 let settings = {}
@@ -285,6 +290,11 @@ $('send').onclick = async () => {
   if (await ask(q)) { if ($('input').value === q) $('input').value = '' } else banner(STR.down)
 }
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('send').click() } }
+// Cancel ends the running answer; the next queued question starts at once.
+$('log').addEventListener('click', e => {
+  const b = e.target.closest('[data-cancel]')
+  if (b) { b.disabled = true; post('/cancel', { id: b.dataset.cancel }) }
+})
 document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(STR[b.dataset.chip], true) })
 
 // ---- status
