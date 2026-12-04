@@ -13,3 +13,7 @@ Side questions sit in the session timeline where they were asked, with the answe
 
 - **C · chat** (`c-chat.html`): chat bubbles; side questions are tinted violet blocks.
 - **D · journal** (`d-journal.html`): a reading view; side questions are inset note cards.
+
+## E · the current candidate (`sidechat.html`)
+
+One timeline on one palette: slate neutrals, iris for side questions and actions, amber only for cost and warnings, in light and dark. The Demo button holds the state switches.

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fbfbfd" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101116" media="(prefers-color-scheme: dark)">
+<title>sidechat prototype E</title>
+<link rel="stylesheet" href="sidechat.css">
+</head>
+<body>
+<a class="skip" href="#composer">Skip to question box</a>
+<header class="top">
+  <h1 translate="no">claude-code-sidechat<span>main</span></h1>
+  <span data-slot="mode"></span>
+  <button type="button" popovertarget="settings">Settings</button>
+  <button type="button" popovertarget="demo">Demo</button>
+  <div id="settings" popover role="dialog" aria-label="Settings">
+    <div data-slot="language"></div><div data-slot="style"></div><div data-slot="engines"></div><div data-slot="auto"></div>
+    <button type="button" popovertarget="settings" popovertargetaction="hide">Close</button>
+  </div>
+  <div id="demo" popover role="dialog" aria-label="Demo controls (not part of the design)">
+    <label><input type="checkbox" data-demo="fastBlocked"> Fast unavailable</label>
+    <label><input type="checkbox" data-demo="answered"> Question answered</label>
+    <label><input type="checkbox" data-demo="plainAsk"> Plain Ask running</label>
+    <p id="toast" class="small" role="status"></p>
+  </div>
+  <div data-slot="notice" aria-live="polite"></div>
+</header>
+<main aria-labelledby="log-title"><h2 class="sr" id="log-title">Session and side questions</h2><div data-slot="timeline"></div></main>
+<div class="dock" id="composer" tabindex="-1"><div data-slot="pending"></div><div data-slot="composer"></div></div>
+<script src="data.js"></script>
+<script src="app.js"></script>
+<script>
+const log = document.querySelector('main')
+log.scrollTop = log.scrollHeight
+</script>
+</body>
+</html>

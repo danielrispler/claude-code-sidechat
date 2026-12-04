@@ -4,7 +4,7 @@
   const state = { lang: 'he', style: 'as-written', mode: 'fast', fastBlocked: false, smart: 'claude-haiku', ask: 'claude-fork', auto: true, notice: false, answered: false, plainAsk: false }
   const $ = (s, el = document) => el.querySelector(s)
   const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
-  const inline = s => esc(s).replace(/`([^`]+)`/g, '<code dir="ltr">$1</code>')
+  const inline = s => esc(s).replace(/`([^`]+)`/g, '<code dir="ltr" translate="no">$1</code>')
   const pre = s => `<pre dir="ltr" tabindex="0"><code>${esc(s)}</code></pre>`
   const english = s => s.split('```').map((part, i) => i % 2 ? pre(part.trim()) : `<p>${inline(part.trim())}</p>`).join('')
   const d = () => FAKE[state.lang]
@@ -74,7 +74,7 @@
   // Pinned above the composer, so a running question stays in reach while the session moves on.
   const pending = () => `<div class="pending" dir="ltr"><span class="working">${state.plainAsk ? state.ask + ' is working…' : 'Investigating · server/server.mjs'}</span><span class="small">1 queued</span><button type="button" data-jump>Show</button><button type="button" data-act="cancel">Cancel</button></div>`
 
-  const select = (key, label, options) => `<label>${label} <select data-set="${key}">${options.map(([v, t]) => `<option value="${v}"${state[key] === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
+  const select = (key, label, options) => `<label>${label} <select name="${key}" data-set="${key}">${options.map(([v, t]) => `<option value="${v}"${state[key] === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
   const controls = {
     language: () => select('lang', 'Language', Object.entries(FAKE).map(([k, v]) => [k, v.name])),
     style: () => select('style', 'Style', [['as-written', 'As written'], ['explain-simply', 'Explain simply']]),
@@ -89,10 +89,10 @@
       select('ask', 'Ask engine', [['claude-fork', 'claude-fork'], ['claude-haiku', 'claude-haiku'], ['gemini', 'Gemini API'], ['agy', 'agy (CLI)']]),
     auto: () => `<label><input type="checkbox" data-set="auto"${state.auto ? ' checked' : ''}> Auto-mirror ${costless() ? '<span class="tag zero">free</span>' : `<span class="tag cost">spends ${state.smart.startsWith('claude') ? 'Claude quota' : 'your ' + state.smart}</span>`}</label>`,
     notice: () => state.notice ? '<p class="notice" role="status">Auto-mirror turned off: the mirror now costs quota. Tick Auto-mirror to opt in.</p>' : '',
-    scope: () => state.ask === 'claude-fork' ? '<span class="small">Context: whole session</span>' : '<label>Context <select><option>Latest turn + first request</option><option>Whole session</option></select></label>',
+    scope: () => state.ask === 'claude-fork' ? '<span class="small">Context: whole session</span>' : '<label>Context <select name="scope"><option>Latest turn + first request</option><option>Whole session</option></select></label>',
   }
-  const composer = () => `<form class="composer">${controls.scope()}<textarea rows="2" lang="${state.lang}" dir="${d().dir}" aria-label="Question"></textarea>
-    <span><button type="button">Ask</button> <button type="button">Investigate in repo</button></span></form>`
+  const composer = () => `<form class="composer">${controls.scope()}<textarea rows="2" name="question" autocomplete="off" placeholder="${d().placeholder}" lang="${state.lang}" dir="${d().dir}" aria-label="Question"></textarea>
+    <span><button type="button" class="primary" data-act="ask">Ask</button> <button type="button" data-act="investigate">Investigate in Repo</button></span></form>`
 
   // Elements with data-slot="name" are filled by controls[name] or a content renderer.
   const slots = { ...controls, mirror, thread, composer, timeline, pending }

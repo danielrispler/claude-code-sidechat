@@ -2,7 +2,7 @@
 // `code` in backticks is rendered left-to-right and never translated.
 window.FAKE = {
   he: {
-    name: 'עברית', dir: 'rtl',
+    name: 'עברית', dir: 'rtl', placeholder: 'שאלה על הסשן…',
     reply1: ['Claude עדכן את `server/server.mjs` כך שכל חלון מקבל קוד הפעלה חד-פעמי.', 'לפני השינוי הקוד נשאר בתוקף כל עוד השרת רץ. עכשיו הוא פג אחרי דקה אחת, או אחרי השימוש הראשון.'],
     reply2: ['הבדיקות עברו: 14 מתוך 14. נשאר להחליט איפה לשמור את ה-cookie.'],
     code: "const code = randomBytes(16).toString('hex')\ncodes.set(code, Date.now() + 60_000)",
@@ -18,7 +18,7 @@ window.FAKE = {
     simple: 'מוסבר בפשטות',
   },
   es: {
-    name: 'Español', dir: 'ltr',
+    name: 'Español', dir: 'ltr', placeholder: 'Pregunta sobre la sesión…',
     reply1: ['Claude actualizó `server/server.mjs` para que cada ventana reciba un código de arranque de un solo uso.', 'Antes, el código era válido mientras el servidor siguiera activo. Ahora caduca al cabo de un minuto o tras el primer uso.'],
     reply2: ['Las pruebas pasan: 14 de 14. Falta decidir dónde guardar la cookie.'],
     code: "const code = randomBytes(16).toString('hex')\ncodes.set(code, Date.now() + 60_000)",
