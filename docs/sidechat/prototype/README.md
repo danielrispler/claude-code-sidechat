@@ -14,6 +14,10 @@ Side questions sit in the session timeline where they were asked, with the answe
 - **C · chat** (`c-chat.html`): chat bubbles; side questions are tinted violet blocks.
 - **D · journal** (`d-journal.html`): a reading view; side questions are inset note cards.
 
-## E · the current candidate (`sidechat.html`)
+## V1–V3 · current candidates
 
-One timeline on one palette: slate neutrals, iris for side questions and actions, amber only for cost and warnings, in light and dark. The Demo button holds the state switches.
+Each shows a short example first; "Show every state" in the dashed bar switches to the full timeline. One fixed palette each.
+
+- **V1 bubbles** (`v1-bubbles.html`), green on paper: the session is a plain document, and only your private chat uses bubbles.
+- **V2 names** (`v2-names.html`), black, white and orange: every message has a name badge; the private chat is an orange box.
+- **V3 folded** (`v3-folded.html`), navy and yellow: each private question folds to one line inside the session.
