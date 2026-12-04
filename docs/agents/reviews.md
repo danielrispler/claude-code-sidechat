@@ -16,4 +16,13 @@ After drafting the tickets and before the user sees them: write one file holding
 
 ## Final diff
 
-After `/implement-spec`'s `/code-review` fixes are committed and checks pass, before `gh pr create`: `node scripts/outside-review.mjs --out <scratchpad>`. The PR body gets an "Outside review" section: the model, the `cost:` line, and each finding marked fixed or rejected with its reason. On `skipped` or `review unavailable` the section is that one line and the PR goes ahead; tell the user.
+Automatic, without asking: once `/implement`'s or `/implement-spec`'s `/code-review` fixes are committed and checks pass, before `gh pr create`, run `node scripts/outside-review.mjs --out <scratchpad>` as a background task.
+
+The script decides whether Gemini reads the diff (`decide` in the script, tested in `test/outside-review.test.mjs`). It reviews only when a code hunk outside the tests adds or removes a line that:
+- spawns or kills processes, or the hunk is in `server/platform.mjs` (process lifecycle)
+- touches the server's request checks or API keys (auth and keys)
+- spends Claude quota: the mod's `$.model` calls, the Claude engines, the budget, auto-mirror
+
+or, with none of those, when the branch's issue is a spec: it has sub-issues, its `Route:` line names a risk area, or the branch is a spec's integration branch (`issue-<feature>`). Anything else prints `skipped: no risk match`. `--force` reviews any diff, but never under the quota floor.
+
+The PR body gets an "Outside review" section: the model, the `cost:` line, and each finding marked fixed or rejected with its reason. On `skipped` or `review unavailable` the section is that one line and the PR goes ahead; when the line is about the Gemini quota, also post it as a comment on the PR.

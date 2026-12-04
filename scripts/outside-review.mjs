@@ -1,9 +1,10 @@
-// The outside review: Gemini, through `agy`, reads a branch's diff before its PR is opened.
+// The outside review: Gemini, through `agy`, reads a risky diff before its PR is opened.
 //
-//   node scripts/outside-review.mjs [--model <id>] [--out <folder>]
+//   node scripts/outside-review.mjs [--force] [--model <id>] [--out <folder>]
 //
-// It reviews the commits of HEAD since the merge-base with `origin/main`, once: there is no second
-// round. Its first line is the verdict: `reviewed: <n> findings`, `skipped: <reason>` or
+// It reads the commits of HEAD since the merge-base with `origin/main`, and reviews them once, with
+// no second round, only when `decide` finds a risk (or with `--force`); else it prints `skipped: no
+// risk match`. Its first line is the verdict: `reviewed: <n> findings`, `skipped: <reason>` or
 // `review unavailable: <reason>`. It never fails a PR: whatever stops the review, it says why and
 // exits 0; only a wrong option exits 2. The findings go to a JSON file in `--out`.
 //
@@ -20,13 +21,62 @@ const TIMEOUT_MINUTES = 15;
 class Usage extends Error {}
 
 export const options = (argv) => {
-  const opts = { model: DEFAULT_MODEL, out: tmpdir() };
+  const opts = { force: false, model: DEFAULT_MODEL, out: tmpdir() };
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i].replace(/^--/, "");
-    if (["--model", "--out"].includes(argv[i]) && argv[i + 1]) opts[name] = argv[++i];
+    if (argv[i] === "--force") opts.force = true;
+    else if (["--model", "--out"].includes(argv[i]) && argv[i + 1]) opts[name] = argv[++i];
     else throw new Usage(`unknown or incomplete option ${argv[i]}`);
   }
   return opts;
+};
+
+export const SKIPPED = "skipped: no risk match";
+
+// The risk rules, matched against the lines a code hunk adds or removes (context lines don't count).
+// Each names what a mistake there costs: a process left running, a secret let through, quota spent.
+const CODE = /\.(mjs|js|ts|tsx)$/;
+const TESTS = /(^|\/)test\/|\.test\.tsx?$/;
+const RISKS = [
+  { why: "process lifecycle", line: /\b(spawn|spawnSync|execFile|execFileSync|kill|killTree|taskkill|detached|process\.exit)\b|\$\.process\./, path: /^server\/platform\.mjs$/ },
+  { why: "auth or keys", line: /x-sidechat-token|\bTOKEN\b|headers\.(host|origin|cookie)|sec-fetch-site|set-cookie|launch.?code|api.?key|key.?file|writePrivateFile|hasKey/i },
+  { why: "Claude quota", line: /\$\.model\.|runClaude|claude-(haiku|fork)|\bbudget\b|autoMirror|autoTranslate/ },
+];
+
+// Each hunk of a unified diff: its file after the change, and the lines it adds or removes.
+// A deleted file is named by its path before the change.
+const hunks = (diff) => {
+  const out = [];
+  let path = null;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("--- ")) path = line === "--- /dev/null" ? null : line.slice("--- a/".length);
+    else if (line.startsWith("+++ ")) path = line === "+++ /dev/null" ? path : line.slice("+++ b/".length);
+    else if (line.startsWith("@@")) out.push({ path, changed: [] });
+    else if (out.length && /^[+-]/.test(line)) out.at(-1).changed.push(line.slice(1));
+  }
+  return out;
+};
+
+// Why this diff gets a review, or that it gets none. `facts.issue()` reads the branch's issue
+// (its sub-issue count and its `Route:` line); it is asked last, and only on an `issue-<n>-…` branch.
+export const decide = (opts, facts) => {
+  if (opts.force) return { review: true, why: "--force" };
+  const why = new Set();
+  for (const hunk of hunks(facts.diff)) {
+    if (!hunk.path || !CODE.test(hunk.path) || TESTS.test(hunk.path)) continue;
+    for (const risk of RISKS)
+      if (risk.path?.test(hunk.path) || hunk.changed.some((l) => risk.line.test(l))) why.add(`${risk.why}: ${hunk.path}`);
+  }
+  if (why.size === 0) {
+    const number = /^issue-(\d+)\b/.exec(facts.branch)?.[1];
+    if (/^issue-/.test(facts.branch) && !number) why.add(`a spec's integration branch: ${facts.branch}`);
+    else if (number) {
+      const issue = facts.issue(number);
+      if (issue.subIssues > 0) why.add(`issue #${number} is a spec`);
+      else if (/risk area/i.test(issue.route)) why.add(`issue #${number}'s route names a risk area`);
+    }
+  }
+  return why.size ? { review: true, why: [...why].join("; ") } : { review: false, line: SKIPPED };
 };
 
 /** The findings' shape, enforced by `agy --json-schema`. */
@@ -205,6 +255,13 @@ const main = async (opts) => {
   const skip = (line) => console.log([line, ...notes].join("\n"));
   const diff = git("-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, head);
   if (!diff) return skip(`skipped: no change between ${base.slice(0, 9)} and HEAD`);
+  const issue = (number) => ({
+    subIssues: Number(safe(() => run("gh", ["api", `repos/{owner}/{repo}/issues/${number}`, "--jq", ".sub_issues_summary.total // 0"], { timeout: 30_000 }), "0")) || 0,
+    route: safe(() => run("gh", ["issue", "view", number, "--json", "body", "--jq", ".body"], { timeout: 30_000 }), "").split("\n").find((l) => l.includes("**Route:**")) ?? "",
+  });
+  const decision = decide(opts, { diff, branch: git("rev-parse", "--abbrev-ref", "HEAD"), issue });
+  if (!decision.review) return skip(decision.line);
+  notes.push(`why: ${decision.why}`);
   const before = git("status", "--porcelain");
   if (before) notes.push("note: uncommitted changes are not reviewed; the review reads HEAD");
   // Before any quota is spent: the findings must have somewhere to go.
@@ -294,7 +351,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
     await main(options(process.argv.slice(2)));
   } catch (error) {
     if (error instanceof Usage) {
-      console.error(`${error.message}\nusage: outside-review [--model <id>] [--out <folder>]`);
+      console.error(`${error.message}\nusage: outside-review [--force] [--model <id>] [--out <folder>]`);
       process.exit(2);
     }
     // Whatever else stops the review, the PR goes ahead with the reason.
