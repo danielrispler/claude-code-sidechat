@@ -368,8 +368,7 @@ async function shutdown() {
   for (const res of clients) res.end()
   server.close()
   await Promise.all([...helpers].map(killTree))
-  // Retries: on Windows a just-closed log can stay locked a moment (EBUSY, EPERM).
-  try { rmSync(DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch (err) { log(`session folder not removed: ${err}`) }
+  try { rmSync(DIR, { recursive: true, force: true }) } catch {}
   process.exit(0)
 }
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, shutdown)
