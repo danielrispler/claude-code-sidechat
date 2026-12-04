@@ -1,15 +1,28 @@
-import type { EngineInterface, Register } from 'claude-code'
+import type { ApiContentBlock, EngineInterface, Register, SessionAppendDoor, SessionAppendMessage, SessionMessage } from 'claude-code'
 
 // The mod starts a local node server (server/server.mjs) the first time /sidechat
 // runs, feeds it the session after each main turn, and runs the Claude-side
 // model calls it asks for. Every command answer is display-only, so nothing
 // here reaches the main session's requests.
+//
+// It also keeps the mirror's buffer: the main conversation's append events
+// from session start, filtered to what the mirror shows, whether or not a
+// server runs. Each block carries the row's uuid (stable: the transcript file
+// and $.session.messages use the same one) and its index in the row.
 
 const TOOL_TEXT_CAP = 3000
 const READY_TIMEOUT_MS = 10_000
 
 type Msg = { role: 'user' | 'assistant'; text: string; isPrompt: boolean; tools: string[] }
 type Server = { url: string; token: string }
+// The wire type of POST /mirror's blocks (server/server.mjs reads the same).
+type Block =
+  | { kind: 'prompt' | 'reply'; uuid: string; index: number; text: string }
+  | { kind: 'tool'; uuid: string; index: number; toolUseId: string; tool: string; input: string }
+  | { kind: 'ask'; uuid: string; index: number; toolUseId: string; input: unknown }
+  | { kind: 'tool-result'; uuid: string; index: number; toolUseId: string; text: string; isError: boolean }
+// Earlier turns read from the session message list: untranslated, read-only, no keys.
+type HistoryBlock = { kind: 'prompt' | 'reply' | 'tool'; text: string }
 type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string }
 type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string }
 
@@ -21,6 +34,16 @@ const shown = (text: string) => ({ text, isTextDisplayOnly: true as const })
 let server: Server | undefined
 let starting: Promise<Server | undefined> | undefined
 
+// The mirror buffer, for the session `bufferSession`; `seen` holds every main
+// row's uuid since the mod loaded, kept or not, to find where the buffer begins.
+let buffer: Block[] = []
+let seen = new Set<string>()
+let bufferSession: string | undefined
+// Appends are recorded and sent in order, off the main session's hot path.
+let mirrorQueue: Promise<void> = Promise.resolve()
+// Live pushes wait for the opening load, so no block reaches the server ahead of earlier ones.
+let isMirrorLoaded = false
+
 async function post($: EngineInterface, path: string, body: unknown) {
   if (!server) return
   return $.http.fetch(`${server.url}${path}`, {
@@ -30,19 +53,103 @@ async function post($: EngineInterface, path: string, body: unknown) {
   })
 }
 
-async function pushTranscript($: EngineInterface, isTurnEnd: boolean) {
+// A row the person typed: user text, not a tool result.
+const isPrompt = (m: SessionMessage) => m.role === 'user' && m.text.trim() !== '' && !m.toolResults?.length
+
+async function pushTranscript($: EngineInterface) {
   if (!server) return
+  const session = await $.session.id()
   const messages = await $.session.messages()
   if ('deny' in messages) return
   const out: Msg[] = messages.map(m => ({
     role: m.role,
     text: m.text,
-    isPrompt: m.role === 'user' && m.text.trim() !== '' && !(m.toolResults?.length),
+    isPrompt: isPrompt(m),
     tools: m.toolUses.map(
       t => `tool ${t.tool} ${clip(JSON.stringify(t.input))}${t.text ? `\nresult${t.isError ? ' (error)' : ''}: ${clip(t.text)}` : ''}`,
     ),
   }))
-  await post($, '/transcript', { messages: out, isTurnEnd })
+  await post($, '/transcript', { session, messages: out })
+}
+
+const textOf = (blocks: ApiContentBlock[]) =>
+  blocks.filter(b => b.type === 'text').map(b => String(b.text ?? '')).join('\n\n')
+
+// What the mirror keeps of one appended row; [] for a row it drops.
+function toBlocks(door: SessionAppendDoor, message: SessionAppendMessage, uuid: string): Block[] {
+  if (door === 'prompt') {
+    const text = textOf(message.content)
+    return message.isMeta || !text.trim() ? [] : [{ kind: 'prompt', uuid, index: 0, text }]
+  }
+  if (door === 'response') {
+    return message.content.flatMap((b, index): Block[] => {
+      if (b.type === 'text' && String(b.text ?? '').trim()) return [{ kind: 'reply', uuid, index, text: String(b.text) }]
+      if (b.type !== 'tool_use') return []
+      const toolUseId = String(b.id)
+      if (b.name === 'AskUserQuestion') return [{ kind: 'ask', uuid, index, toolUseId, input: b.input }]
+      return [{ kind: 'tool', uuid, index, toolUseId, tool: String(b.name), input: clip(JSON.stringify(b.input)) }]
+    })
+  }
+  if (door === 'tool-result') {
+    return message.content.flatMap((b, index): Block[] => {
+      if (b.type !== 'tool_result') return []
+      const text = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? textOf(b.content) : ''
+      return [{ kind: 'tool-result', uuid, index, toolUseId: String(b.tool_use_id), text: clip(text), isError: b.is_error === true }]
+    })
+  }
+  return []
+}
+
+// Starts the buffer over when the session id changed (a /clear or a resume).
+// `asked` is the id read when the row was appended, not when its turn in the queue came.
+async function currentSession(asked: Promise<string>) {
+  const id = await asked
+  if (id !== bufferSession) {
+    bufferSession = id
+    buffer = []
+    seen = new Set()
+  }
+  return id
+}
+
+function record($: EngineInterface, uuid: string, blocks: Block[]) {
+  const asked = $.session.id()
+  mirrorQueue = mirrorQueue.then(async () => {
+    const session = await currentSession(asked)
+    seen.add(uuid)
+    if (!blocks.length) return
+    buffer.push(...blocks)
+    if (isMirrorLoaded) await post($, '/mirror', { session, blocks })
+  }).catch(err => $.ui.log(`sidechat: mirror push failed: ${err}`, { to: 'debug' }))
+}
+
+// Turns this buffer misses (the mod loaded after they happened, or they came
+// from a resume) read from the session message list, as plain history.
+async function earlierTurns($: EngineInterface): Promise<HistoryBlock[]> {
+  const rows = await $.session.messages({ last: 4096 })
+  if (!Array.isArray(rows)) return []
+  // `seen` also holds rows the list never shows (attachments, hook rows), so
+  // only a listed row the mod saw marks where the buffer begins.
+  const first = rows.findIndex(r => r.uuid !== undefined && seen.has(r.uuid))
+  const early = first >= 0 ? rows.slice(0, first) : rows
+  return early.flatMap((m): HistoryBlock[] => {
+    if (m.role === 'user') return isPrompt(m) ? [{ kind: 'prompt', text: m.text }] : []
+    return [
+      ...(m.text.trim() ? [{ kind: 'reply' as const, text: m.text }] : []),
+      ...m.toolUses.map(t => ({ kind: 'tool' as const, text: `${t.tool} ${clip(JSON.stringify(t.input))}` })),
+    ]
+  })
+}
+
+// The opening load: the whole buffer plus any earlier history, in order with live pushes.
+function sendOpening($: EngineInterface) {
+  const asked = $.session.id()
+  mirrorQueue = mirrorQueue.then(async () => {
+    const session = await currentSession(asked)
+    await post($, '/mirror', { session, blocks: buffer, history: await earlierTurns($), isOpening: true })
+    isMirrorLoaded = true
+  }).catch(err => $.ui.log(`sidechat: mirror load failed: ${err}`, { to: 'debug' }))
+  return mirrorQueue
 }
 
 // One Claude call the server asked for; its answer (or failure) always goes back.
@@ -93,6 +200,7 @@ function startServer($: EngineInterface, cwd: string): Promise<Server | undefine
       } finally {
         server = undefined
         starting = undefined
+        isMirrorLoaded = false
         resolve(undefined)
       }
     })()
@@ -107,10 +215,16 @@ export const register: Register = on => {
     return started
   })
 
+  on('session.append', async ($, e, next) => {
+    const stored = await next(e)
+    if (e.agentId === undefined && stored.deny === undefined) record($, stored.uuid, toBlocks(e.door, stored.message, stored.uuid))
+    return stored
+  })
+
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId === undefined) {
-      await pushTranscript($, true).catch(err => $.ui.log(`sidechat: transcript push failed: ${err}`, { to: 'debug' }))
+      await pushTranscript($).catch(err => $.ui.log(`sidechat: transcript push failed: ${err}`, { to: 'debug' }))
     }
     return done
   })
@@ -122,7 +236,8 @@ export const register: Register = on => {
     }
     const ready = await startServer($, await $.session.cwd())
     if (!ready) return shown('sidechat: the server did not start (is `node` on PATH?).')
-    await pushTranscript($, false)
+    await pushTranscript($)
+    await sendOpening($)
     // The server owns the launch (its platform adapter picks the command per OS),
     // and launches nothing while a window is connected.
     const res = await post($, '/open', {})
@@ -135,7 +250,9 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
-    await post($, '/shutdown', {}).catch(() => undefined)
+    // A /clear or an in-place resume goes on under a new session id: the
+    // server stays, and learns the new id with the next mirror push.
+    if (e.reason !== 'clear' && e.reason !== 'resume') await post($, '/shutdown', {}).catch(() => undefined)
     return next(e)
   })
 }

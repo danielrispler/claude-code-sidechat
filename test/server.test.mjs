@@ -255,27 +255,73 @@ test('nothing to fork falls back to claude-haiku with the transcript', async () 
   } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
-test('auto-translate translates the reply text, not the tool calls, while a window is open', async () => {
+// An open window: collects every SSE frame as it arrives.
+async function openWindow(s) {
+  const res = await fetch(`${s.url}/events?t=${s.token}`)
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
+  const frames = () => text.split('\n\n').filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
+  await waitFor(() => frames().some(f => f.event === 'snapshot'))
+  return { frames, raw: () => text, snapshot: () => frames().filter(f => f.event === 'snapshot').at(-1).data, close: () => reader.cancel() }
+}
+const prompt = (uuid, text) => ({ kind: 'prompt', uuid, index: 0, text })
+const reply = (uuid, text) => ({ kind: 'reply', uuid, index: 0, text })
+
+test('auto-mirror translates each live reply block once; the opening load and a re-sent buffer never translate again, and a reload keeps translations', async () => {
   const s = await start({ settings: { smartEngine: 'test' } })
-  const w = await watch(s)
   try {
+    const win = await openWindow(s)
     await post(s, '/settings', { autoTranslate: true })
-    await post(s, '/transcript', {
-      isTurnEnd: true,
-      messages: [
-        { role: 'user', text: 'fix the bug', isPrompt: true, tools: [] },
-        { role: 'assistant', text: '', isPrompt: false, tools: ['tool Bash {"command":"git status"}'] },
-        { role: 'assistant', text: 'The bug is fixed in `server.mjs`.', isPrompt: false, tools: [] },
-      ],
-    })
-    const { msg, raw } = await w.until('mirror')
-    assert.equal(msg.text, 'שלום `code`')
-    assert.doesNotMatch(raw, /�/)
-    const prompt = JSON.stringify(api.requests.at(-1).body.messages)
-    assert.match(prompt, /The bug is fixed in `server\.mjs`\./)
-    assert.doesNotMatch(prompt, /git status/)
-    assert.doesNotMatch(prompt, /fix the bug/)
-  } finally { await w.close(); s.parent.kill('SIGKILL') }
+    const before = api.requests.length
+    await post(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.')] })
+    await post(s, '/mirror', { session: 'test-session', blocks: [
+      prompt('p2', 'and the test'),
+      { kind: 'tool', uuid: 't1', index: 0, toolUseId: 'tu1', tool: 'Bash', input: '{"command":"git status"}' },
+      reply('r2', 'The bug is fixed in `server.mjs`.'),
+    ] })
+    assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'r2' && f.data.translation && !f.data.isTranslating)), 'the live reply is translated')
+    assert.doesNotMatch(win.raw(), /\uFFFD/, 'no broken Hebrew characters')
+    // The buffer is sent again (a second /sidechat): nothing new to translate.
+    await post(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.'), prompt('p2', 'and the test'), reply('r2', 'The bug is fixed in `server.mjs`.')] })
+    await new Promise(r => setTimeout(r, 200))
+    assert.equal(api.requests.length, before + 1, 'one translation in all')
+    const sent = JSON.stringify(api.requests.at(-1).body.messages)
+    assert.match(sent, /The bug is fixed in `server\.mjs`\./)
+    assert.doesNotMatch(sent, /git status|fix the bug|Looking/)
+    win.close()
+
+    const reloaded = await openWindow(s)
+    const blocks = reloaded.snapshot().mirror.blocks
+    assert.deepEqual(blocks.map(b => b.uuid), ['p1', 'r1', 'p2', 't1', 'r2'], 'merged without duplicates, in order')
+    assert.equal(blocks.find(b => b.uuid === 'r2').translation, 'שלום `code`')
+    assert.equal(blocks.find(b => b.uuid === 'r1').translation, undefined, 'the opening load stays untranslated')
+    assert.equal(blocks.find(b => b.uuid === 'r1').isEarlier, true)
+    reloaded.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('/sidechat new keeps the mirror; a new session id resets it and adds a divider to the Ask thread', async () => {
+  const s = await start({ settings: { askEngine: 'test' } })
+  try {
+    const history = [{ kind: 'prompt', text: 'before the mod loaded' }]
+    await post(s, '/mirror', { session: 'test-session', isOpening: true, history, blocks: [prompt('p1', 'fix the bug')] })
+    await post(s, '/reset', {})
+    let win = await openWindow(s)
+    assert.deepEqual(win.snapshot().mirror.blocks.map(b => b.uuid), ['p1'], 'the mirror outlives a new Ask thread')
+    assert.deepEqual(win.snapshot().mirror.history, history, 'earlier turns are kept as read-only history')
+    assert.equal(win.snapshot().mirror.history[0].key, undefined, 'history has no dedup key')
+
+    await post(s, '/mirror', { session: 'next-session', blocks: [prompt('p1', 'fix the bug')] })
+    assert.ok(await waitFor(() => win.snapshot().chat.some(m => m.kind === 'divider')), 'a new-session divider in the Ask thread')
+    win.close()
+    win = await openWindow(s)
+    const { mirror } = win.snapshot()
+    assert.deepEqual(mirror.history, [], 'history went with the old session')
+    assert.deepEqual(mirror.blocks.map(b => b.uuid), ['p1'], 'the same row is new in the new session')
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
 })
 
 test('UI choices survive a new server (the next session)', async () => {

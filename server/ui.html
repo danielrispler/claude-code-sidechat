@@ -143,7 +143,7 @@ function md(src) {
 }
 
 // ---- rendering
-const TAGS = { user: 'אתה', answer: 'תשובה', mirror: 'תרגום אוטומטי' }
+const TAGS = { user: 'אתה', answer: 'תשובה', mirror: 'תרגום אוטומטי', divider: 'סשן חדש' }
 function foot(meta) {
   if (!meta) return ''
   const free = meta.claudeQuota === 0
@@ -152,6 +152,8 @@ function foot(meta) {
   const t = meta.tokens ? Object.entries(meta.tokens).filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`).join(' · ') : ''
   return `<div class="foot">${badge}${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
 }
+// Until the mirror's own view lands, a translated mirror block shows as an auto-translation.
+const drawBlock = b => { if (b.translation !== undefined) draw({ id: b.key, kind: 'mirror', text: b.translation, done: !b.isTranslating, meta: b.meta }) }
 function draw(m) {
   $('log').querySelector('.empty')?.remove()
   let el = document.getElementById('m-' + m.id)
@@ -217,12 +219,14 @@ events.addEventListener('snapshot', e => {
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
   engines = s.engines
   fillEngines()
-  $('log').innerHTML = s.chat.length ? '' : '<div class="empty">שאל שאלה על הסשן, או הפעל תרגום אוטומטי.</div>'
+  $('log').innerHTML = s.chat.length || s.mirror.blocks.some(b => b.translation !== undefined) ? '' : '<div class="empty">שאל שאלה על הסשן, או הפעל תרגום אוטומטי.</div>'
   s.chat.forEach(draw)
+  s.mirror.blocks.forEach(drawBlock)
 })
 events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner('החיבור לשרת נסגר. הרץ ‎/sidechat‎ שוב.') }
 events.onopen = () => { if ($('banner').textContent.startsWith('החיבור')) banner('') }
 events.addEventListener('msg', e => draw(JSON.parse(e.data)))
+events.addEventListener('block', e => drawBlock(JSON.parse(e.data)))
 </script>
 </body>
 </html>

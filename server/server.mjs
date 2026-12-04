@@ -3,7 +3,7 @@
 // calls OpenAI-compatible APIs directly (a plain model call: no tools, no files),
 // and asks the mod (over stdout) for Claude calls. Exits with its session.
 
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { basename, dirname, join } from 'node:path'
@@ -15,7 +15,7 @@ const arg = name => {
   const i = process.argv.indexOf(`--${name}`)
   return i > 0 ? process.argv[i + 1] : undefined
 }
-const SESSION = arg('session') ?? 'dev'
+let sessionId = arg('session') ?? 'dev'
 const PROJECT = basename(arg('cwd') ?? process.cwd())
 const UI = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8')
 const TOKEN = randomBytes(16).toString('hex')
@@ -76,7 +76,14 @@ const engines = Object.entries(profiles).map(([id, p]) => ({
 
 // ---- state ---------------------------------------------------------------
 let messages = [] // transcript from the mod: { role, text, isPrompt, tools[] }
-let chat = [] // what the UI shows: { id, kind: 'user'|'answer'|'mirror', text, meta, done }
+let chat = [] // the Ask thread: { id, kind: 'user'|'answer'|'divider', text, meta, done }
+// Mirror turns, kept apart from the Ask thread. `blocks` come from the mod's
+// buffer (POST /mirror), each keyed by session, row uuid, block index and a
+// hash of its content; `history` is earlier turns the buffer missed:
+// untranslated, read-only, with no keys. A block's translation lives on the
+// block, in memory only: it survives window reloads and goes with the server.
+let mirror = { blocks: [], history: [] }
+let blockKeys = new Set()
 const VALID = {
   autoTranslate: v => typeof v === 'boolean',
   scope: v => v === 'last' || v === 'full',
@@ -94,8 +101,7 @@ const clients = new Set()
 const helpers = new Set() // child processes the server owns; each dies with it, tree and all
 const pendingModel = new Map() // id -> resolve, for Claude calls run by the mod
 let askQueue = Promise.resolve()
-let mirrorBusy = false
-let mirrorQueued = false
+let mirrorQueue = Promise.resolve()
 
 // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
 const savePrefs = () => {
@@ -114,12 +120,6 @@ const lastPromptIndex = () => {
 }
 const firstPrompt = () => messages.find(m => m.isPrompt)?.text ?? ''
 const lastTurn = () => render(messages.slice(Math.max(lastPromptIndex(), 0)))
-// The agent's own words in the latest turn: what auto-translate translates.
-const lastReply = () => {
-  const i = lastPromptIndex()
-  if (i < 0) return ''
-  return messages.slice(i + 1).filter(m => m.role === 'assistant' && m.text.trim()).map(m => m.text).join('\n\n')
-}
 const capped = (text, max) => {
   const mark = '[older part cut]\n'
   if (text.length <= max) return text
@@ -144,7 +144,7 @@ const upsert = msg => {
   else chat.push(msg)
   send('msg', msg)
 }
-const snapshot = () => ({ chat, engines, settings })
+const snapshot = () => ({ chat, mirror, engines, settings })
 // Prunes dead connections, so a closed window stops auto-translate.
 setInterval(() => send('ping', {}), 15_000).unref()
 
@@ -192,11 +192,11 @@ async function chatWith(id, { system, messages: list, onChunk }) {
   return { text: r.text, footer: { engine: p.label, latencyMs: Date.now() - started, tokens: r.tokens, claudeQuota: r.claudeQuota } }
 }
 
-// Fills chat message `msg` from `run`, streaming when the engine streams.
-async function answerInto(msg, id, run) {
+// Fills `msg` from `run`, streaming when the engine streams; `emit` shows each change.
+async function answerInto(msg, id, run, emit = upsert) {
   const started = Date.now()
   try {
-    const r = await run(piece => { msg.text += piece; upsert({ ...msg }) })
+    const r = await run(piece => { msg.text += piece; emit({ ...msg }) })
     msg.text = r.text
     msg.meta = r.footer
   } catch (err) {
@@ -205,7 +205,7 @@ async function answerInto(msg, id, run) {
     log(`${id} failed: ${err}`)
   }
   msg.done = true
-  upsert({ ...msg })
+  emit({ ...msg })
 }
 
 // The side chat so far, as chat messages (the newest exchanges).
@@ -246,23 +246,59 @@ async function ask({ question, scope, engine: id }) {
   })
 }
 
-async function mirror() {
-  const reply = lastReply()
-  if (!settings.autoTranslate || clients.size === 0 || !reply.trim()) {
-    log(`mirror skipped: autoTranslate=${settings.autoTranslate} clients=${clients.size} replyChars=${reply.length}`)
-    return
+// ---- mirror ----------------------------------------------------------------
+const blockKey = b => {
+  const { uuid, index, ...content } = b
+  return `${sessionId}:${uuid}:${index}:${createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 16)}`
+}
+const showBlock = b => send('block', b)
+
+// Merges blocks from the mod. A block already held is skipped, so a re-sent
+// buffer never overwrites a translation or translates twice. Blocks of the
+// opening load, or that land while no window is open, stay untranslated.
+function receiveMirror({ session, blocks, history, isOpening }) {
+  followSession(session)
+  if (Array.isArray(history) && history.length) mirror.history = history
+  for (const b of Array.isArray(blocks) ? blocks : []) {
+    const key = blockKey(b)
+    if (blockKeys.has(key)) continue
+    blockKeys.add(key)
+    const block = { ...b, key, isEarlier: isOpening === true || clients.size === 0 }
+    mirror.blocks.push(block)
+    showBlock(block)
+    if (!block.isEarlier && block.kind === 'reply') translate(block)
   }
-  if (mirrorBusy) { mirrorQueued = true; return }
-  mirrorBusy = true
-  try {
-    const msg = { id: randomUUID(), kind: 'mirror', text: '', done: false }
-    upsert(msg)
-    const id = settings.smartEngine
-    await answerInto(msg, id, onChunk => chatWith(id, { system: MIRROR, messages: [{ role: 'user', content: reply }], onChunk }))
-  } finally {
-    mirrorBusy = false
-    if (mirrorQueued) { mirrorQueued = false; void mirror() }
-  }
+}
+
+function translate(block) {
+  if (!settings.autoTranslate) return
+  const id = settings.smartEngine
+  // A block whose session's mirror was reset is never translated, nor shown.
+  const isCurrent = () => mirror.blocks.includes(block)
+  mirrorQueue = mirrorQueue.then(async () => {
+    if (!isCurrent()) return
+    const emit = m => {
+      if (!isCurrent()) return
+      block.translation = m.text
+      block.isTranslating = !m.done
+      block.meta = m.meta
+      showBlock(block)
+    }
+    await answerInto({ text: '', done: false }, id, onChunk => chatWith(id, { system: MIRROR, messages: [{ role: 'user', content: block.text }], onChunk }), emit)
+  }).catch(err => log(`mirror failed: ${err}`))
+}
+
+// A new session id from the mod (a /clear or a resume): the transcript and
+// mirror start over, and the Ask thread gets a divider.
+function followSession(session) {
+  if (typeof session !== 'string' || session === sessionId) return
+  log(`session changed: ${sessionId} -> ${session}`)
+  sessionId = session
+  messages = []
+  mirror = { blocks: [], history: [] }
+  blockKeys = new Set()
+  chat.push({ id: randomUUID(), kind: 'divider', text: 'new session', done: true })
+  send('snapshot', snapshot())
 }
 
 // ---- HTTP ----------------------------------------------------------------
@@ -289,7 +325,7 @@ const server = createServer(async (req, res) => {
   if (token !== TOKEN) { res.writeHead(403).end('forbidden'); return }
 
   if (req.method === 'GET' && url.pathname === '/') {
-    const title = escapeHtml(`${PROJECT} · ${SESSION.slice(0, 8)}`)
+    const title = escapeHtml(`${PROJECT} · ${sessionId.slice(0, 8)}`)
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
     res.end(UI.replace('__TITLE__', () => title))
     return
@@ -306,9 +342,12 @@ const server = createServer(async (req, res) => {
   const body = await readJson(req)
   switch (url.pathname) {
     case '/transcript':
+      followSession(body.session)
       if (Array.isArray(body.messages)) messages = body.messages
-      log(`transcript: ${messages.length} messages, isTurnEnd=${body.isTurnEnd}`)
-      if (body.isTurnEnd) void mirror()
+      log(`transcript: ${messages.length} messages`)
+      break
+    case '/mirror':
+      receiveMirror(body)
       break
     case '/ask':
       if (typeof body.question === 'string' && body.question.trim()) {
