@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import http from 'node:http'
+import test from 'node:test'
+import { startFakeGemini } from './fake-gemini.mjs'
+
+const gemini = await startFakeGemini()
+test.after(() => gemini.close())
+
+const here = new URL('.', import.meta.url).pathname
+const SERVER = join(here, '..', 'server', 'server.mjs')
+
+function start(tmp = mkdtempSync(join(tmpdir(), 'he-test-'))) {
+  const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER, '--session', 'test-session'], {
+    env: { ...process.env, HE_SIDECAR_GEMINI_URL: gemini.url, GEMINI_API_KEY: 'test-key', HE_SIDECAR_TMP: tmp, HE_SIDECAR_CONFIG: join(tmp, 'config') },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  return new Promise(resolve => {
+    const got = { parent, tmp }
+    let buf = ''
+    parent.stdout.on('data', d => {
+      buf += d
+      for (const line of buf.split('\n').slice(0, -1)) {
+        const m = JSON.parse(line)
+        if (m.type === 'pid') got.pid = m.pid
+        if (m.type === 'ready') Object.assign(got, m)
+      }
+      buf = buf.slice(buf.lastIndexOf('\n') + 1)
+      if (got.pid && got.url) resolve(got)
+    })
+  })
+}
+const isAlive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+const waitFor = async (check, ms = 6000) => {
+  const end = Date.now() + ms
+  while (Date.now() < end) { if (await check()) return true; await new Promise(r => setTimeout(r, 100)) }
+  return false
+}
+
+test('refuses requests without the token', async () => {
+  const s = await start()
+  try {
+    assert.equal((await fetch(`${s.url}/`)).status, 403)
+    assert.equal((await fetch(`${s.url}/?t=${s.token}`)).status, 200)
+    const rebound = await new Promise(resolve => {
+      const u = new URL(s.url)
+      http.get({ host: u.hostname, port: u.port, path: `/?t=${s.token}`, headers: { host: 'evil.example' } }, r => { r.resume(); resolve(r.statusCode) })
+    })
+    assert.equal(rebound, 403, 'a foreign Host header is refused')
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('streams a Gemini answer over SSE, Hebrew intact across chunks, with a zero-Claude-token footer', async () => {
+  const s = await start()
+  try {
+    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-he-token': s.token }, body: JSON.stringify(b) })
+    await post('/transcript', { messages: [{ role: 'user', text: 'fix the bug', isPrompt: true, tools: [] }, { role: 'assistant', text: 'done', isPrompt: false, tools: [] }] })
+    const res = await fetch(`${s.url}/events?t=${s.token}`)
+    const reader = res.body.getReader()
+    await post('/ask', { question: 'מה קרה?', scope: 'last', model: 'gemini:gemini-test' })
+    let text = ''
+    const found = await waitFor(async () => {
+      const { value } = await reader.read()
+      text += new TextDecoder().decode(value)
+      return /"done":true[^\n]*"claudeTokens":0/.test(text)
+    })
+    assert.ok(found, 'a finished answer arrives')
+    assert.match(text, /שלום `code`/)
+    assert.doesNotMatch(text, /\uFFFD/, 'no broken Hebrew characters')
+    await reader.cancel()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('auto-translate translates the reply text, not the tool calls, while a window is open', async () => {
+  const s = await start()
+  try {
+    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-he-token': s.token }, body: JSON.stringify(b) })
+    const res = await fetch(`${s.url}/events?t=${s.token}`)
+    const reader = res.body.getReader()
+    await post('/settings', { autoTranslate: true, autoEngine: 'gemini:gemini-test' })
+    await post('/transcript', {
+      isTurnEnd: true,
+      messages: [
+        { role: 'user', text: 'fix the bug', isPrompt: true, tools: [] },
+        { role: 'assistant', text: '', isPrompt: false, tools: ['tool Bash {"command":"git status"}'] },
+        { role: 'assistant', text: 'The bug is fixed in `server.mjs`.', isPrompt: false, tools: [] },
+      ],
+    })
+    let text = ''
+    assert.ok(await waitFor(async () => {
+      const { value } = await reader.read()
+      text += new TextDecoder().decode(value)
+      return /"kind":"mirror"[^\n]*"done":true/.test(text)
+    }), 'a finished translation arrives')
+    const prompt = JSON.stringify(gemini.requests.at(-1).contents)
+    assert.match(prompt, /The bug is fixed in `server\.mjs`\./)
+    assert.doesNotMatch(text, /\uFFFD/)
+    assert.doesNotMatch(prompt, /git status/)
+    assert.doesNotMatch(prompt, /fix the bug/)
+    await reader.cancel()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('UI choices survive a new server (the next session)', async () => {
+  const first = await start()
+  await fetch(`${first.url}/settings`, { method: 'POST', headers: { 'x-he-token': first.token }, body: JSON.stringify({ autoTranslate: true, qaModel: 'gemini:gemini-test', scope: 'full' }) })
+  first.parent.kill('SIGKILL')
+  const second = await start(first.tmp)
+  try {
+    const res = await fetch(`${second.url}/events?t=${second.token}`)
+    const reader = res.body.getReader()
+    const { value } = await reader.read()
+    const snapshot = JSON.parse(new TextDecoder().decode(value).split('data: ')[1])
+    assert.equal(snapshot.settings.autoTranslate, true)
+    assert.equal(snapshot.settings.qaModel, 'gemini:gemini-test')
+    assert.equal(snapshot.settings.scope, 'full')
+    await reader.cancel()
+  } finally { second.parent.kill('SIGKILL') }
+})
+
+test('exits and removes its folder when the parent dies', async () => {
+  const s = await start()
+  assert.ok(isAlive(s.pid))
+  const dir = readdirSync(s.tmp).find(n => n.startsWith('he-sidecar-'))
+  assert.ok(dir, 'session folder exists')
+  s.parent.kill('SIGKILL')
+  assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited after its parent died')
+  assert.ok(!existsSync(join(s.tmp, dir)), 'session folder removed')
+})
+
+test('two quick questions run one after the other', async () => {
+  const s = await start()
+  try {
+    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-he-token': s.token }, body: JSON.stringify(b) })
+    const before = gemini.requests.length
+    await Promise.all([post('/ask', { question: 'one', model: 'gemini:gemini-test' }), post('/ask', { question: 'two', model: 'gemini:gemini-test' })])
+    assert.ok(await waitFor(() => gemini.requests.length === before + 2))
+    const second = JSON.stringify(gemini.requests.at(-1).contents)
+    assert.match(second, /שלום `code`/, 'the second question saw the first answer in its history')
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('exits on POST /shutdown', async () => {
+  const s = await start()
+  try {
+    await fetch(`${s.url}/shutdown`, { method: 'POST', headers: { 'x-he-token': s.token } })
+    assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited')
+  } finally { s.parent.kill('SIGKILL') }
+})

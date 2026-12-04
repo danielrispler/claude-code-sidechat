@@ -1,0 +1,11 @@
+{
+  "name": "margin",
+  "owner": { "name": "Daniel Rispler" },
+  "plugins": [
+    {
+      "name": "margin",
+      "source": "./",
+      "description": "A side window for a live Claude Code session: read each turn in your own language and ask follow-up questions, answered off the main context."
+    }
+  ]
+}
