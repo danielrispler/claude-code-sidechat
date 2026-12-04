@@ -1,0 +1,6 @@
+{
+  "critic": [
+    {"cli": "agy", "model": "gemini-4-neon-medium"},
+    {"cli": "claude", "model": "opus", "effort": "high"}
+  ]
+}

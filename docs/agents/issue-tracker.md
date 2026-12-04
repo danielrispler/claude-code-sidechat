@@ -21,6 +21,9 @@ Infer the repo from `git remote -v`; `gh` does this inside a clone. GitHub share
 
 ## Publish
 
+Run the breakdown critic ([reviews.md](./reviews.md)) before the user sees a breakdown.
+
+
 When a skill says "publish to the issue tracker", create the issues above. Replacing an existing ticket set needs the user's approval of the new breakdown first.
 
 ## Read, frontier and claim
@@ -44,4 +47,4 @@ When a skill says "publish to the issue tracker", create the issues above. Repla
 - **Blocked commands.** An implementer that hits a command auto mode blocks reports the command and stops; pass it to the user, and resume the implementer once they have run or allowed it.
 - **Resolve.** Once the ticket is merged into the integration branch, tick its criteria in the issue body, then close it with a comment holding the resolution, the merge commit and the `Route outcome:` line.
 - **Final review.** Once every ticket is closed, run `/code-review` on the integration branch; the implementer that fixes its findings runs on the `strong` tier.
-- **Finish with a PR.** Push the branch and open a PR against `main`, its body written with `$pr`. Merge only when the user asks.
+- **Finish with a PR.** Run the outside review ([reviews.md](./reviews.md)), then push the branch and open a PR against `main`, its body written with `$pr`. Merge only when the user asks, by [ship.md](./ship.md).
