@@ -434,6 +434,7 @@ test('the title names the repo and follows the branch after each finished turn',
     assert.ok(await waitFor(() => title() === 'sidechat · my-repo · feature-x'), `title is ${title()}`)
     const page = await (await fetch(`${s.url}/?t=${s.token}`)).text()
     assert.match(page, /<title>sidechat · my-repo · feature-x<\/title>/)
+    assert.doesNotMatch(page, /__TITLE__/, "every title placeholder is filled")
 
     git('checkout', '-q', '-b', 'next')
     await post(s, '/transcript', { messages: [] })

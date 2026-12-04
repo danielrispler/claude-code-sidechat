@@ -415,7 +415,7 @@ const server = createServer(async (req, res) => {
 
   if (req.method === 'GET' && url.pathname === '/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
-    res.end(UI.replace('__TITLE__', () => escapeHtml(title)))
+    res.end(UI.replaceAll('__TITLE__', () => escapeHtml(title)))
     return
   }
   if (req.method === 'GET' && url.pathname === '/events') {
