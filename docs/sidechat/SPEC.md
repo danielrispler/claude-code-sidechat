@@ -140,7 +140,7 @@ How the two kinds of profile are kept apart:
 
 Two interfaces, because a chat model and a translator are different things.
 
-- **Chat engines** take `{ system?, messages: [{ role, content }], onChunk? }` and return the text plus a footer `{ engine, latencyMs, tokens?, claudeQuota }`. `tokens` is optional because some providers don't report usage.
+- **Chat engines** take `{ system?, messages: [{ role, content }], onChunk?, signal? }` (aborting `signal` is Cancel) and return the text plus a footer `{ engine, latencyMs, tokens?, claudeQuota }`. `tokens` is optional because some providers don't report usage.
 - **Translator** (Apple only) takes `(blocks, source, target)` and returns the translated blocks.
 
 | Engine | Interface | Where it runs | Key | Used for |
@@ -382,5 +382,5 @@ Cases:
   - The mod is loaded at session start: `session.start` fired before the first append. Rows a load returns are never appends (`--resume`, and every row from before a mod was enabled or hot-reloaded mid-session), so those turns come from the session message list as history.
   - `/clear` raises `session.end` with reason `clear`, then the process goes on under a new id with no `session.start`. The mod keeps the server on `clear` and `resume`, and the server learns the new id from the next mirror push.
 - **Minimum macOS for Fast, settled in #13**: 26.0. The headless `TranslationSession(installedSource:target:)` initializer is `@available(macOS 26.0)` in the Translation framework's interface (`Translation.swiftinterface`, macOS 27.2 SDK); the 26.4 the review gave is the overload that also takes a `preferredStrategy`, which the helper doesn't use. The helper compiled with `swiftc` and translated English to Hebrew on macOS 27.2 (the smoke test). It is built into `~/Library/Caches/sidechat/sidechat-apple-<source hash>`.
-- **Fast until the language and auto-mirror tickets land (#11, #12)**: the mirror translates English to Hebrew, `mirrorMode` defaults to `fast`, and while Fast is disabled a Fast mirror leaves blocks in English rather than switch engines. A block Fast can't translate cleanly carries `fallback: { reason, retry: 'smart' }`; the window's English-with-Retry view comes with mirror rendering (#10).
+- **Fast until the auto-mirror and rendering tickets land (#10, #12)**: `mirrorMode` defaults to `fast`, which applies to `as-written` only. Eligibility is checked per target language when a window opens (that first use builds the helper) and again on each new window or language change while Fast isn't ready. While Fast is disabled, a Fast mirror leaves blocks in English rather than switch engines. A block Fast can't translate cleanly carries `fallback: { reason, retry: 'smart' }`; the window's English-with-Retry view comes with mirror rendering (#10).
 - **Repo**: the plugin lives in its own repo, `claude-code-sidechat`, with its own marketplace file and CI. The dsh repo removes the `he-sidecar` plugin and links sidechat from its README. The research notes move with the spec into the sidechat repo.

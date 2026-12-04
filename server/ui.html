@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="he" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
@@ -31,10 +31,13 @@
   .msg { padding: 8px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
   .msg.user { background: var(--user); align-self: flex-start; max-width: 90%; }
   .msg.mirror { background: var(--mirror); }
+  .msg.notice { border-color: var(--accent); }
   .msg .tag { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
   .msg p, .msg ul, .msg ol { margin: 4px 0; }
   .msg ul, .msg ol { padding-inline-start: 20px; }
-  .msg :is(p, li, h1, h2, h3, h4) { unicode-bidi: plaintext; }
+  .error { color: var(--warn); }
+  select:disabled, button:disabled { opacity: .5; cursor: default; }
+  #language-other { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; width: 130px; }
   code { font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; background: var(--code);
     padding: 1px 4px; border-radius: 4px; direction: ltr; unicode-bidi: isolate; }
   pre { direction: ltr; text-align: left; background: var(--code); padding: 8px 10px;
@@ -44,44 +47,54 @@
   .badge { display: inline-block; padding: 0 6px; border-radius: 10px; margin-inline-end: 6px; }
   .badge.zero { background: #1e3a28; color: var(--ok); }
   .badge.cost { background: #3d2a17; color: var(--warn); }
+  .cancel { margin-top: 6px; font-size: 12px; padding: 1px 8px; }
   .typing::after { content: "▍"; animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8px 12px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
   .chips button { font-size: 13px; padding: 1px 8px; border-radius: 12px; }
   .row { display: flex; gap: 6px; }
-  textarea { flex: 1; resize: none; padding: 6px 8px; min-height: 40px; max-height: 160px; unicode-bidi: plaintext; }
+  textarea { flex: 1; resize: none; padding: 6px 8px; min-height: 40px; max-height: 160px; }
   .empty { color: var(--dim); text-align: center; margin-top: 30px; }
   table { border-collapse: collapse; margin: 6px 0; font-size: 14px; }
-  th, td { border: 1px solid var(--line); padding: 3px 8px; unicode-bidi: plaintext; }
+  th, td { border: 1px solid var(--line); padding: 3px 8px; }
   #banner { display: none; padding: 6px 12px; background: #3d2a17; color: var(--warn); font-size: 13px; }
   #banner.show { display: block; }
 </style>
 </head>
 <body>
 <header>
-  <span class="seg" id="scope" role="group" aria-label="היקף הקשר">
-    <button id="scope-last" aria-pressed="true" title="Last turn + the session's first request">תור אחרון</button>
-    <button id="scope-full" aria-pressed="false" title="The full session transcript">כל הסשן</button>
+  <label><span data-str="language"></span> <select id="language"></select></label>
+  <input id="language-other" data-str-label="languageOther" data-str-placeholder="languageOther" maxlength="60" hidden>
+  <label><span data-str="style"></span> <select id="style">
+    <option value="as-written" data-str="asWritten"></option>
+    <option value="explain-simply" data-str="explainSimply"></option>
+  </select></label>
+  <span class="seg" id="mode" role="group" data-str-label="mode">
+    <button id="fast" data-str="fast" aria-pressed="false" disabled></button>
+    <button id="smart" data-str="smart" aria-pressed="true"></button>
   </span>
-  <label>מודל <select id="ask-engine"></select></label>
-  <label><input type="checkbox" id="auto"> תרגום אוטומטי</label>
-  <select id="mirror-mode" aria-label="Mirror mode"><option value="fast">Fast</option><option value="smart">Smart</option></select>
-  <label>מנוע <select id="smart-engine"></select></label>
-  <button id="new-chat">שיחה חדשה</button>
+  <span class="seg" id="scope" role="group" data-str-label="scope">
+    <button id="scope-last" aria-pressed="true" data-str="scopeLast" data-str-title="scopeLastTitle"></button>
+    <button id="scope-full" aria-pressed="false" data-str="scopeFull" data-str-title="scopeFullTitle"></button>
+  </span>
+  <label><span data-str="askEngine"></span> <select id="ask-engine"></select></label>
+  <label><input type="checkbox" id="auto"> <span data-str="auto"></span></label>
+  <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
+  <button id="new-chat" data-str="newChat"></button>
 </header>
 <div id="banner" role="status"></div>
-<main id="log"><div class="empty">שאל שאלה על הסשן, או הפעל תרגום אוטומטי.</div></main>
+<main id="log"></main>
 <footer>
   <div class="chips">
-    <button data-q="הסבר בפשטות מה קרה בתור האחרון.">הסבר בפשטות</button>
-    <button data-q="מה הסיכונים בשינוי הזה?">מה הסיכונים?</button>
-    <button data-q="תסביר את ה-diff ואת השינויים בקוד.">תסביר את ה-diff</button>
-    <button data-q="מה השלב הבא ולמה?">מה הלאה?</button>
+    <button data-str="explainSimply" data-chip="explainChip"></button>
+    <button data-str="risks" data-chip="risksChip"></button>
+    <button data-str="diff" data-chip="diffChip"></button>
+    <button data-str="next" data-chip="nextChip"></button>
   </div>
   <div class="row">
-    <textarea id="input" rows="2" placeholder="שאלה בעברית… (Enter לשליחה, Shift+Enter לשורה חדשה)"></textarea>
-    <button id="send">שלח</button>
+    <textarea id="input" rows="2" dir="ltr" data-str-label="question" data-str-placeholder="placeholder"></textarea>
+    <button id="send" data-str="send"></button>
   </div>
 </footer>
 <script>
@@ -90,6 +103,30 @@ const $ = id => document.getElementById(id)
 const post = (path, body) => fetch(path, {
   method: 'POST', headers: { 'content-type': 'application/json', 'x-sidechat-token': TOKEN }, body: JSON.stringify(body),
 })
+
+// ---- every string the window shows (SPEC: Window; English only in v1)
+const STR = {
+  language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code',
+  style: 'Style', asWritten: 'As written', explainSimply: 'Explain simply',
+  mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
+  scope: 'Context scope', scopeLast: 'Latest turn', scopeFull: 'Whole session',
+  scopeLastTitle: "The latest turn and the session's first request", scopeFullTitle: 'The full session transcript',
+  askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
+  claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
+  question: 'Question', placeholder: 'Ask about the session… (Enter to send, Shift+Enter for a new line)', send: 'Ask',
+  empty: 'Ask a question about the session, or turn on Auto-mirror.',
+  user: 'You', answer: 'Answer', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
+  error: 'Error', claudeTokens: 'Claude tokens', cancel: 'Cancel', cancelled: 'Cancelled',
+  explainChip: 'Explain simply what happened in the latest turn.',
+  risks: 'Risks?', risksChip: 'What are the risks of this change?',
+  diff: 'Explain the diff', diffChip: 'Explain the diff and the code changes.',
+  next: 'What next?', nextChip: 'What is the next step, and why?',
+  down: 'The server is not reachable. Run /sidechat again.', closed: 'The connection to the server closed. Run /sidechat again.',
+}
+for (const el of document.querySelectorAll('[data-str]')) el.textContent = STR[el.dataset.str]
+for (const el of document.querySelectorAll('[data-str-title]')) el.title = STR[el.dataset.strTitle]
+for (const el of document.querySelectorAll('[data-str-label]')) el.setAttribute('aria-label', STR[el.dataset.strLabel])
+for (const el of document.querySelectorAll('[data-str-placeholder]')) el.setAttribute('placeholder', STR[el.dataset.strPlaceholder])
 
 // ---- tiny markdown: fences, inline code, bold, italics, links, headings, lists
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
@@ -100,7 +137,7 @@ function inline(s) {
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
     .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-  return out.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${spans[i]}</code>`)
+  return out.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code dir="ltr">${spans[i]}</code>`)
 }
 const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim())
 function md(src) {
@@ -114,7 +151,7 @@ function md(src) {
       closeList()
       const body = []
       while (++i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i])
-      out.push(`<pre><code>${esc(body.join('\n'))}</code></pre>`)
+      out.push(`<pre dir="ltr"><code dir="ltr">${esc(body.join('\n'))}</code></pre>`)
       continue
     }
     if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? '')) {
@@ -144,35 +181,86 @@ function md(src) {
 }
 
 // ---- rendering
-const TAGS = { user: 'אתה', answer: 'תשובה', mirror: 'תרגום אוטומטי', divider: 'סשן חדש' }
 function foot(meta) {
   if (!meta) return ''
   const free = meta.claudeQuota === 0
-  const badge = free ? '<span class="badge zero">Claude tokens: 0</span>'
-    : `<span class="badge cost">Claude tokens: ${meta.claudeQuota ?? '?'}</span>`
+  const badge = `<span class="badge ${free ? 'zero' : 'cost'}">${STR.claudeTokens}: ${meta.claudeQuota ?? '?'}</span>`
   const t = meta.tokens ? Object.entries(meta.tokens).filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`).join(' · ') : ''
-  return `<div class="foot">${badge}${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
+  return `<div class="foot" dir="ltr">${badge}${meta.isCancelled ? `${STR.cancelled} · ` : ''}${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
 }
-// Until the mirror's own view lands, a translated mirror block shows as an auto-translation.
-const drawBlock = b => { if (b.translation !== undefined) draw({ id: b.key, kind: 'mirror', text: b.translation, done: !b.isTranslating, meta: b.meta }) }
+// Until the mirror's own view lands, only translated and failed blocks show.
+const isShown = b => b.translation !== undefined || b.error !== undefined
+const drawBlock = b => {
+  if (!isShown(b)) return
+  // A failed block falls back to its English text.
+  const content = b.error ? { text: b.text, lang: 'en', dir: 'ltr' } : { text: b.translation, lang: b.lang, dir: b.dir }
+  draw({ id: b.key, kind: 'mirror', ...content, error: b.error, done: !b.isTranslating, meta: b.meta })
+}
+// Direction and language go on the content only; labels, errors and footers stay LTR.
 function draw(m) {
   $('log').querySelector('.empty')?.remove()
   let el = document.getElementById('m-' + m.id)
   const atBottom = $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 60
   if (!el) { el = document.createElement('div'); el.id = 'm-' + m.id; $('log').append(el) }
   el.className = `msg ${m.kind}`
-  el.innerHTML = `<div class="tag">${TAGS[m.kind]}</div><div class="${m.done ? '' : 'typing'}">${md(m.text)}</div>${m.done ? foot(m.meta) : ''}`
+  // A running answer's Cancel button is kept across streamed chunks, so a click never lands on a replaced one.
+  const cancel = m.kind === 'answer' && !m.done && (el.querySelector('.cancel') ?? Object.assign(document.createElement('button'), { className: 'cancel', textContent: STR.cancel }))
+  if (cancel) cancel.dataset.cancel = m.id
+  const body = m.kind === 'divider' ? ''
+    : `<div class="body${m.done ? '' : ' typing'}" dir="${m.dir === 'rtl' ? 'rtl' : 'ltr'}"${m.lang ? ` lang="${esc(m.lang)}"` : ''}>${md(m.text)}</div>`
+  const error = m.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(m.error)}</div>` : ''
+  el.innerHTML = `<div class="tag">${STR[m.kind]}</div>${body}${error}${m.done ? foot(m.meta) : ''}`
+  // A language the server doesn't know: the input follows what was last written in it.
+  if ((m.kind === 'answer' || m.kind === 'mirror') && !m.lang && !m.error && m.text && !target.dir) setInputDirection(m.dir)
+  if (cancel) el.append(cancel)
   if (atBottom) $('log').scrollTop = $('log').scrollHeight
 }
 let settings = {}
+let target = {}
+const setInputDirection = dir => $('input').setAttribute('dir', dir === 'rtl' ? 'rtl' : 'ltr')
+let languages = []
+let shownLanguage // so a change to another setting leaves the picker as the user has it
+// The picker lists native names; a language that isn't listed is typed.
+function showPreferences(s) {
+  settings = s.settings
+  target = s.target
+  const isNewLanguage = settings.language !== shownLanguage
+  if (isNewLanguage) {
+    shownLanguage = settings.language
+    const isListed = languages.some(l => l.code === settings.language)
+    $('language').value = isListed ? settings.language : ''
+    $('language-other').value = isListed ? '' : settings.language
+    $('language-other').hidden = isListed
+  }
+  if (target.code) $('input').setAttribute('lang', target.code)
+  else $('input').removeAttribute('lang')
+  if (target.dir || isNewLanguage) setInputDirection(target.dir)
+  fast = s.fast ?? fast
+  showStyle()
+}
+// Explain simply always uses Smart. Otherwise Fast is offered once the on-device
+// translator is ready for the target, and its reason and fix show while it isn't.
+let fast = { state: 'checking' }
+function showStyle() {
+  $('style').value = settings.style
+  const isSimply = settings.style === 'explain-simply'
+  const isReady = fast.state === 'ready' && fast.target === target.code
+  const isFast = settings.mirrorMode === 'fast' && !isSimply
+  $('fast').disabled = isSimply || !isReady
+  $('fast').title = isSimply ? STR.requiresSmart : isReady ? '' : fast.state === 'disabled' && fast.target === target.code ? `${fast.reason} ${fast.fix}` : STR.checkingFast
+  $('fast').setAttribute('aria-pressed', isFast)
+  $('smart').setAttribute('aria-pressed', !isFast)
+}
+$('fast').onclick = () => { save({ mirrorMode: 'fast' }); showStyle() }
+$('smart').onclick = () => { save({ mirrorMode: 'smart' }); showStyle() }
 const save = patch => { Object.assign(settings, patch); post('/settings', patch) }
 let engines = []
 function fillEngines() {
   for (const [sel, key] of [[$('ask-engine'), 'askEngine'], [$('smart-engine'), 'smartEngine']]) {
     const groups = {}
     for (const e of engines) {
-      if (key === 'smartEngine' && e.id === 'claude-fork') continue // the fork never mirrors
-      ;(groups[e.usesClaudeQuota ? 'Claude (uses Claude quota)' : 'Your API (no Claude quota)'] ??= []).push(e)
+      if (key === 'smartEngine' && (e.id === 'claude-fork' || e.isAskOnly)) continue // the fork and CLI engines never mirror
+      ;(groups[e.usesClaudeQuota ? STR.claudeGroup : e.isAskOnly ? STR.cliGroup : STR.apiGroup] ??= []).push(e)
     }
     sel.innerHTML = Object.entries(groups).map(([g, es]) =>
       `<optgroup label="${esc(g)}">${es.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
@@ -196,25 +284,29 @@ $('scope-full').onclick = () => setScope('full', true)
 $('ask-engine').onchange = e => { save({ askEngine: e.target.value }); showScope() }
 $('auto').onchange = e => save({ autoTranslate: e.target.checked })
 $('smart-engine').onchange = e => save({ smartEngine: e.target.value })
-$('mirror-mode').onchange = e => save({ mirrorMode: e.target.value })
-// Fast is disabled, with its reason and fix as the tooltip, while it can't run here.
-function showFast(fast) {
-  const option = $('mirror-mode').querySelector('[value=fast]')
-  option.disabled = fast.state !== 'ready'
-  option.title = fast.state === 'disabled' ? `${fast.reason} ${fast.fix}` : fast.state === 'checking' ? 'Checking on-device translation…' : ''
-  $('mirror-mode').title = option.title
+$('language').onchange = e => {
+  $('language-other').hidden = !!e.target.value
+  if (e.target.value) save({ language: e.target.value })
+  else $('language-other').focus()
 }
+$('language-other').onchange = e => { if (e.target.value.trim()) save({ language: e.target.value.trim() }) }
+$('style').onchange = e => { save({ style: e.target.value }); showStyle() }
 $('new-chat').onclick = () => post('/reset', {})
-const ask = async q => {
+const ask = async (q, isEnglish) => {
   if (!q.trim()) return false
-  try { return (await post('/ask', { question: q.trim(), scope })).ok } catch { return false }
+  try { return (await post('/ask', { question: q.trim(), scope, isEnglish })).ok } catch { return false }
 }
 $('send').onclick = async () => {
   const q = $('input').value
-  if (await ask(q)) { if ($('input').value === q) $('input').value = '' } else banner('השרת לא זמין. הרץ ‎/sidechat‎ שוב.')
+  if (await ask(q)) { if ($('input').value === q) $('input').value = '' } else banner(STR.down)
 }
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('send').click() } }
-document.querySelectorAll('.chips button').forEach(b => { b.onclick = () => ask(b.dataset.q) })
+// Cancel ends the running answer; the next queued question starts at once.
+$('log').addEventListener('click', e => {
+  const b = e.target.closest('[data-cancel]')
+  if (b) { b.disabled = true; post('/cancel', { id: b.dataset.cancel }) }
+})
+document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(STR[b.dataset.chip], true) })
 
 // ---- status
 function banner(text) { $('banner').textContent = text || ''; $('banner').classList.toggle('show', !!text) }
@@ -223,22 +315,23 @@ function banner(text) { $('banner').textContent = text || ''; $('banner').classL
 const events = new EventSource('/events?t=' + TOKEN)
 events.addEventListener('snapshot', e => {
   const s = JSON.parse(e.data)
-  settings = s.settings
+  languages = s.languages
+  shownLanguage = undefined
+  $('language').innerHTML = [...languages.map(l => `<option value="${esc(l.code)}" lang="${esc(l.code)}">${esc(l.native)}</option>`), `<option value="">${STR.otherLanguage}</option>`].join('')
+  showPreferences(s)
   $('auto').checked = !!settings.autoTranslate
-  $('mirror-mode').value = settings.mirrorMode
-  showFast(s.fast)
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
   engines = s.engines
   fillEngines()
-  $('log').innerHTML = s.chat.length || s.mirror.blocks.some(b => b.translation !== undefined) ? '' : '<div class="empty">שאל שאלה על הסשן, או הפעל תרגום אוטומטי.</div>'
+  $('log').innerHTML = s.chat.length || s.mirror.blocks.some(isShown) ? '' : `<div class="empty">${STR.empty}</div>`
   s.chat.forEach(draw)
   s.mirror.blocks.forEach(drawBlock)
 })
-events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner('החיבור לשרת נסגר. הרץ ‎/sidechat‎ שוב.') }
-events.onopen = () => { if ($('banner').textContent.startsWith('החיבור')) banner('') }
+events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner(STR.closed) }
+events.onopen = () => { if ($('banner').textContent === STR.closed) banner('') }
+events.addEventListener('settings', e => showPreferences(JSON.parse(e.data)))
 events.addEventListener('msg', e => draw(JSON.parse(e.data)))
 events.addEventListener('block', e => drawBlock(JSON.parse(e.data)))
-events.addEventListener('fast', e => showFast(JSON.parse(e.data)))
 </script>
 </body>
 </html>

@@ -5,7 +5,7 @@ Live translator, sidecar browser window, and zero-pollution Q&A assistant for Cl
 
 The `sidechat` plugin opens a side window for a live Claude Code session. It mirrors each turn in your own language (or in plain English) and answers follow-up questions about the session, without adding anything to the main session's context. RTL languages render right-to-left automatically.
 
-**Status: v1 in development.** The code here is an early prototype (Hebrew only), which v1 grows from: `/sidechat` opens the window and `/sidechat new` starts a fresh side chat. What v1 will be is in [docs/sidechat/SPEC.md](docs/sidechat/SPEC.md); the work is tracked as GitHub issues.
+**Status: v1 in development.** The code here is an early prototype, which v1 grows from: `/sidechat` opens the window and `/sidechat new` starts a fresh side chat. What v1 will be is in [docs/sidechat/SPEC.md](docs/sidechat/SPEC.md); the work is tracked as GitHub issues.
 
 ## Install
 
@@ -27,6 +27,14 @@ Ask uses Claude Fork by default and the mirror uses Claude Haiku; both spend Cla
 
 Presets: `openai`, `gemini`, `openrouter`, `ollama` (localhost, no key). Instead of a preset, give `baseUrl`. Optional: `label`, and `contextCap` (characters of session context, default 600000). The profile then shows in the window's engine lists.
 
+A CLI you already use can answer Ask questions (never the mirror). Add it under `cliProfiles` in the same file; the window can't add or change one:
+
+```json
+{ "cliProfiles": { "gemini-cli": { "command": "/usr/local/bin/gemini", "promptVia": "stdin", "label": "Gemini CLI" } } }
+```
+
+The prompt goes on stdin (`"promptVia": "stdin"`), in a file (an argument containing `{promptFile}`) or as an argument (`{prompt}`, e.g. `"args": ["-p", "{prompt}"]`, limited by the OS command-line cap). It runs with no shell from an empty scratch dir, with that CLI's own permissions. On Windows, point `command` at the real `.exe` or at `node.exe` with the CLI's script as the first argument: `.cmd` and `.bat` shims are refused.
+
 ## Docs
 
 - [SPEC.md](docs/sidechat/SPEC.md): the v1 spec
@@ -36,7 +44,8 @@ Presets: `openai`, `gemini`, `openrouter`, `ollama` (localhost, no key). Instead
 ## Tests
 
 ```bash
-node --test test/server.test.mjs   # server: HTTP + SSE seam
+npm install
+npm test                            # server (HTTP + SSE) and window (headless DOM) seams
 claude plugin test .               # mod
 claude plugin validate .
 ```

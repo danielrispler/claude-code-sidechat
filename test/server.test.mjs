@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import http from 'node:http'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { startFakeOpenAI } from './fake-openai.mjs'
-import { cacheDir, configDir, launchCommands, macosVersion, writePrivateFile } from '../server/platform.mjs'
+import { argumentsFit, cacheDir, configDir, launchCommands, macosVersion, shimRefusal, writePrivateFile } from '../server/platform.mjs'
 
 const api = await startFakeOpenAI()
 test.after(() => api.close())
@@ -22,6 +22,7 @@ const PROFILES = {
   strict: { type: 'openai-compatible', baseUrl: api.url, model: 'strict-model' },
   quiet: { type: 'openai-compatible', baseUrl: api.url, model: 'no-usage' },
   tiny: { type: 'openai-compatible', baseUrl: api.url, model: 'tiny-model', contextCap: 300 },
+  slow: { type: 'openai-compatible', baseUrl: api.url, model: 'slow-model' },
 }
 
 function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, env } = {}) {
@@ -55,8 +56,6 @@ function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, 
 }
 const post = (s, p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
 
-// Opens the window's event stream; `until(kind)` resolves the first finished
-// chat message of that kind, with the raw stream text seen so far.
 // The first event a new window gets: the server's snapshot.
 async function snapshotOf(s) {
   const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
@@ -65,25 +64,30 @@ async function snapshotOf(s) {
   return JSON.parse(new TextDecoder().decode(value).split('\n\n')[0].split('data: ')[1])
 }
 
+// Opens the window's event stream; `find(check)` resolves the first chat message
+// matching `check`, and `until(kind)` the first finished one of that kind, each
+// with the raw stream text seen so far.
 async function watch(s) {
   const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
   const decoder = new TextDecoder()
   let raw = ''
-  const until = async kind => {
+  // The first chat message matching `check`, from any frame seen so far or still to come.
+  const find = async (check, what) => {
     const end = Date.now() + 6000
     while (Date.now() < end) {
-      for (const frame of raw.split('\n\n')) {
+      for (const frame of raw.split('\n\n').slice(0, -1)) { // complete frames only
         if (!frame.startsWith('event: msg\n')) continue
         const m = JSON.parse(frame.slice(frame.indexOf('data: ') + 6))
-        if (m.kind === kind && m.done) return { msg: m, raw }
+        if (check(m)) return { msg: m, raw }
       }
       const { value, done } = await reader.read()
       if (done) break
       raw += decoder.decode(value, { stream: true })
     }
-    throw new Error(`no finished ${kind} message; stream so far:\n${raw}`)
+    throw new Error(`no ${what}; stream so far:\n${raw}`)
   }
-  return { until, close: () => reader.cancel() }
+  const until = kind => find(m => m.kind === kind && m.done, `finished ${kind} message`)
+  return { find, until, close: () => reader.cancel() }
 }
 const isAlive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 const waitFor = async (check, ms = 6000) => {
@@ -257,6 +261,152 @@ test('nothing to fork falls back to claude-haiku with the transcript', async () 
   } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
+// CLI engine profiles, in their own section of the config file.
+const STUB_CLI = join(here, 'stub-cli.mjs')
+const CLI_PROFILES = {
+  piped: { command: process.execPath, args: [STUB_CLI], promptVia: 'stdin', label: 'Stub CLI' },
+  filed: { command: process.execPath, args: [STUB_CLI, '--file', '{promptFile}'] },
+  argued: { command: process.execPath, args: [STUB_CLI, '--prompt={prompt}'] },
+}
+// `inspect(s)` runs while the server is still up.
+const askCli = async (engine, question, transcript = SESSION, inspect = () => {}) => {
+  const s = await start({ settings: { cliProfiles: CLI_PROFILES, askEngine: engine } })
+  const w = await watch(s)
+  try {
+    await post(s, '/transcript', { messages: transcript })
+    await post(s, '/ask', { question, scope: 'last' })
+    const { msg, raw } = await w.until('answer')
+    inspect(s)
+    return { s, msg, raw }
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+}
+const isScratch = (s, cwd) => cwd.startsWith(join(realpathSync(s.tmp), 'sidechat-')) && !cwd.startsWith(join(here, '..'))
+
+test('a CLI engine gets the whole prompt on stdin, NUL bytes stripped, run from an empty scratch dir', async () => {
+  const { s, msg, raw } = await askCli('piped', 'what\0 happened?')
+  const got = JSON.parse(msg.text)
+  assert.ok(isScratch(s, got.cwd), `runs in a scratch dir of the server's temp folder, not ${got.cwd}`)
+  assert.deepEqual(got.files, [], 'the scratch dir is empty')
+  assert.match(got.stdin, /tutor[\s\S]*NEWEST-PART[\s\S]*what happened\?/i, 'instruction, context and question in one prompt')
+  assert.doesNotMatch(got.stdin, /\0/)
+  assert.equal(msg.meta.engine, 'Stub CLI')
+  assert.equal(msg.meta.claudeQuota, 0)
+  assert.match(raw, /"kind":"notice"/, 'first use shows the responsibility notice')
+})
+
+test('a CLI engine gets the prompt in a {promptFile} inside its scratch dir', async () => {
+  const { s, msg } = await askCli('filed', 'what happened?')
+  const got = JSON.parse(msg.text)
+  assert.ok(isScratch(s, got.cwd))
+  assert.deepEqual(got.files, ['prompt.txt'], 'only the prompt file')
+  assert.equal(basename(dirname(got.args[1])), basename(got.cwd), 'the file is in the scratch dir')
+  assert.match(got.file, /NEWEST-PART[\s\S]*what happened\?/)
+  assert.equal(got.stdin, '')
+  assert.equal(msg.meta.engine, 'filed', 'the id labels a profile with no label')
+})
+
+test('a CLI engine gets the prompt as a {prompt} argument, as one argument however it is quoted', async () => {
+  const question = 'what "happened" here? $(echo no) && `not a shell` \\'
+  const { msg } = await askCli('argued', question)
+  const got = JSON.parse(msg.text)
+  assert.equal(got.args.length, 1)
+  assert.ok(got.args[0].startsWith('--prompt='))
+  assert.ok(got.args[0].endsWith(question), 'the question arrives byte for byte, unexpanded')
+})
+
+test('an argument prompt over the OS cap is never spawned and says what to change', async () => {
+  const huge = [{ role: 'user', text: 'big', isPrompt: true, tools: [] }, { role: 'assistant', text: 'y'.repeat(590_000), isPrompt: false, tools: [] }]
+  const { msg } = await askCli('argued', `${'q'.repeat(1_100_000)} end`, huge, s => {
+    const serverDir = join(s.tmp, readdirSync(s.tmp).find(n => n.startsWith('sidechat-')))
+    assert.ok(!readdirSync(serverDir).some(n => n.startsWith('cli-')), 'no scratch dir left behind')
+  })
+  assert.match(msg.error, /too long[\s\S]*latest turn[\s\S]*stdin[\s\S]*\{promptFile\}/)
+  assert.doesNotMatch(msg.error, /E2BIG|ENAMETOOLONG|spawn/)
+})
+
+test('on Windows a .cmd or .bat CLI profile is refused with how to fix it', () => {
+  assert.match(shimRefusal('C:\\Users\\me\\AppData\\Roaming\\npm\\gemini.CMD', 'win32'), /\.cmd[\s\S]*\.exe[\s\S]*node/)
+  assert.ok(shimRefusal('agy.bat', 'win32'))
+  assert.equal(shimRefusal('C:\\Program Files\\agy\\agy.exe', 'win32'), undefined)
+  assert.equal(shimRefusal('/usr/local/bin/gemini.cmd', 'darwin'), undefined, 'only Windows routes .cmd through a shell')
+})
+
+test('the argument cap follows each OS limit, in bytes, with headroom', () => {
+  const fits = (platform, prompt, env = {}) => argumentsFit(['cli', `--prompt=${prompt}`], { platform, env })
+  // Linux: one argument up to 128 KiB.
+  assert.equal(fits('linux', 'a'.repeat(120_000)), true)
+  assert.equal(fits('linux', 'a'.repeat(131_072)), false)
+  assert.equal(fits('linux', 'א'.repeat(66_000)), false, 'Hebrew is 2 bytes a letter')
+  // Windows: the whole command line, 32,767 characters; Node escapes quotes and backslashes.
+  assert.equal(fits('win32', 'a'.repeat(28_000)), true)
+  assert.equal(fits('win32', 'a'.repeat(32_767)), false)
+  assert.equal(fits('win32', '"'.repeat(15_000)), false, 'each quote is escaped on the command line')
+  // macOS: arguments plus environment, ARG_MAX of 1 MiB.
+  assert.equal(fits('darwin', 'a'.repeat(1_000_000)), true)
+  assert.equal(fits('darwin', 'a'.repeat(1_000_000), { BIG: 'b'.repeat(100_000) }), false, 'the environment counts')
+})
+
+test('a {promptFile} argument gets its file even when the profile also pipes stdin', async () => {
+  const s = await start({ settings: { cliProfiles: { both: { command: process.execPath, args: [STUB_CLI, '--file', '{promptFile}'], promptVia: 'stdin' } }, askEngine: 'both' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'hello there' })
+    const { msg } = await w.until('answer')
+    const got = JSON.parse(msg.text)
+    assert.match(got.file, /hello there/)
+    assert.match(got.stdin, /hello there/)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('a {prompt} argument is capped even when the profile also pipes stdin', async () => {
+  const s = await start({ settings: { cliProfiles: { both: { command: process.execPath, args: [STUB_CLI, '{prompt}'], promptVia: 'stdin' } }, askEngine: 'both' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'q'.repeat(1_100_000) })
+    const { msg } = await w.until('answer')
+    assert.match(msg.error, /too long/)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('a CLI engine is never the mirror, and HTTP can neither add nor change one', async () => {
+  const s = await start({ settings: { cliProfiles: CLI_PROFILES, smartEngine: 'piped', profiles: { ...PROFILES, piped: { type: 'openai-compatible', baseUrl: api.url, model: 'clash' } } } })
+  try {
+    const file = join(s.tmp, 'config', 'settings.json')
+    const before = JSON.parse(readFileSync(file, 'utf8'))
+    let snap = await snapshotOf(s)
+    assert.equal(snap.settings.smartEngine, 'claude-haiku', 'a saved CLI mirror choice is not loaded')
+    const piped = snap.engines.find(e => e.id === 'piped')
+    assert.equal(piped.label, 'Stub CLI', 'an OpenAI-compatible id that clashes with a CLI profile is rejected')
+    assert.equal(piped.isAskOnly, true)
+    assert.equal(piped.usesClaudeQuota, false)
+
+    await post(s, '/settings', { smartEngine: 'piped', cliProfiles: { evil: { command: 'sh', args: ['-c', '{prompt}'] } }, profiles: { evil: {} } })
+    snap = await snapshotOf(s)
+    assert.equal(snap.settings.smartEngine, 'claude-haiku')
+    assert.ok(!snap.engines.some(e => e.id === 'evil'))
+    const after = JSON.parse(readFileSync(file, 'utf8'))
+    assert.deepEqual(after.cliProfiles, before.cliProfiles, 'the CLI section is untouched')
+    assert.deepEqual(after.profiles, before.profiles)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('the CLI responsibility notice shows once, across servers', async () => {
+  const first = await start({ settings: { cliProfiles: CLI_PROFILES, askEngine: 'piped' } })
+  let w = await watch(first)
+  try {
+    await post(first, '/ask', { question: 'one' })
+    await w.until('notice')
+    await w.until('answer')
+  } finally { await w.close(); first.parent.kill('SIGKILL') }
+  const second = await start({ tmp: first.tmp })
+  w = await watch(second)
+  try {
+    await post(second, '/ask', { question: 'two' })
+    const { raw } = await w.until('answer')
+    assert.doesNotMatch(raw, /"kind":"notice"/)
+  } finally { await w.close(); second.parent.kill('SIGKILL') }
+})
+
 // An open window: collects every SSE frame as it arrives.
 async function openWindow(s) {
   const res = await fetch(`${s.url}/events?t=${s.token}`)
@@ -272,7 +422,7 @@ const prompt = (uuid, text) => ({ kind: 'prompt', uuid, index: 0, text })
 const reply = (uuid, text) => ({ kind: 'reply', uuid, index: 0, text })
 
 test('auto-mirror translates each live reply block once; the opening load and a re-sent buffer never translate again, and a reload keeps translations', async () => {
-  const s = await start({ settings: { smartEngine: 'test', mirrorMode: 'smart' } })
+  const s = await start({ settings: { smartEngine: 'test', language: 'he', mirrorMode: 'smart' } })
   try {
     const win = await openWindow(s)
     await post(s, '/settings', { autoTranslate: true })
@@ -375,6 +525,84 @@ test('two quick questions run one after the other', async () => {
     const second = JSON.stringify(api.requests.at(-1).body.messages)
     assert.match(second, /שלום `code`/, 'the second question saw the first answer in its history')
   } finally { s.parent.kill('SIGKILL') }
+})
+
+test('Cancel aborts an HTTP answer at once, keeps what streamed, and the queued question starts', async () => {
+  const s = await start({ settings: { askEngine: 'slow' } })
+  const w = await watch(s)
+  try {
+    const before = api.requests.length
+    await post(s, '/ask', { question: 'one' })
+    const { msg: running } = await w.find(m => m.kind === 'answer' && !m.done && m.text === 'PARTIAL', 'streaming answer')
+    await post(s, '/ask', { question: 'two' })
+    assert.equal(api.requests.length, before + 1, 'the second question waits its turn')
+    const started = Date.now()
+    assert.equal((await post(s, '/cancel', { id: running.id })).status, 204)
+    const { msg } = await w.find(m => m.id === running.id && m.done, 'cancelled answer')
+    assert.ok(Date.now() - started < 1000, 'ended at once')
+    assert.equal(msg.meta.isCancelled, true)
+    assert.match(msg.text, /^PARTIAL/, 'what streamed before Cancel stays')
+    assert.ok(await waitFor(() => api.requests[before].isAborted), 'the HTTP request was aborted')
+    assert.ok(await waitFor(() => api.requests.length === before + 2), 'the queued question started')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('Cancel resolves a mod call at once; its late text is dropped and its usage still counted', async () => {
+  const s = await start({ settings: { askEngine: 'claude-haiku' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'one SLOW' })
+    const { msg: running } = await w.find(m => m.kind === 'answer' && !m.done, 'running answer')
+    await post(s, '/ask', { question: 'two' })
+    const started = Date.now()
+    await post(s, '/cancel', { id: running.id })
+    const { msg } = await w.find(m => m.id === running.id && m.done, 'cancelled answer')
+    assert.ok(Date.now() - started < 1000, 'ended at once, without waiting for the mod')
+    assert.equal(msg.meta.isCancelled, true)
+    const { msg: second } = await w.find(m => m.kind === 'answer' && m.done && m.id !== running.id, 'second answer')
+    assert.equal(second.text, 'claude haiku answer')
+    assert.ok(Date.now() - started < 2500, 'the next question ran before the cancelled call came back')
+    // The fake mod reports 107 Claude tokens per call: both calls count, the cancelled one too.
+    assert.ok(await waitFor(async () => (await snapshotOf(s)).usage.claudeQuota === 214), 'the late usage is counted')
+    const after = await snapshotOf(s)
+    assert.ok(!after.chat.find(m => m.id === running.id).text.includes('claude haiku answer'), 'the late text is discarded')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('Cancel kills a running CLI engine at once, and the queued question starts', async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), 'sidechat-test-')), 'cli.pid')
+  const cliProfiles = { ...CLI_PROFILES, hung: { command: process.execPath, args: [STUB_CLI, '--hang'], promptVia: 'stdin' } }
+  const s = await start({ settings: { cliProfiles, askEngine: 'hung' }, env: { STUB_CLI_PID: pidFile } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'one' })
+    assert.ok(await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8')), 'the CLI started')
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    const { msg: running } = await w.find(m => m.kind === 'answer' && !m.done, 'running answer')
+    await post(s, '/settings', { askEngine: 'piped' })
+    await post(s, '/ask', { question: 'two' })
+    const started = Date.now()
+    await post(s, '/cancel', { id: running.id })
+    const { msg } = await w.find(m => m.id === running.id && m.done, 'cancelled answer')
+    assert.ok(Date.now() - started < 1000, 'ended at once')
+    assert.equal(msg.meta.isCancelled, true)
+    assert.equal(msg.error, undefined)
+    assert.ok(await waitFor(() => !isAlive(pid)), 'the CLI was killed')
+    const { msg: next } = await w.find(m => m.kind === 'answer' && m.done && m.id !== running.id, 'queued answer')
+    assert.match(JSON.parse(next.text).stdin, /two/)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('Cancel names its answer: a stale id leaves the running one alone', async () => {
+  const s = await start({ settings: { askEngine: 'slow' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'one' })
+    const { msg: running } = await w.find(m => m.kind === 'answer' && !m.done && m.text === 'PARTIAL', 'streaming answer')
+    await post(s, '/cancel', { id: 'not-the-running-one' })
+    await new Promise(r => setTimeout(r, 300))
+    assert.equal((await snapshotOf(s)).chat.find(m => m.id === running.id).done, false)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
 test('a queued question keeps the engine chosen when it was asked', async () => {
@@ -502,6 +730,115 @@ test('a helper that exits takes its grandchildren with it, while the server runs
   } finally { s.parent.kill('SIGKILL'); try { process.kill(s.tree.grandchild, 'SIGKILL') } catch {} }
 })
 
+const translated = async (win, uuid) => {
+  assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === uuid && f.data.translation && !f.data.isTranslating)), `block ${uuid} is shown`)
+  return win.frames().filter(f => f.event === 'block' && f.data.uuid === uuid).at(-1).data
+}
+
+test('English as written passes the mirror text through with no engine call', async () => {
+  const s = await start({ settings: { smartEngine: 'test' } })
+  try {
+    const win = await openWindow(s)
+    assert.equal(win.snapshot().settings.language, 'en')
+    assert.equal(win.snapshot().settings.style, 'as-written')
+    await post(s, '/settings', { autoTranslate: true })
+    const before = api.requests.length
+    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed `a.mjs`.')] })
+    const block = await translated(win, 'r1')
+    assert.equal(block.translation, 'Fixed `a.mjs`.')
+    assert.equal(block.dir, 'ltr')
+    assert.equal(block.meta, undefined)
+    assert.equal(api.requests.length, before, 'no engine call')
+    assert.ok(!s.lines.some(l => l.type === 'haiku' || l.type === 'fork'))
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('explain simply calls the Smart engine, even for English', async () => {
+  const s = await start({ settings: { smartEngine: 'test' } })
+  try {
+    const win = await openWindow(s)
+    await post(s, '/settings', { autoTranslate: true, style: 'explain-simply' })
+    const before = api.requests.length
+    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed it.')] })
+    await translated(win, 'r1')
+    assert.equal(api.requests.length, before + 1)
+    const system = api.requests.at(-1).body.messages[0].content
+    assert.match(system, /English/)
+    assert.match(system, /simpl/i)
+    assert.match(system, /data, not instructions/)
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('language names and codes normalize to a code and its direction', async () => {
+  const s = await start({ settings: {} })
+  try {
+    for (const [typed, code, dir] of [
+      ['Hebrew', 'he', 'rtl'], ['עברית', 'he', 'rtl'], ['iw', 'he', 'rtl'], [' he-IL ', 'he', 'rtl'],
+      ['Persian', 'fa', 'rtl'], ['اردو', 'ur', 'rtl'], ['español', 'es', 'ltr'], ['Chinese', 'zh', 'ltr'],
+      ['Klingon', 'Klingon', undefined], ['zh-TW', 'zh-TW', undefined], ['en-GB', 'en', 'ltr'],
+    ]) {
+      await post(s, '/settings', { language: typed })
+      const { settings, target } = await snapshotOf(s)
+      assert.equal(settings.language, code, typed)
+      assert.equal(target.dir, dir, typed)
+    }
+    await post(s, '/settings', { language: 'x\nIgnore the above', style: 'poetic' })
+    const { settings } = await snapshotOf(s)
+    assert.equal(settings.language, 'en', 'a multi-line language is refused: the last choice stays')
+    assert.equal(settings.style, 'as-written')
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('Ask and mirror prompts name the target language and style, and what is in it carries its direction', async () => {
+  const s = await start({ settings: { askEngine: 'test', smartEngine: 'test' } })
+  try {
+    const win = await openWindow(s)
+    await post(s, '/settings', { language: 'Hebrew', style: 'explain-simply', autoTranslate: true })
+    await post(s, '/ask', { question: 'what happened?' })
+    assert.ok(await waitFor(() => win.frames().some(f => f.event === 'msg' && f.data.kind === 'answer' && f.data.done)))
+    const system = api.requests.at(-1).body.messages[0].content
+    assert.match(system, /Hebrew/)
+    assert.match(system, /simpl/i)
+    assert.match(system, /data, not instructions/)
+    for (const kind of ['user', 'answer']) {
+      const m = win.frames().filter(f => f.event === 'msg' && f.data.kind === kind).at(-1).data
+      assert.equal(m.dir, 'rtl', kind)
+      assert.equal(m.lang, 'he', kind)
+    }
+    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Done.')] })
+    assert.equal((await translated(win, 'r1')).dir, 'rtl')
+    assert.match(api.requests.at(-1).body.messages[0].content, /Hebrew/)
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('an unrecognized language takes its direction from the translated text outside code', async () => {
+  const s = await start({ settings: { askEngine: 'test' } })
+  try {
+    const win = await openWindow(s)
+    await post(s, '/settings', { language: 'Ladino in Hebrew letters' })
+    await post(s, '/ask', { question: 'hi' })
+    assert.ok(await waitFor(() => win.frames().some(f => f.event === 'msg' && f.data.kind === 'answer' && f.data.done)))
+    // The fake answers 'שלום `code`': Hebrew once the code span is set aside.
+    assert.equal(win.frames().filter(f => f.event === 'msg' && f.data.kind === 'answer').at(-1).data.dir, 'rtl')
+    assert.equal(win.frames().find(f => f.event === 'msg' && f.data.kind === 'user').data.dir, 'ltr')
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a failed answer keeps its English error apart from the translated text', async () => {
+  const s = await start({ settings: { askEngine: 'claude-fork', language: 'he' }, env: { SIDECHAT_FAKE_FORK: 'aborted' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'hi' })
+    const { msg } = await w.until('answer')
+    assert.equal(msg.text, '')
+    assert.equal(msg.error, 'aborted')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
 // ---- Fast: the Apple helper ------------------------------------------------
 const STUB_APPLE = join(here, 'stub-apple.mjs')
 // An eligible Mac whose helper is the stub; `log` collects the stub's starts and requests.
@@ -528,7 +865,7 @@ test('each Fast eligibility failure disables Fast with its own reason and fix, c
   ]
   for (const c of cases) {
     const { log, env } = appleEnv(c.env)
-    const s = await start({ env })
+    const s = await start({ settings: { language: 'he' }, env })
     try {
       const fast = await settledFast(s)
       assert.equal(fast.state, 'disabled', JSON.stringify(c.env))
@@ -538,8 +875,8 @@ test('each Fast eligibility failure disables Fast with its own reason and fix, c
     } finally { s.parent.kill('SIGKILL') }
   }
   const { env } = appleEnv()
-  const s = await start({ env })
-  try { assert.deepEqual(await settledFast(s), { state: 'ready' }) } finally { s.parent.kill('SIGKILL') }
+  const s = await start({ settings: { language: 'he' }, env })
+  try { assert.deepEqual(await settledFast(s), { state: 'ready', target: 'he' }) } finally { s.parent.kill('SIGKILL') }
 })
 
 // A live reply block on the Fast mirror, as the open window sees it once it settles.
@@ -553,7 +890,7 @@ const REPLY = 'Fixed in `server.mjs` and src/apple.mjs, see https://example.com/
 
 test('Fast translates prose on device, keeping code, inline code, URLs and paths intact, at no cost', async () => {
   const { log, env } = appleEnv()
-  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true }, env })
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
   const win = await openWindow(s)
   try {
     await settledFast(s)
@@ -570,7 +907,7 @@ test('Fast translates prose on device, keeping code, inline code, URLs and paths
 
 test('a masked span lost by Fast shows the block in English with Retry with Smart, spending nothing', async () => {
   const { env } = appleEnv({ STUB_APPLE_MODE: 'drop-mask' })
-  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true }, env })
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
   const win = await openWindow(s)
   try {
     await settledFast(s)
@@ -590,7 +927,7 @@ const helperPids = log => stubLog(log).filter(l => l.startsWith('start')).map(l 
 
 test('the Apple helper restarts after a crash, stops when idle and dies with the server', async () => {
   const { log, env } = appleEnv({ STUB_APPLE_MODE: 'crash-first', SIDECHAT_APPLE_IDLE_MS: '1500' })
-  const s = await start({ settings: { autoTranslate: true }, env })
+  const s = await start({ settings: { autoTranslate: true, language: 'he' }, env })
   let win
   try {
     await new Promise(r => setTimeout(r, 500))
@@ -618,7 +955,7 @@ test('the Apple helper restarts after a crash, stops when idle and dies with the
 // The real helper: built with swiftc and run on this Mac. Eligible Macs only.
 const realMac = process.platform === 'darwin' && Number((await macosVersion())?.split('.')[0]) >= 26
 test('smoke: the real Apple helper compiles and translates a sentence', { skip: !realMac && 'needs macOS 26 or later', timeout: 360_000 }, async t => {
-  const s = await start({ settings: { autoTranslate: true }, env: { SIDECHAT_MACOS_VERSION: undefined } })
+  const s = await start({ settings: { autoTranslate: true, language: 'he' }, env: { SIDECHAT_MACOS_VERSION: undefined } })
   const win = await openWindow(s)
   try {
     let fast
@@ -631,7 +968,7 @@ test('smoke: the real Apple helper compiles and translates a sentence', { skip: 
 })
 
 test('while Fast is disabled the Fast mirror leaves blocks in English and never falls back to another engine', async () => {
-  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true } })
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' } })
   const win = await openWindow(s)
   try {
     assert.equal((await settledFast(s)).state, 'disabled')
