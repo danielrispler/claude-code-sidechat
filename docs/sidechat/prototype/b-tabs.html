@@ -31,6 +31,7 @@
   <a href="a-stack.html">other direction</a>
   <label><input type="checkbox" data-demo="fastBlocked"> Fast unavailable</label>
   <label><input type="checkbox" data-demo="answered"> question answered</label>
+  <label><input type="checkbox" data-demo="plainAsk"> plain Ask running</label>
   <span id="toast" role="status"></span>
 </aside>
 <header class="top">
@@ -45,7 +46,7 @@
 </header>
 <nav role="tablist" aria-label="View">
   <button type="button" role="tab" id="t-mirror" aria-controls="p-mirror" aria-selected="true">Mirror</button>
-  <button type="button" role="tab" id="t-ask" aria-controls="p-ask" aria-selected="false" tabindex="-1">Ask <span class="tag cost">2 running</span></button>
+  <button type="button" role="tab" id="t-ask" aria-controls="p-ask" aria-selected="false" tabindex="-1">Ask <span class="tag cost">1 running · 1 queued</span></button>
 </nav>
 <main style="display: contents">
   <section role="tabpanel" id="p-mirror" aria-labelledby="t-mirror"><div class="scroll" data-slot="mirror"></div></section>

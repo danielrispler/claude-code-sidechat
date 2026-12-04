@@ -1,7 +1,7 @@
 // Shared by both directions: content markup, header controls and demo state.
 // Only the layout and its CSS differ per direction.
 (() => {
-  const state = { lang: 'he', style: 'as-written', mode: 'fast', fastBlocked: false, smart: 'claude-haiku', ask: 'claude-fork', auto: true, notice: false, answered: false }
+  const state = { lang: 'he', style: 'as-written', mode: 'fast', fastBlocked: false, smart: 'claude-haiku', ask: 'claude-fork', auto: true, notice: false, answered: false, plainAsk: false }
   const $ = (s, el = document) => el.querySelector(s)
   const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
   const inline = s => esc(s).replace(/`([^`]+)`/g, '<code dir="ltr">$1</code>')
@@ -12,6 +12,8 @@
   const target = (html, cls = '') => `<div class="${cls}" lang="${state.lang}" dir="${d().dir}">${html}</div>`
   const paras = list => list.map(p => `<p>${inline(p)}</p>`).join('')
   const free = () => state.mode === 'fast' && state.style === 'as-written'
+  // Apple and a local Ollama cost nothing, so neither triggers the free-to-paid rule.
+  const costless = () => free() || state.smart === 'ollama'
   const engine = () => free() ? 'apple' : state.smart
   const foot = text => `<footer class="foot" dir="ltr">${text}</footer>`
   const quota = e => e.startsWith('claude') ? '<span class="tag cost">uses Claude quota</span>' : '<span class="tag zero">no Claude quota</span>'
@@ -34,13 +36,15 @@
 
   function thread() {
     const e = state.ask
-    return `${q(d().q1)}<article class="a">${target(paras(d().a1))}${foot(`${e} · 4.2s · 18,420 tokens · ${quota(e)} <button type="button" data-act="investigate">Investigate in repo</button>`)}</article>
+    return `${q(d().q1)}<article class="a">${target(paras(d().a1))}${foot(`${e} · 4.2s ·${e === 'agy' ? '' : ' 18,420 tokens ·'} ${quota(e)} <button type="button" data-act="investigate">Investigate in repo</button>`)}</article>
       <p class="divider session" dir="ltr">new session</p>
       ${q(d().q2)}<article class="a inv"><p class="tag" dir="ltr">Investigate · done</p>${files(['server/server.mjs', 'server/ui.html', 'test/server.test.mjs'])}${target(paras(d().a2))}${foot(`claude · 21.7s · 64,100 tokens · ${quota('claude')} · based on the session up to its last saved turn`)}</article>
-      ${q(d().q4)}<article class="a inv"><p class="tag" dir="ltr">Investigate · stopped at the tool-step limit</p>${files(['hooks/hooks.json', 'hooks/register.ts'])}${target(paras(d().partial))}</article>
-      ${q(d().q4)}<article class="a inv running"><p class="tag" dir="ltr">Investigate · running</p>${files(['hooks/register.ts', 'server/server.mjs'], true)}<button type="button" data-act="cancel" dir="ltr">Cancel</button></article>
+      ${q(d().q4)}<article class="a inv"><p class="tag" dir="ltr">Investigate · stopped at the tool-step limit</p>${files(['hooks/hooks.json', 'hooks/register.ts'])}${target(paras(d().partial))}${foot(`claude · 60.0s · ${quota('claude')} · based on the session up to its last saved turn`)}</article>
       <article class="confirm" dir="ltr"><p><strong>Investigate can’t reuse the prompt cache.</strong> Estimated input: ~92,000 tokens of Claude quota (approximate).</p><button type="button" data-act="confirm">Run anyway</button> <button type="button" data-act="cancel">Don’t run</button></article>
-      ${q(d().q3)}<article class="a running" dir="ltr"><p class="working">${e} is working…</p><button type="button" data-act="cancel">Cancel</button></article>`
+      ${state.plainAsk
+        ? `${q(d().q3)}<article class="a running" dir="ltr"><p class="working">${e} is working…</p><button type="button" data-act="cancel">Cancel</button></article>`
+        : `${q(d().q4)}<article class="a inv running"><p class="tag" dir="ltr">Investigate · running</p>${files(['hooks/register.ts', 'server/server.mjs'], true)}<button type="button" data-act="cancel" dir="ltr">Cancel</button></article>`}
+      ${q(d().q3)}<p class="small" dir="ltr">Queued: starts when the running answer ends or is cancelled.</p>`
   }
 
   const select = (key, label, options) => `<label>${label} <select data-set="${key}">${options.map(([v, t]) => `<option value="${v}"${state[key] === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
@@ -56,7 +60,7 @@
     },
     engines: () => select('smart', 'Smart engine', [['claude-haiku', 'claude-haiku'], ['gemini', 'Gemini API'], ['ollama', 'Ollama (local)']]) +
       select('ask', 'Ask engine', [['claude-fork', 'claude-fork'], ['claude-haiku', 'claude-haiku'], ['gemini', 'Gemini API'], ['agy', 'agy (CLI)']]),
-    auto: () => `<label><input type="checkbox" data-set="auto"${state.auto ? ' checked' : ''}> Auto-mirror ${free() ? '<span class="tag zero">free</span>' : `<span class="tag cost">spends ${state.smart.startsWith('claude') ? 'Claude quota' : 'your ' + state.smart}</span>`}</label>`,
+    auto: () => `<label><input type="checkbox" data-set="auto"${state.auto ? ' checked' : ''}> Auto-mirror ${costless() ? '<span class="tag zero">free</span>' : `<span class="tag cost">spends ${state.smart.startsWith('claude') ? 'Claude quota' : 'your ' + state.smart}</span>`}</label>`,
     notice: () => state.notice ? '<p class="notice" role="status">Auto-mirror turned off: the mirror now costs quota. Tick Auto-mirror to opt in.</p>' : '',
     scope: () => state.ask === 'claude-fork' ? '<span class="small">Context: whole session</span>' : '<label>Context <select><option>Latest turn + first request</option><option>Whole session</option></select></label>',
   }
@@ -72,12 +76,12 @@
     for (const el of document.querySelectorAll('[data-demo]')) el.checked = state[el.dataset.demo]
   }
   function change(patch) {
-    const wasFree = free()
+    const wasFree = costless()
     Object.assign(state, patch)
     if (state.style === 'explain-simply' || state.fastBlocked) state.mode = 'smart'
     if ('auto' in patch) state.notice = false
-    else if (wasFree && !free()) { state.auto = false; state.notice = true }
-    else if (free()) state.notice = false
+    else if (wasFree && !costless()) { state.auto = false; state.notice = true }
+    else if (costless()) state.notice = false
     render()
   }
   document.addEventListener('change', e => {

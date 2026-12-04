@@ -5,4 +5,4 @@ Open `a-stack.html` or `b-tabs.html` from disk. Add `#es` for Spanish; the defau
 - **A · stacked**: all header controls visible; mirror on top, Ask docked below.
 - **B · tabs**: only Fast/Smart in the header, the rest under Settings; Mirror and Ask are tabs.
 
-The dashed bar at the top is demo-only: it forces "Fast unavailable" and "question answered". "Explain simply" or Smart shows the cost state and the auto-mirror notice. All data is fake.
+The dashed bar at the top is demo-only: it forces "Fast unavailable", "question answered" and which kind of answer is running. "Explain simply" or Smart shows the cost state and the auto-mirror notice. All data is fake.
