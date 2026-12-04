@@ -40,19 +40,24 @@ const TESTS = /(^|\/)test\/|\.test\.tsx?$/;
 const RISKS = [
   { why: "process lifecycle", line: /\b(spawn|spawnSync|execFile|execFileSync|kill|killTree|taskkill|detached|process\.exit)\b|\$\.process\./, path: /^server\/platform\.mjs$/ },
   { why: "auth or keys", line: /x-sidechat-token|\bTOKEN\b|headers\.(host|origin|cookie)|sec-fetch-site|set-cookie|launch.?code|api.?key|key.?file|writePrivateFile|hasKey/i },
-  { why: "Claude quota", line: /\$\.model\.|runClaude|claude-(haiku|fork)|\bbudget\b|autoMirror|autoTranslate/ },
+  { why: "Claude quota", line: /\$\.model\.|runClaude|claude[-:](haiku|fork)|\bbudget\b|autoMirror|autoTranslate/ },
 ];
 
 // Each hunk of a unified diff: its file after the change, and the lines it adds or removes.
-// A deleted file is named by its path before the change.
+// A deleted file is named by its path before the change. File headers are read only between a
+// `diff --git` line and the first `@@`, so a changed line that begins `--- ` or `+++ ` stays a line.
 const hunks = (diff) => {
   const out = [];
   let path = null;
+  let inHeader = false;
   for (const line of diff.split("\n")) {
-    if (line.startsWith("--- ")) path = line === "--- /dev/null" ? null : line.slice("--- a/".length);
-    else if (line.startsWith("+++ ")) path = line === "+++ /dev/null" ? path : line.slice("+++ b/".length);
-    else if (line.startsWith("@@")) out.push({ path, changed: [] });
-    else if (out.length && /^[+-]/.test(line)) out.at(-1).changed.push(line.slice(1));
+    if (line.startsWith("diff --git ")) inHeader = true;
+    else if (line.startsWith("@@")) {
+      inHeader = false;
+      out.push({ path, changed: [] });
+    } else if (inHeader && line.startsWith("--- ")) path = line === "--- /dev/null" ? null : line.slice("--- a/".length);
+    else if (inHeader && line.startsWith("+++ ")) path = line === "+++ /dev/null" ? path : line.slice("+++ b/".length);
+    else if (!inHeader && out.length && /^[+-]/.test(line)) out.at(-1).changed.push(line.slice(1));
   }
   return out;
 };

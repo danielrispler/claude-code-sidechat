@@ -23,6 +23,7 @@ test("a diff touching auth or keys is reviewed", () => {
 test("a diff that spends Claude quota is reviewed", () => {
   assert.equal(run({ diff: diff("hooks/register.ts", ["await $.model.complete({ model: 'haiku', prompt })"]) }).review, true);
   assert.equal(run({ diff: diff("server/server.mjs", ["settings.autoMirror = true"]) }).review, true);
+  assert.equal(run({ diff: diff("server/server.mjs", ["const QA_DEFAULT = 'claude:fork'"]) }).review, true, "the engine ids the server uses");
 });
 
 test("a spec's work is reviewed: an issue with sub-issues, a risk-area route, or a spec's integration branch", () => {
@@ -32,8 +33,17 @@ test("a spec's work is reviewed: an issue with sub-issues, a risk-area route, or
   assert.equal(run({ diff: plain, branch: "issue-sidechat", issue: () => assert.fail("no issue number to read") }).review, true);
 });
 
+test("a removed line that looks like a file header doesn't hide a later risky hunk", () => {
+  const twoHunks = [
+    "diff --git a/server/server.mjs b/server/server.mjs", "--- a/server/server.mjs", "+++ b/server/server.mjs",
+    "@@ -1,1 +0,0 @@", "--- a comment that began with two dashes",
+    "@@ -5,0 +5,1 @@", "+child.kill('SIGTERM')",
+  ].join("\n");
+  assert.equal(run({ diff: twoHunks }).review, true);
+});
+
 test("anything else is skipped, risky words in context lines and tests included; --force reviews it", () => {
-  const plain = diff("server/ui.html", ["<p>hello</p>"], ["child.kill()"]);
+  const plain = diff("server/server.mjs", ["const title = 'sidechat'"], ["child.kill()"]);
   const testOnly = diff("test/server.test.mjs", ["s.parent.kill('SIGKILL')"]);
   const docs = diff("docs/sidechat/SPEC.md", ["The server kills its helpers and checks the token."]);
   for (const d of [plain, testOnly, docs]) assert.deepEqual(run({ diff: d, branch: "issue-7-copy" }), { review: false, line: SKIPPED });
