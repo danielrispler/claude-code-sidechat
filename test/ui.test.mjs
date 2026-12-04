@@ -88,6 +88,14 @@ test('the language is picked from native names or typed', () => {
   assert.equal(ui.$('#input').getAttribute('dir'), 'rtl')
 })
 
+test('for an unrecognized language the input keeps the direction of the last text written in it', () => {
+  const ui = openUi({ target: { name: 'Klingon' } })
+  ui.emit('msg', { id: 'a', kind: 'answer', text: 'שלום', done: true, dir: 'rtl' })
+  ui.emit('msg', { id: 'd', kind: 'divider', text: 'new session', done: true })
+  ui.emit('block', { key: 'b', kind: 'reply', text: 'Hi', translation: 'Hola', lang: 'es', dir: 'ltr' })
+  assert.equal(ui.$('#input').getAttribute('dir'), 'rtl')
+})
+
 test('explain simply disables Fast with "Requires Smart"', () => {
   const ui = openUi()
   assert.notEqual(ui.$('#fast').title, 'Requires Smart')

@@ -547,7 +547,7 @@ test('language names and codes normalize to a code and its direction', async () 
     for (const [typed, code, dir] of [
       ['Hebrew', 'he', 'rtl'], ['עברית', 'he', 'rtl'], ['iw', 'he', 'rtl'], [' he-IL ', 'he', 'rtl'],
       ['Persian', 'fa', 'rtl'], ['اردو', 'ur', 'rtl'], ['español', 'es', 'ltr'], ['Chinese', 'zh', 'ltr'],
-      ['Klingon', 'Klingon', undefined],
+      ['Klingon', 'Klingon', undefined], ['zh-TW', 'zh-TW', undefined], ['en-GB', 'en', 'ltr'],
     ]) {
       await post(s, '/settings', { language: typed })
       const { settings, target } = await snapshotOf(s)

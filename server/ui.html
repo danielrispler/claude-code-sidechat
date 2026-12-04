@@ -85,10 +85,10 @@
 <main id="log"></main>
 <footer>
   <div class="chips">
-    <button data-chip="explain"></button>
-    <button data-chip="risks"></button>
-    <button data-chip="diff"></button>
-    <button data-chip="next"></button>
+    <button data-str="explainSimply" data-chip="explainChip"></button>
+    <button data-str="risks" data-chip="risksChip"></button>
+    <button data-str="diff" data-chip="diffChip"></button>
+    <button data-str="next" data-chip="nextChip"></button>
   </div>
   <div class="row">
     <textarea id="input" rows="2" dir="ltr" data-str-label="question" data-str-placeholder="placeholder"></textarea>
@@ -115,19 +115,16 @@ const STR = {
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
   user: 'You', answer: 'Answer', mirror: 'Mirror', divider: 'New session',
   error: 'Error', claudeTokens: 'Claude tokens',
+  explainChip: 'Explain simply what happened in the latest turn.',
+  risks: 'Risks?', risksChip: 'What are the risks of this change?',
+  diff: 'Explain the diff', diffChip: 'Explain the diff and the code changes.',
+  next: 'What next?', nextChip: 'What is the next step, and why?',
   down: 'The server is not reachable. Run /sidechat again.', closed: 'The connection to the server closed. Run /sidechat again.',
-}
-const CHIPS = {
-  explain: ['Explain simply', 'Explain simply what happened in the latest turn.'],
-  risks: ['Risks?', 'What are the risks of this change?'],
-  diff: ['Explain the diff', 'Explain the diff and the code changes.'],
-  next: ['What next?', 'What is the next step, and why?'],
 }
 for (const el of document.querySelectorAll('[data-str]')) el.textContent = STR[el.dataset.str]
 for (const el of document.querySelectorAll('[data-str-title]')) el.title = STR[el.dataset.strTitle]
 for (const el of document.querySelectorAll('[data-str-label]')) el.setAttribute('aria-label', STR[el.dataset.strLabel])
 for (const el of document.querySelectorAll('[data-str-placeholder]')) el.setAttribute('placeholder', STR[el.dataset.strPlaceholder])
-for (const el of document.querySelectorAll('[data-chip]')) el.textContent = CHIPS[el.dataset.chip][0]
 
 // ---- tiny markdown: fences, inline code, bold, italics, links, headings, lists
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
@@ -209,7 +206,7 @@ function draw(m) {
   const error = m.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(m.error)}</div>` : ''
   el.innerHTML = `<div class="tag">${STR[m.kind]}</div>${body}${error}${m.done ? foot(m.meta) : ''}`
   // A language the server doesn't know: the input follows what was last written in it.
-  if (m.kind !== 'user' && !m.error && m.text && !target.dir) setInputDirection(m.dir)
+  if ((m.kind === 'answer' || m.kind === 'mirror') && !m.lang && !m.error && m.text && !target.dir) setInputDirection(m.dir)
   if (atBottom) $('log').scrollTop = $('log').scrollHeight
 }
 let settings = {}
@@ -282,7 +279,7 @@ $('send').onclick = async () => {
   if (await ask(q)) { if ($('input').value === q) $('input').value = '' } else banner(STR.down)
 }
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('send').click() } }
-document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(CHIPS[b.dataset.chip][1], true) })
+document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(STR[b.dataset.chip], true) })
 
 // ---- status
 function banner(text) { $('banner').textContent = text || ''; $('banner').classList.toggle('show', !!text) }

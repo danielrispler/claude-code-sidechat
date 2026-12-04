@@ -39,11 +39,13 @@ const CODES = new Map(TABLE.flatMap(([code, ...names]) => [code, ...names].map(n
 
 export const LANGUAGES = TABLE.map(([code, native]) => ({ code, native }))
 
-// A known code or name (a region tag such as he-IL included) to its code;
-// anything else is kept as typed, for the engine to read.
+// A known code or name to its code; anything else is kept as typed, for the engine
+// to read. A region tag (he-IL) is dropped only where it says nothing the engine
+// needs: zh-TW and pt-BR stay as typed.
 export const normalizeLanguage = typed => {
   const folded = fold(typed)
-  return CODES.get(folded) ?? CODES.get(folded.match(/^([a-z]{2,3})[-_][a-z0-9-]+$/)?.[1]) ?? typed.trim()
+  const base = CODES.get(folded.match(/^([a-z]{2,3})[-_][a-z0-9-]+$/)?.[1])
+  return CODES.get(folded) ?? (RTL.has(base) || base === 'en' ? base : typed.trim())
 }
 // One short line: it goes into the engines' instructions.
 export const isLanguage = v => typeof v === 'string' && v.trim() !== '' && v.length <= 60 && !/[\p{Cc}\u2028\u2029]/u.test(v)

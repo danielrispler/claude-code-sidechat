@@ -276,15 +276,16 @@ function translate(block) {
   if (!settings.autoTranslate) return
   const { smartEngine: id, language, style } = settings
   const target = targetOf(language)
-  if (isPassThrough(target, style)) {
-    Object.assign(block, { translation: block.text }, written(target, block.text))
-    showBlock(block)
-    return
-  }
   // A block whose session's mirror was reset is never translated, nor shown.
   const isCurrent = () => mirror.blocks.includes(block)
+  // Pass-through waits its turn too, so blocks appear in the session's order.
   mirrorQueue = mirrorQueue.then(async () => {
     if (!isCurrent()) return
+    if (isPassThrough(target, style)) {
+      Object.assign(block, { translation: block.text }, written(target, block.text))
+      showBlock(block)
+      return
+    }
     const emit = m => {
       if (!isCurrent()) return
       // A failed block has no translation: the window shows its English text.
