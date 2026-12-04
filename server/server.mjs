@@ -3,6 +3,7 @@
 // calls OpenAI-compatible APIs directly (a plain model call: no tools, no files),
 // and asks the mod (over stdout) for Claude calls. Exits with its session.
 
+import { execFile } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -12,14 +13,15 @@ import { cliCommand, readCliProfile } from './cli.mjs'
 import { directionOf, isLanguage, LANGUAGES, normalizeLanguage, targetOf } from './language.mjs'
 import { chatCompletion, PRESETS } from './openai.mjs'
 import { configDir, killTree, launch, launchCommands, shimRefusal, spawnHelper, tempDir } from './platform.mjs'
-import { isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './prompts.mjs'
+import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './prompts.mjs'
 
 const arg = name => {
   const i = process.argv.indexOf(`--${name}`)
   return i > 0 ? process.argv[i + 1] : undefined
 }
 let sessionId = arg('session') ?? 'dev'
-const PROJECT = basename(arg('cwd') ?? process.cwd())
+const CWD = arg('cwd') ?? process.cwd()
+const PROJECT = basename(CWD)
 const UI = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8')
 const TOKEN = randomBytes(16).toString('hex')
 const CONFIG_DIR = process.env.SIDECHAT_CONFIG ?? configDir()
@@ -85,12 +87,17 @@ const engines = Object.entries(profiles).map(([id, p]) => ({
 
 // ---- state ---------------------------------------------------------------
 let messages = [] // transcript from the mod: { role, text, isPrompt, tools[] }
-let chat = [] // the Ask thread: { id, kind: 'user'|'answer'|'divider', text, meta, done }
+// One order for mirror blocks and Ask items, so the window shows them as one timeline.
+let seq = 0
+let chat = [] // the Ask thread: { id, seq, kind: 'user'|'answer'|'divider', text, meta, done }
 // Mirror turns, kept apart from the Ask thread. `blocks` come from the mod's
 // buffer (POST /mirror), each keyed by session, row uuid, block index and a
 // hash of its content; `history` is earlier turns the buffer missed:
 // untranslated, read-only, with no keys. A block's translation lives on the
 // block, in memory only: it survives window reloads and goes with the server.
+// `via` names the mirror mode that made it ('smart' until Fast lands), which
+// picks the retry label. An AskUserQuestion block carries its `questions`,
+// and its translation is their prose: [{ header, question, options: [description] }].
 let mirror = { blocks: [], history: [] }
 let blockKeys = new Set()
 const VALID = {
@@ -164,7 +171,7 @@ const upsert = msg => {
   send('msg', msg)
 }
 const preferences = () => ({ settings, target: targetOf(settings.language) })
-const snapshot = () => ({ chat, mirror, engines, languages: LANGUAGES, usage, ...preferences() })
+const snapshot = () => ({ chat, mirror, engines, languages: LANGUAGES, usage, title, ...preferences() })
 // What an item written in the target language carries, so the window can show it:
 // it keeps its own language and direction when the setting changes later.
 const written = (target, text) => ({ lang: target.code, dir: directionOf(target, text) })
@@ -320,13 +327,13 @@ async function ask({ question, isEnglish, scope, engine: id, language, style }) 
   const tutor = tutorPrompt(target, style)
   const sideChat = [...sideTurns(), { role: 'user', content: question }]
   // A question the window itself wrote is English, whatever the target.
-  upsert({ id: randomUUID(), kind: 'user', text: question, done: true, ...(isEnglish ? { lang: 'en', dir: 'ltr' } : written(target, question)) })
+  upsert({ id: randomUUID(), seq: ++seq, kind: 'user', text: question, done: true, ...(isEnglish ? { lang: 'en', dir: 'ltr' } : written(target, question)) })
   if (profiles[id].type === 'cli' && !cliNoticeShown) {
     cliNoticeShown = true
     savePrefs()
-    upsert({ id: randomUUID(), kind: 'notice', text: CLI_NOTICE, done: true, lang: 'en', dir: 'ltr' })
+    upsert({ id: randomUUID(), seq: ++seq, kind: 'notice', text: CLI_NOTICE, done: true, lang: 'en', dir: 'ltr' })
   }
-  const msg = { id: randomUUID(), kind: 'answer', text: '', done: false, ...written(target, '') }
+  const msg = { id: randomUUID(), seq: ++seq, kind: 'answer', text: '', done: false, ...written(target, '') }
   running = { id: msg.id, controller: new AbortController() }
   const { signal } = running.controller
   upsert(msg)
@@ -349,6 +356,14 @@ const blockKey = b => {
   return `${sessionId}:${uuid}:${index}:${createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 16)}`
 }
 const showBlock = b => send('block', b)
+const str = v => (typeof v === 'string' ? v : '')
+const list = v => (Array.isArray(v) ? v : [])
+// An AskUserQuestion input, as the window draws it: strings only, whatever the model sent.
+const questionsOf = input => list(input?.questions).map(q => ({
+  header: str(q?.header),
+  question: str(q?.question),
+  options: list(q?.options).map(o => ({ label: str(o?.label), description: str(o?.description) })),
+}))
 
 // Merges blocks from the mod. A block already held is skipped, so a re-sent
 // buffer never overwrites a translation or translates twice. Blocks of the
@@ -360,42 +375,105 @@ function receiveMirror({ session, blocks, history, isOpening }) {
     const key = blockKey(b)
     if (blockKeys.has(key)) continue
     blockKeys.add(key)
-    const block = { ...b, key, isEarlier: isOpening === true || clients.size === 0 }
+    const { input, ...rest } = b
+    const block = { ...(b.kind === 'ask' ? { ...rest, questions: questionsOf(input) } : b), key, seq: ++seq, isEarlier: isOpening === true || clients.size === 0 }
     mirror.blocks.push(block)
     showBlock(block)
-    if (!block.isEarlier && block.kind === 'reply') translate(block)
+    // A live prompt follows auto-mirror only while the path is free (pass-through, until Fast lands);
+    // otherwise it waits for Translate.
+    const isFree = isPassThrough(targetOf(settings.language), settings.style)
+    if (settings.autoTranslate && !block.isEarlier && (block.kind === 'reply' || block.kind === 'ask' || (block.kind === 'prompt' && isFree))) translate(block)
   }
 }
 
+const TRANSLATABLE = new Set(['prompt', 'reply', 'ask'])
+// Translate and Retry from the window: blocks of this session only, and a
+// translated one again only on Retry. Nothing else spends on the window's behalf.
+function translateKeys({ keys, retry }) {
+  for (const key of list(keys)) {
+    const block = mirror.blocks.find(b => b.key === key)
+    if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined)) translate(block)
+  }
+}
+
+// The strings of a card's translation, or undefined unless it is exactly `length` strings.
+function parseStrings(text, length) {
+  try {
+    const out = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/g, ''))
+    return Array.isArray(out) && out.length === length && out.every(x => typeof x === 'string') ? out : undefined
+  } catch { return undefined }
+}
+
 function translate(block) {
-  if (!settings.autoTranslate) return
+  if (block.isTranslating) return // queued or running: one call per click
   const { smartEngine: id, language, style } = settings
   const target = targetOf(language)
   // A block whose session's mirror was reset is never translated, nor shown.
   const isCurrent = () => mirror.blocks.includes(block)
+  block.isTranslating = true
+  showBlock(block)
   // Pass-through waits its turn too, so blocks appear in the session's order.
   mirrorQueue = mirrorQueue.then(async () => {
     if (!isCurrent()) return
     if (isPassThrough(target, style)) {
-      Object.assign(block, { translation: block.text }, written(target, block.text))
+      const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: q.header, question: q.question, options: q.options.map(o => o.description) })) : block.text
+      Object.assign(block, { translation, via: 'pass-through', error: undefined, isTranslating: false }, written(target, ''))
       showBlock(block)
       return
     }
+    if (block.kind === 'ask') { await translateCard(block, id, target, style, isCurrent); return }
+    // A failed call keeps what the block showed before (English, the first time), so Translate or Retry can run again.
+    const before = { translation: block.translation, meta: block.meta, via: block.via, lang: block.lang, dir: block.dir }
     const emit = m => {
       if (!isCurrent()) return
-      // A failed block has no translation: the window shows its English text.
-      block.translation = m.error ? undefined : m.text
-      block.error = m.error
+      if (m.error) Object.assign(block, before, { error: m.error })
+      else Object.assign(block, { translation: m.text, error: undefined, meta: m.meta, via: 'smart', lang: m.lang, dir: m.dir })
       block.isTranslating = !m.done
-      block.meta = m.meta
-      block.lang = m.lang
-      block.dir = m.dir
       showBlock(block)
     }
     const system = mirrorPrompt(target, style)
     await answerInto({ text: '', done: false, ...written(target, '') }, id, target, onChunk => chatWith(id, { system, messages: [{ role: 'user', content: block.text }], onChunk }), { emit })
-  }).catch(err => log(`mirror failed: ${err}`))
+  }).catch(err => log(`mirror failed: ${err}`)).finally(() => {
+    if (!block.isTranslating) return
+    block.isTranslating = false
+    if (isCurrent()) showBlock(block)
+  })
 }
+
+// A card's prose goes out as one JSON array and comes back the same shape;
+// anything else leaves the card in English.
+async function translateCard(block, id, target, style, isCurrent) {
+  const strings = block.questions.flatMap(q => [q.header, q.question, ...q.options.map(o => o.description)])
+  try {
+    const r = await chatWith(id, { system: cardPrompt(target, style), messages: [{ role: 'user', content: JSON.stringify(strings) }] })
+    const out = parseStrings(r.text, strings.length)
+    if (!out) log(`card ${block.key}: the translation did not come back as ${strings.length} strings`)
+    else if (isCurrent()) {
+      let i = 0
+      block.translation = block.questions.map(q => ({ header: out[i++], question: out[i++], options: q.options.map(() => out[i++]) }))
+      Object.assign(block, { meta: r.footer, via: 'smart', error: undefined }, written(target, out.join('\n')))
+    }
+  } catch (err) { log(`card ${block.key} failed: ${err}`) }
+  block.isTranslating = false
+  if (isCurrent()) showBlock(block)
+}
+
+// ---- title -----------------------------------------------------------------
+// `sidechat · <repo> · <branch>`: the short hash on a detached HEAD, no branch outside git.
+let title = `sidechat · ${PROJECT}`
+const git = args => new Promise(resolve =>
+  execFile('git', args, { cwd: CWD, timeout: 5000, windowsHide: true }, (err, out) => resolve(err ? undefined : out.trim())))
+let titleQueue = Promise.resolve()
+// Read at startup and after each finished turn; queued, so a slow read never overwrites a newer one.
+const refreshTitle = () => {
+  titleQueue = titleQueue.then(async () => {
+    let branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'])
+    if (branch === 'HEAD') branch = await git(['rev-parse', '--short', 'HEAD'])
+    const next = ['sidechat', PROJECT, branch].filter(Boolean).join(' · ')
+    if (next !== title) { title = next; send('title', title) }
+  }).catch(err => log(`title: ${err}`))
+}
+refreshTitle()
 
 // A new session id from the mod (a /clear or a resume): the transcript and
 // mirror start over, and the Ask thread gets a divider.
@@ -406,7 +484,7 @@ function followSession(session) {
   messages = []
   mirror = { blocks: [], history: [] }
   blockKeys = new Set()
-  chat.push({ id: randomUUID(), kind: 'divider', text: 'new session', done: true })
+  chat.push({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new session', done: true })
   send('snapshot', snapshot())
 }
 
@@ -434,9 +512,8 @@ const server = createServer(async (req, res) => {
   if (token !== TOKEN) { res.writeHead(403).end('forbidden'); return }
 
   if (req.method === 'GET' && url.pathname === '/') {
-    const title = escapeHtml(`${PROJECT} · ${sessionId.slice(0, 8)}`)
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
-    res.end(UI.replace('__TITLE__', () => title))
+    res.end(UI.replaceAll('__TITLE__', () => escapeHtml(title)))
     return
   }
   if (req.method === 'GET' && url.pathname === '/events') {
@@ -454,9 +531,14 @@ const server = createServer(async (req, res) => {
       followSession(body.session)
       if (Array.isArray(body.messages)) messages = body.messages
       log(`transcript: ${messages.length} messages`)
+      // The mod pushes the transcript when a turn finishes: the branch may have moved.
+      refreshTitle()
       break
     case '/mirror':
       receiveMirror(body)
+      break
+    case '/translate':
+      translateKeys(body)
       break
     case '/ask':
       if (typeof body.question === 'string' && body.question.trim()) {

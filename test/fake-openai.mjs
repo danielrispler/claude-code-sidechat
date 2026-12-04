@@ -4,7 +4,16 @@
 //   strict-model  answers 400 while the request asks for stream_options
 //   no-usage      never reports usage
 //   slow-model    streams one piece, then holds the stream open until the client goes
+// A JSON array of strings (a card's prose) comes back as the same array, each string marked `ע:`.
 import { createServer } from 'node:http'
+
+const answerTo = content => {
+  try {
+    const list = JSON.parse(content)
+    if (Array.isArray(list)) return JSON.stringify(list.map(s => `ע:${s}`))
+  } catch {}
+  return 'שלום `code`'
+}
 
 export function startFakeOpenAI() {
   const requests = []
@@ -26,9 +35,9 @@ export function startFakeOpenAI() {
       const frame = o => `data: ${JSON.stringify(o)}\n\n`
       if (json.model === 'slow-model') { res.write(frame({ choices: [{ delta: { content: 'PARTIAL' } }] })); return }
       res.write(frame({ choices: [{ delta: { role: 'assistant', reasoning_content: 'SECRET-THOUGHT', reasoning: 'SECRET-REASONING' } }] }))
-      const bytes = Buffer.from(frame({ choices: [{ delta: { content: 'שלום `code`' } }] }))
+      const bytes = Buffer.from(frame({ choices: [{ delta: { content: answerTo(json.messages.at(-1)?.content) } }] }))
       // Split inside the first Hebrew letter (2 bytes in UTF-8).
-      const cut = bytes.indexOf(Buffer.from('ש')) + 1
+      const cut = bytes.findIndex(b => b >= 0x80) + 1
       res.write(bytes.subarray(0, cut))
       await new Promise(r => setTimeout(r, 20))
       res.write(bytes.subarray(cut))

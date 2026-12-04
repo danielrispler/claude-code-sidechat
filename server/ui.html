@@ -8,8 +8,8 @@
 <style>
   :root {
     color-scheme: dark;
-    --bg: #15171c; --panel: #1d2027; --line: #2c313b; --text: #e6e8ec; --dim: #8b93a1;
-    --accent: #7aa2f7; --user: #243049; --mirror: #1f2a24; --code: #0f1115; --ok: #8bd5a0; --warn: #f2a65a;
+    --bg: #262624; --panel: #1f1e1d; --line: #43423e; --text: #f5f4ee; --dim: #b0ada3;
+    --accent: #d97757; --user: #141413; --mirror: #3a2f29; --code: #1f1e1d; --ok: #8bd5a0; --warn: #e6b35c;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
@@ -30,7 +30,27 @@
   #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
   .msg { padding: 8px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
   .msg.user { background: var(--user); align-self: flex-start; max-width: 90%; }
-  .msg.mirror { background: var(--mirror); }
+  /* The mirror is the highlighted part: everything that comes from the main session. */
+  .mirror-row { background: var(--mirror); border: 0; border-inline-start: 4px solid var(--accent); border-radius: 0 10px 10px 0; padding: 8px 12px; }
+  .mirror-row.old { opacity: .75; }
+  .mirror-row .who { color: var(--accent); font-size: 11.5px; font-weight: 700; letter-spacing: .04em; margin-bottom: 2px; }
+  .mirror-row.prompt .body { font-weight: 600; }
+  .actions, .tools, .card header { direction: ltr; text-align: left; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; font-size: 12px; }
+  .actions button { font-size: 11.5px; padding: 1px 8px; background: transparent; color: var(--dim); }
+  .actions button:hover { color: var(--text); }
+  .tools { color: var(--dim); font-size: 12.5px; }
+  .tools summary { cursor: pointer; overflow-wrap: anywhere; }
+  .tools ul { list-style: none; margin: 4px 0 0; padding-inline-start: 16px; }
+  .tools code { overflow-wrap: anywhere; }
+  .card ul { list-style: none; padding: 0; }
+  .card li { background: var(--panel); border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
+  .tag { font-size: 11px; color: var(--dim); }
+  .tag.waiting, .warn { color: var(--warn); }
+  .tag.answered { color: var(--ok); }
+  .working { color: var(--accent); font-size: 12px; }
+  .small { font-size: 12px; color: var(--dim); }
+  #title { flex-basis: 100%; font-size: 14px; }
   .msg.notice { border-color: var(--accent); }
   .msg .tag { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
   .msg p, .msg ul, .msg ol { margin: 4px 0; }
@@ -64,6 +84,7 @@
 </head>
 <body>
 <header>
+  <strong id="title" dir="ltr">__TITLE__</strong>
   <label><span data-str="language"></span> <select id="language"></select></label>
   <input id="language-other" data-str-label="languageOther" data-str-placeholder="languageOther" maxlength="60" hidden>
   <label><span data-str="style"></span> <select id="style">
@@ -117,6 +138,10 @@ const STR = {
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
   user: 'You', answer: 'Answer', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
   error: 'Error', claudeTokens: 'Claude tokens', cancel: 'Cancel', cancelled: 'Cancelled',
+  mirrorTag: 'MIRROR', youToClaude: 'You → Claude', claude: 'Claude', toolStep: 'tool step', toolSteps: 'tool steps',
+  answered: 'answered in terminal', waiting: 'waiting: answer in the terminal',
+  translate: 'Translate', translating: 'Translating…', retry: 'Retry', retryWithSmart: 'Retry with Smart',
+  showOriginal: 'Show Original', showTranslation: 'Show Translation', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed',
   explainChip: 'Explain simply what happened in the latest turn.',
   risks: 'Risks?', risksChip: 'What are the risks of this change?',
   diff: 'Explain the diff', diffChip: 'Explain the diff and the code changes.',
@@ -188,33 +213,172 @@ function foot(meta) {
   const t = meta.tokens ? Object.entries(meta.tokens).filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`).join(' · ') : ''
   return `<div class="foot" dir="ltr">${badge}${meta.isCancelled ? `${STR.cancelled} · ` : ''}${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
 }
-// Until the mirror's own view lands, only translated and failed blocks show.
-const isShown = b => b.translation !== undefined || b.error !== undefined
-const drawBlock = b => {
-  if (!isShown(b)) return
-  // A failed block falls back to its English text.
-  const content = b.error ? { text: b.text, lang: 'en', dir: 'ltr' } : { text: b.translation, lang: b.lang, dir: b.dir }
-  draw({ id: b.key, kind: 'mirror', ...content, error: b.error, done: !b.isTranslating, meta: b.meta })
+
+// ---- the timeline: mirror rows and Ask items in one order (the server's `seq`)
+const view = {
+  chat: new Map(), // id -> Ask item
+  blocks: new Map(), // key -> mirror block
+  history: [], // earlier turns the mod's buffer missed: English, read-only
+  turns: new Map(), // key of a turn's first translatable block (its prompt, when buffered) -> the turn's blocks, for Translate
+  open: new Set(), // tool groups the reader opened
+  original: new Set(), // translated rows showing their English
+}
+const TRANSLATABLE = new Set(['prompt', 'reply', 'ask'])
+const dirOf = it => (it.dir === 'rtl' ? 'rtl' : 'ltr')
+const langAttr = it => (it.lang ? ` lang="${esc(it.lang)}"` : '')
+const oneLine = s => { const t = String(s).replace(/\s+/g, ' ').trim(); return t.length > 160 ? `${t.slice(0, 159)}…` : t }
+const button = (attr, value, label) => `<button type="button" ${attr}="${esc(value)}">${esc(label)}</button>`
+const isTranslated = b => b.translation !== undefined && b.via !== 'pass-through'
+// Fast output gets a Smart retry; Smart output a plain one. Both spend only when clicked.
+const retry = b => isTranslated(b) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
+const translating = b => b.isTranslating ? `<span class="working">${STR.translating}</span>` : ''
+const failed = b => b.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(b.error)}</div>` : ''
+
+// Every mirror message has Copy; a translated one ({ html, lang, dir }) also has Show Original, which needs no call.
+function message(id, englishHtml, translated, extra = '') {
+  const isShown = translated !== undefined && !view.original.has(id)
+  const toggle = translated === undefined ? ''
+    : `<button type="button" data-original="${esc(id)}" aria-pressed="${!isShown}">${isShown ? STR.showOriginal : STR.showTranslation}</button>`
+  const body = isShown ? `<div class="body" dir="${dirOf(translated)}"${langAttr(translated)}>${translated.html}</div>`
+    : `<div class="body" dir="ltr" lang="en">${englishHtml}</div>`
+  return `${body}<div class="actions" dir="ltr">${toggle}<button type="button" data-copy>${STR.copy}</button>${extra}</div>`
+}
+const who = label => `<div class="who" dir="ltr">${STR.mirrorTag} · ${label}</div>`
+
+// The blocks a turn's Translate would send: translatable, untranslated and not already on their way.
+const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind) && x.translation === undefined && !x.isTranslating)
+// Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
+const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, STR.translate) : '')
+const actions = b => retry(b) + translating(b) + turnAction(b)
+const textOf = b => (isTranslated(b) ? { html: md(b.translation), lang: b.lang, dir: b.dir } : undefined)
+
+const promptHtml = b => `${who(STR.youToClaude)}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}`
+const replyHtml = b => `${who(STR.claude)}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}${isTranslated(b) && !b.isTranslating ? foot(b.meta) : ''}`
+// Read-only: you answer in the terminal. The prose follows the translation; option labels stay English.
+function cardHtml(b, isAnswered) {
+  const draw = tr => b.questions.map((q, i) => {
+    const t = tr?.[i]
+    return `${q.header ? `<p class="small">${inline(t?.header ?? q.header)}</p>` : ''}<p><strong>${inline(t?.question ?? q.question)}</strong></p>
+      <ul>${q.options.map((o, j) => `<li><strong dir="ltr" lang="en">${esc(o.label)}</strong>${o.description ? `<p>${inline(t?.options[j] ?? o.description)}</p>` : ''}</li>`).join('')}</ul>`
+  }).join('')
+  const state = isAnswered ? `<span class="tag answered">✓ ${STR.answered}</span>` : `<span class="tag waiting">${STR.waiting}</span>`
+  const translated = isTranslated(b) ? { html: draw(b.translation), lang: b.lang, dir: b.dir } : undefined
+  return `<header class="who" dir="ltr"><span>${STR.mirrorTag} · AskUserQuestion</span> ${state}</header>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
+}
+function toolsHtml(group) {
+  const last = group.steps.at(-1).text
+  const n = group.steps.length
+  return `<details class="tools" dir="ltr" data-group="${esc(group.id)}"${view.open.has(group.id) ? ' open' : ''}><summary>${n} ${n > 1 ? STR.toolSteps : STR.toolStep} · ${esc(last)}</summary>
+    <ul>${group.steps.map(s => `<li><code>${esc(s.text)}</code>${s.isError ? ` <span class="warn">${STR.error}</span>` : ''}</li>`).join('')}</ul></details>`
 }
 // Direction and language go on the content only; labels, errors and footers stay LTR.
-function draw(m) {
-  $('log').querySelector('.empty')?.remove()
-  let el = document.getElementById('m-' + m.id)
-  const atBottom = $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 60
-  if (!el) { el = document.createElement('div'); el.id = 'm-' + m.id; $('log').append(el) }
-  el.className = `msg ${m.kind}`
-  // A running answer's Cancel button is kept across streamed chunks, so a click never lands on a replaced one.
-  const cancel = m.kind === 'answer' && !m.done && (el.querySelector('.cancel') ?? Object.assign(document.createElement('button'), { className: 'cancel', textContent: STR.cancel }))
-  if (cancel) cancel.dataset.cancel = m.id
-  const body = m.kind === 'divider' ? ''
-    : `<div class="body${m.done ? '' : ' typing'}" dir="${m.dir === 'rtl' ? 'rtl' : 'ltr'}"${m.lang ? ` lang="${esc(m.lang)}"` : ''}>${md(m.text)}</div>`
-  const error = m.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(m.error)}</div>` : ''
-  el.innerHTML = `<div class="tag">${STR[m.kind]}</div>${body}${error}${m.done ? foot(m.meta) : ''}`
-  // A language the server doesn't know: the input follows what was last written in it.
-  if ((m.kind === 'answer' || m.kind === 'mirror') && !m.lang && !m.error && m.text && !target.dir) setInputDirection(m.dir)
-  if (cancel) el.append(cancel)
-  if (atBottom) $('log').scrollTop = $('log').scrollHeight
+const askHtml = m => {
+  const body = m.kind === 'divider' ? '' : `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
+  return `<div class="tag">${STR[m.kind]}</div>${body}${failed(m)}${m.done ? foot(m.meta) : ''}`
 }
+// A language the server doesn't know: the input follows what was last written in it.
+const followDirection = (it, text) => { if (!it.lang && !it.error && text && !target.dir) setInputDirection(it.dir) }
+
+// What the timeline shows, in order: { id, kind, cls, html(), cancel? }. Consecutive tool steps share one collapsed row.
+function rows() {
+  const out = []
+  let group
+  const add = row => { group = undefined; out.push(row) }
+  const step = (id, s) => {
+    if (group) group.steps.push(s)
+    else {
+      const g = { id, kind: 'tools', cls: 'mirror-row', steps: [s] }
+      g.html = () => toolsHtml(g)
+      out.push(group = g)
+    }
+  }
+  view.history.forEach((h, i) => {
+    if (h.kind === 'tool') step(`h${i}`, { text: oneLine(h.text) })
+    else add({ id: `h${i}`, kind: h.kind, cls: 'mirror-row old', html: () => `${who(h.kind === 'prompt' ? STR.youToClaude : STR.claude)}${message(`h${i}`, md(String(h.text)))}` })
+  })
+  group = undefined
+
+  const blocks = [...view.blocks.values()].sort((a, b) => a.seq - b.seq)
+  const results = new Map(blocks.filter(b => b.kind === 'tool-result').map(b => [b.toolUseId, b]))
+  view.turns = new Map()
+  let turn
+  for (const b of blocks) {
+    if (b.kind === 'prompt') turn = undefined
+    if (!turn && TRANSLATABLE.has(b.kind)) view.turns.set(b.key, turn = [])
+    turn?.push(b)
+  }
+  const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values()].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+  for (const x of items) {
+    if (x.key === undefined) {
+      add({ id: x.id, kind: x.kind, cls: `msg ${x.kind}`, html: () => askHtml(x), cancel: x.kind === 'answer' && !x.done ? x.id : undefined })
+      continue
+    }
+    const cls = `mirror-row ${x.kind === 'ask' ? 'card' : x.kind}${x.isEarlier ? ' old' : ''}`
+    if (x.kind === 'tool') step(x.key, { text: oneLine(`${x.tool} ${x.input}`), isError: results.get(x.toolUseId)?.isError })
+    else if (x.kind === 'prompt') add({ id: x.key, kind: x.kind, cls, html: () => promptHtml(x) })
+    else if (x.kind === 'reply') add({ id: x.key, kind: x.kind, cls, html: () => replyHtml(x) })
+    else if (x.kind === 'ask') add({ id: x.key, kind: x.kind, cls, html: () => cardHtml(x, results.has(x.toolUseId)) })
+  }
+  return out
+}
+
+// Redraws only the rows whose markup changed, and moves none that kept their place,
+// so a streaming translation leaves every other row (and its open state) alone.
+const drawn = new Map() // row id -> markup
+function paint() {
+  const log = $('log')
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60
+  const list = rows()
+  const ids = new Set(list.map(r => `m-${r.id}`))
+  for (const el of [...log.children]) if (!ids.has(el.id)) { drawn.delete(el.id); el.remove() }
+  let prev
+  for (const r of list) {
+    const id = `m-${r.id}`
+    let el = document.getElementById(id)
+    if (!el) { el = document.createElement('div'); el.id = id }
+    el.className = r.cls
+    el.dataset.kind = r.kind
+    const html = r.html()
+    if (drawn.get(id) !== html) {
+      // A running answer's Cancel button is kept across streamed chunks, so a click never lands on a replaced one.
+      const cancel = el.querySelector('.cancel')
+      el.innerHTML = html
+      drawn.set(id, html)
+      if (r.cancel) el.append(cancel ?? Object.assign(document.createElement('button'), { className: 'cancel', textContent: STR.cancel }))
+    }
+    if (r.cancel) el.querySelector('.cancel').dataset.cancel = r.cancel
+    const at = prev ? prev.nextSibling : log.firstChild
+    if (at !== el) log.insertBefore(el, at)
+    prev = el
+  }
+  if (!list.length) log.innerHTML = `<div class="empty">${STR.empty}</div>`
+  if (atBottom) log.scrollTop = log.scrollHeight
+}
+
+$('log').addEventListener('click', e => {
+  const b = e.target.closest('button')
+  if (!b) return
+  if (b.dataset.translate !== undefined) {
+    post('/translate', { keys: untranslated(b.dataset.translate).map(x => x.key) })
+  } else if (b.dataset.retry !== undefined) post('/translate', { keys: [b.dataset.retry], retry: true })
+  else if (b.dataset.original !== undefined) {
+    const id = b.dataset.original
+    view.original.has(id) ? view.original.delete(id) : view.original.add(id)
+    paint()
+  } else if (b.dataset.copy !== undefined) {
+    const done = label => { b.textContent = label; setTimeout(() => { b.textContent = STR.copy }, 1500) }
+    navigator.clipboard.writeText(b.closest('[data-kind]').querySelector('.body').textContent).then(() => done(STR.copied), () => done(STR.copyFailed))
+  }
+})
+// `toggle` does not bubble, so it is caught on the way down.
+$('log').addEventListener('toggle', e => {
+  const id = e.target.dataset?.group
+  if (id === undefined) return
+  e.target.hasAttribute('open') ? view.open.add(id) : view.open.delete(id)
+  drawn.delete(e.target.closest('[data-kind]').id)
+}, true)
+const setTitle = t => { document.title = t; $('title').textContent = t }
+
 let settings = {}
 let target = {}
 const setInputDirection = dir => $('input').setAttribute('dir', dir === 'rtl' ? 'rtl' : 'ltr')
@@ -312,15 +476,18 @@ events.addEventListener('snapshot', e => {
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
   engines = s.engines
   fillEngines()
-  $('log').innerHTML = s.chat.length || s.mirror.blocks.some(isShown) ? '' : `<div class="empty">${STR.empty}</div>`
-  s.chat.forEach(draw)
-  s.mirror.blocks.forEach(drawBlock)
+  setTitle(s.title)
+  view.chat = new Map(s.chat.map(m => [m.id, m]))
+  view.blocks = new Map(s.mirror.blocks.map(b => [b.key, b]))
+  view.history = s.mirror.history
+  paint()
 })
 events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner(STR.closed) }
 events.onopen = () => { if ($('banner').textContent === STR.closed) banner('') }
 events.addEventListener('settings', e => showPreferences(JSON.parse(e.data)))
-events.addEventListener('msg', e => draw(JSON.parse(e.data)))
-events.addEventListener('block', e => drawBlock(JSON.parse(e.data)))
+events.addEventListener('msg', e => { const m = JSON.parse(e.data); view.chat.set(m.id, m); if (m.kind === 'answer') followDirection(m, m.text); paint() })
+events.addEventListener('block', e => { const b = JSON.parse(e.data); view.blocks.set(b.key, b); followDirection(b, b.translation); paint() })
+events.addEventListener('title', e => setTitle(JSON.parse(e.data)))
 </script>
 </body>
 </html>
