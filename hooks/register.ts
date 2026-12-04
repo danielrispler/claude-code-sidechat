@@ -23,6 +23,7 @@ type Block =
   | { kind: 'tool-result'; uuid: string; index: number; toolUseId: string; text: string; isError: boolean }
 // Earlier turns read from the session message list: untranslated, read-only, no keys.
 type HistoryBlock = { kind: 'prompt' | 'reply' | 'tool'; text: string }
+type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string }
 type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string }
 
 const clip = (s: string) =>
@@ -45,7 +46,7 @@ let isMirrorLoaded = false
 
 async function post($: EngineInterface, path: string, body: unknown) {
   if (!server) return
-  await $.http.fetch(`${server.url}${path}`, {
+  return $.http.fetch(`${server.url}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-sidechat-token': server.token },
     body: JSON.stringify(body),
@@ -159,7 +160,7 @@ async function runClaude($: EngineInterface, m: Line) {
       : await $.model.complete({ model: 'haiku', prompt: m.prompt ?? '', system: m.system })
     await post($, '/model-result', r.isAnswered
       ? { id: m.id, ok: true, text: r.text, usage: r.usage }
-      : { id: m.id, ok: false, error: r.reason })
+      : { id: m.id, ok: false, reason: r.reason })
   } catch (err) {
     await post($, '/model-result', { id: m.id, ok: false, error: String(err) }).catch(() => undefined)
   }
@@ -237,13 +238,15 @@ export const register: Register = on => {
     if (!ready) return shown('sidechat: the server did not start (is `node` on PATH?).')
     await pushTranscript($)
     await sendOpening($)
-    const url = `${ready.url}/?t=${ready.token}`
-    const opened = await $.process.run(
-      ['open', '-na', 'Google Chrome', '--args', `--app=${url}`, '--window-size=520,1000'],
-    ).catch(() => undefined)
-    if (opened?.exitCode === 0) return shown('sidechat: opened the window.')
-    await $.process.run(['open', url]).catch(() => undefined)
-    return shown('sidechat: opened the window in your default browser.')
+    // The server owns the launch (its platform adapter picks the command per OS),
+    // and launches nothing while a window is connected.
+    const res = await post($, '/open', {})
+    let opened: Opened | undefined
+    try { opened = JSON.parse(res?.text ?? '') } catch {}
+    if (opened?.state === 'already-open') return shown(`sidechat window is already open: ${opened.url}`)
+    if (opened?.state === 'app') return shown('sidechat: opened the window.')
+    if (opened?.state === 'browser') return shown('sidechat: opened the window in your default browser.')
+    return shown(`sidechat: could not open a browser; open ${ready.url}/?t=${ready.token} yourself.`)
   })
 
   on('session.end', async ($, e, next) => {
