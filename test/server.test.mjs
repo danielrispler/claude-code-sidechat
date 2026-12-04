@@ -1,21 +1,23 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import http from 'node:http'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { startFakeGemini } from './fake-gemini.mjs'
+import { configDir, launchCommands, writePrivateFile } from '../server/platform.mjs'
 
 const gemini = await startFakeGemini()
 test.after(() => gemini.close())
 
-const here = new URL('.', import.meta.url).pathname
+const here = fileURLToPath(new URL('.', import.meta.url))
 const SERVER = join(here, '..', 'server', 'server.mjs')
 
-function start(tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-'))) {
+function start(tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), env = {}) {
   const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER, '--session', 'test-session'], {
-    env: { ...process.env, SIDECHAT_GEMINI_URL: gemini.url, GEMINI_API_KEY: 'test-key', SIDECHAT_TMP: tmp, SIDECHAT_CONFIG: join(tmp, 'config') },
+    env: { ...process.env, SIDECHAT_GEMINI_URL: gemini.url, GEMINI_API_KEY: 'test-key', SIDECHAT_TMP: tmp, SIDECHAT_CONFIG: join(tmp, 'config'), ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   return new Promise(resolve => {
@@ -55,7 +57,10 @@ test('refuses requests without the token', async () => {
 
 test('keeps its settings and temp folder under the sidechat name', async () => {
   const home = mkdtempSync(join(tmpdir(), 'sidechat-test-'))
-  const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home }
+  // The home, config and temp dirs, under the names each OS reads them from.
+  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), TMPDIR: home, TEMP: home, TMP: home }
+  for (const name of ['XDG_CONFIG_HOME', 'SIDECHAT_CONFIG', 'SIDECHAT_TMP']) delete env[name]
+  const config = process.platform === 'win32' ? join(home, 'AppData', 'sidechat') : join(home, '.config', 'sidechat')
   const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER], { env, stdio: ['ignore', 'pipe', 'inherit'] })
   try {
     let out = ''
@@ -64,7 +69,7 @@ test('keeps its settings and temp folder under the sidechat name', async () => {
     const ready = JSON.parse(out.split('\n').find(l => l.includes('"ready"')))
     const headers = { 'x-sidechat-token': ready.token }
     assert.equal((await fetch(`${ready.url}/settings`, { method: 'POST', headers, body: '{"scope":"full"}' })).status, 204)
-    assert.ok(existsSync(join(home, '.config', 'sidechat', 'settings.json')), 'settings saved in the sidechat config dir')
+    assert.ok(existsSync(join(config, 'settings.json')), 'settings saved in the sidechat config dir')
     assert.ok(readdirSync(home).some(n => n.startsWith('sidechat-')), 'session folder is named for sidechat')
   } finally { parent.kill('SIGKILL') }
 })
@@ -165,4 +170,90 @@ test('exits on POST /shutdown', async () => {
     await fetch(`${s.url}/shutdown`, { method: 'POST', headers: { 'x-sidechat-token': s.token } })
     assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited')
   } finally { s.parent.kill('SIGKILL') }
+})
+
+// A server whose helper (test/tree.mjs) has started a grandchild; resolves once both pids are known.
+async function startWithTree(env = {}) {
+  const tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-'))
+  const pidsFile = join(tmp, 'tree.json')
+  const s = await start(tmp, { SIDECHAT_STUB_HELPER: join(here, 'tree.mjs'), SIDECHAT_TREE_PIDS: pidsFile, ...env })
+  if (!await waitFor(() => existsSync(pidsFile) && readFileSync(pidsFile, 'utf8'))) {
+    s.parent.kill('SIGKILL')
+    assert.fail('the helper started its grandchild')
+  }
+  return { ...s, tree: JSON.parse(readFileSync(pidsFile, 'utf8')) }
+}
+
+test('/shutdown kills every helper process tree', async () => {
+  const s = await startWithTree()
+  try {
+    await fetch(`${s.url}/shutdown`, { method: 'POST', headers: { 'x-sidechat-token': s.token } })
+    assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited')
+    assert.ok(await waitFor(() => !isAlive(s.tree.child) && !isAlive(s.tree.grandchild)), 'no helper or grandchild survives')
+  } finally { s.parent.kill('SIGKILL'); for (const pid of Object.values(s.tree ?? {})) try { process.kill(pid, 'SIGKILL') } catch {} }
+})
+
+test('exits, killing every helper process tree, when the parent dies and its pipe closes', async () => {
+  const s = await startWithTree()
+  try {
+    s.parent.kill('SIGKILL')
+    assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited')
+    assert.ok(await waitFor(() => !isAlive(s.tree.child) && !isAlive(s.tree.grandchild)), 'no helper or grandchild survives')
+  } finally { for (const pid of [s.pid, ...Object.values(s.tree)]) try { process.kill(pid, 'SIGKILL') } catch {} }
+})
+
+test('/open with a window already connected launches nothing and says where it is', async () => {
+  const s = await start()
+  try {
+    const res = await fetch(`${s.url}/events?t=${s.token}`)
+    const reader = res.body.getReader()
+    await reader.read()
+    const opened = await fetch(`${s.url}/open`, { method: 'POST', headers: { 'x-sidechat-token': s.token } })
+    assert.deepEqual(await opened.json(), { state: 'already-open', url: s.url })
+    await reader.cancel()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('the platform adapter opens app windows, then the default browser, per OS', () => {
+  const url = 'http://127.0.0.1:5555/?t=abc'
+  const argvs = (platform, opts = {}) => launchCommands(url, { platform, ...opts }).map(c => c.argv)
+  assert.deepEqual(argvs('darwin'), [
+    ['open', '-na', 'Google Chrome', '--args', `--app=${url}`, '--window-size=520,1000'],
+    ['open', url],
+  ])
+  assert.deepEqual(argvs('linux'), [
+    ['google-chrome', `--app=${url}`, '--window-size=520,1000'],
+    ['chromium', `--app=${url}`, '--window-size=520,1000'],
+    ['xdg-open', url],
+  ])
+  const env = { ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)' }
+  const edgeOnly = p => p === 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+  const windows = launchCommands(url, { platform: 'win32', env, exists: edgeOnly })
+  assert.deepEqual(windows.map(c => c.argv), [
+    ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', `--app=${url}`, '--window-size=520,1000'],
+    ['cmd.exe', '/d', '/c', `start "" "${url}"`],
+  ], 'Edge launched directly from its install path, without cmd; cmd start only as the fallback')
+  assert.deepEqual(argvs('win32', { env, exists: () => false }), [['cmd.exe', '/d', '/c', `start "" "${url}"`]])
+})
+
+test('the platform adapter puts the config dir where each OS keeps it', () => {
+  assert.equal(configDir({ platform: 'darwin', env: {}, home: '/Users/me' }), '/Users/me/.config/sidechat')
+  assert.equal(configDir({ platform: 'linux', env: {}, home: '/home/me' }), '/home/me/.config/sidechat')
+  assert.equal(configDir({ platform: 'linux', env: { XDG_CONFIG_HOME: '/xdg' }, home: '/home/me' }), '/xdg/sidechat')
+  assert.equal(configDir({ platform: 'win32', env: { APPDATA: 'C:\\Users\\me\\AppData\\Roaming' }, home: 'C:\\Users\\me' }), 'C:\\Users\\me\\AppData\\Roaming\\sidechat')
+})
+
+test('a key file is readable by its owner only', { skip: process.platform === 'win32' && 'Windows has no chmod: the user profile ACL protects it' }, () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'sidechat-test-')), 'keys.json')
+  writePrivateFile(file, '{"k":"secret"}')
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.equal(readFileSync(file, 'utf8'), '{"k":"secret"}')
+})
+
+test('a helper that exits takes its grandchildren with it, while the server runs on', { skip: process.platform === 'win32' && 'Windows cannot reach the grandchildren of an exited helper (SPEC: Further Notes)' }, async () => {
+  const s = await startWithTree({ SIDECHAT_TREE_EXIT: '1' })
+  try {
+    assert.ok(await waitFor(() => !isAlive(s.tree.grandchild)), 'the grandchild of an exited helper is killed')
+    assert.ok(isAlive(s.pid), 'the server keeps running')
+  } finally { s.parent.kill('SIGKILL'); try { process.kill(s.tree.grandchild, 'SIGKILL') } catch {} }
 })
