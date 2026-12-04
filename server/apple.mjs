@@ -60,12 +60,17 @@ export function createApple({ start, log, env = process.env }) {
     if (existsSync(path)) return path
     mkdirSync(dir, { recursive: true })
     const building = `${path}.${process.pid}.tmp`
-    try {
-      await run('xcrun', ['swiftc', '-parse-as-library', '-O', SOURCE, '-o', building], BUILD_TIMEOUT_MS)
-    } catch (err) {
+    // Through `start`, so a server that exits mid-build takes the compiler with it.
+    const compiler = start('xcrun', ['swiftc', '-parse-as-library', '-O', SOURCE, '-o', building], { stdio: ['ignore', 'ignore', 'pipe'] })
+    let stderr = ''
+    compiler.stderr.on('data', d => { stderr += d })
+    const timer = setTimeout(() => compiler.kill(), BUILD_TIMEOUT_MS)
+    const code = await new Promise(resolve => { compiler.on('exit', resolve); compiler.on('error', err => { stderr += err.message; resolve(-1) }) })
+    clearTimeout(timer)
+    if (code !== 0) {
       rmSync(building, { force: true })
       command = undefined // the next use tries again
-      throw new Error(`the Apple helper did not build: ${String(err.stderr || err.message).trim().split('\n').slice(-3).join(' ')}`)
+      throw new Error(`the Apple helper did not build: ${(stderr || `swiftc exited ${code}`).trim().split('\n').slice(-3).join(' ')}`)
     }
     renameSync(building, path)
     return path

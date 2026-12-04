@@ -960,7 +960,9 @@ test('smoke: the real Apple helper compiles and translates a sentence', { skip: 
   try {
     let fast
     await waitFor(async () => (fast = (await snapshotOf(s)).fast).state !== 'checking', 330_000)
-    if (fast.state !== 'ready') { t.skip(`Fast is disabled here: ${fast.reason}`); return }
+    // Only a missing pack skips; a failed build or start fails the test.
+    if (/language pack|doesn't support/.test(fast.reason ?? '')) { t.skip(fast.reason); return }
+    assert.equal(fast.state, 'ready', fast.reason)
     const block = await fastBlock(s, win, 'The tests pass now, and `server.mjs` is unchanged.', 'r1', 60_000)
     assert.match(block.translation, /[֐-׿]/, 'Hebrew came back')
     assert.match(block.translation, /`server\.mjs`/)

@@ -390,7 +390,10 @@ function translate(block) {
       return
     }
     // Fast never falls back to another engine: while it can't run, blocks stay English.
-    if (isFast) { await fastCheck; if (fast.state === 'ready' && fast.target === target.code && isCurrent()) await translateFast(block, target, isCurrent); return }
+    if (isFast) {
+      // A language change during a check chains another; wait for the last.
+      while (fastCheck) await fastCheck
+      if (fast.state === 'ready' && fast.target === target.code && isCurrent()) await translateFast(block, target, isCurrent); return }
     const emit = m => {
       if (!isCurrent()) return
       // A failed block has no translation: the window shows its English text.
