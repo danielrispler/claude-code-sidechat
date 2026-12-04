@@ -43,7 +43,7 @@ Language and style
 15. As an English reader using "as written", I want the mirror to show the text unchanged with no model call, so that it costs nothing.
 
 Mirror
-16. As a developer, I want each turn to start with a compact divider showing my own prompt, untranslated, so that scrolling back has context.
+16. As a developer, I want each turn to start with a compact divider showing my own prompt, translated when that costs nothing and otherwise in English with a "Translate" action, so that scrolling back has context.
 17. As a developer, I want each reply block translated as soon as it lands, in the order it happened between tool steps, so that the mirror reads like the session.
 18. As a developer, I want tool steps shown as collapsed one-line summaries, so that the mirror stays readable.
 19. As a developer, I want AskUserQuestion prompts shown as a bilingual card (my language, with option labels in English) that marks itself answered once I answer in the terminal, so that I understand the question and still recognize what to pick.
@@ -118,9 +118,11 @@ Every "kill" in this spec means a process-tree kill, so grandchildren (search to
 The server keeps two separate stores:
 
 - **Mirror turns**: each turn holds a prompt divider, then items in chronological order: reply blocks, tool-step groups and AskUserQuestion cards.
-- **Ask thread**: each item is a question or an answer; Investigate exchanges are Ask items with an `investigate` marker.
+- **Ask thread**: each item is a question or an answer; Investigate exchanges are Ask items with an `investigate` marker. Each item records when it was asked.
 
-`/sidechat new` clears only the Ask thread.
+The window shows both stores in **one timeline**: Ask items sit between mirror items in the order they happened, so a side question appears where it was asked.
+
+`/sidechat new` resets only the Ask thread's context: earlier questions stay visible above a "new thread" divider, and later answers no longer see them.
 
 **Settings**: `language` (a code or free text), `style` (`as-written` | `explain-simply`), `mirrorMode` (`fast` | `smart`), `smartEngine`, `askEngine`, `autoMirror`, plus engine profiles. They are saved in `settings.json` in the config dir.
 
@@ -215,7 +217,7 @@ The rules:
 
 - **Source**: the mod listens to the session's append events (landscape §3.4) and forwards a filtered stream:
   - It drops subagent rows (those carrying an agent id), thinking blocks, attachments, hook context and compaction rows.
-  - A user prompt starts a turn with a divider.
+  - A user prompt starts a turn with a divider. The prompt is translated like a reply block only while the active mirror path is free (Apple, or English pass-through); otherwise it shows in English with a "Translate" action that spends only when clicked.
   - Assistant text blocks become reply blocks.
   - Tool uses and their results become a collapsed step group between the blocks around them.
 - **AskUserQuestion**: read from the assistant's tool use named `AskUserQuestion` in the same stream, not from UI redraw events. The card is marked answered when the matching tool result arrives. It is read-only: you answer in the terminal.
@@ -264,8 +266,8 @@ The rules:
   - The target language is normalized from codes or names, native or English, to a code.
   - RTL applies to `he` (and `iw`), `ar`, `fa`, `ur`, `yi`, `ps`, `sd`, `dv` and `ckb`.
   - For a free-text language that doesn't normalize, the direction comes from the share of strong RTL characters in the translated output outside code spans, never from the first character.
-  - When the target is RTL, `dir="rtl"` goes on everything written in the target language: translated mirror blocks, the translated prose of AskUserQuestion cards, Ask questions, Ask and Investigate answers, and the Ask input box.
-  - These stay `dir="ltr"`: prompt dividers, tool steps, English option labels, English fallbacks, untranslated turns and footers. Code is always `dir="ltr"` and isolated.
+  - When the target is RTL, `dir="rtl"` goes on everything written in the target language: translated prompt dividers, translated mirror blocks, the translated prose of AskUserQuestion cards, Ask questions, Ask and Investigate answers, and the Ask input box.
+  - These stay `dir="ltr"`: untranslated prompt dividers, tool steps, English option labels, English fallbacks, untranslated turns and footers. Code is always `dir="ltr"` and isolated.
   - This replaces the prototype's `unicode-bidi: plaintext` rule (landscape §3.7).
 - **Interface language**: English in v1, with every string in one table.
 - **Auth: two separate channels.**
@@ -275,13 +277,13 @@ The rules:
   - **Browser requests**: SSE authenticates by cookie. POSTs need the cookie plus a matching `Origin`, falling back to `Sec-Fetch-Site: same-origin` when `Origin` is absent. The `Host` check stays.
   - **What this does and doesn't hide**: the launch code may remain visible in the browser's process arguments or history, but it is inert after one use or a minute. Nothing reusable is ever in a URL.
   - The page is served with a strict Content-Security-Policy, and all rendered markdown is sanitized.
-- **UI design**: ticket 1 is a prototype of two clickable directions. Each shows:
-  - the header controls (including disabled-Fast and cost states)
-  - the mirror: divider, interleaved blocks and tool steps, AskUserQuestion card, English fallback with Retry, untranslated earlier turns
-  - the Ask thread with Cancel
-  - the Investigate state with file activity
+- **UI design**: the chosen direction is the prototype in `docs/sidechat/prototype/` (`sidechat.html`, `#es` for Spanish). The UI tickets build against it:
+  - a dark theme with one timeline holding both the mirror and the Ask thread
+  - mirror items highlighted in orange; the Ask side looks like an ordinary chat
+  - every message has Copy; every translated message (prompt dividers included) has Show Original, which toggles to the English text without a model call
+  - the header controls (including disabled-Fast and cost states), the AskUserQuestion card, English fallback with Retry, untranslated earlier turns, Cancel and the Investigate state with file activity, as the prototype's "Show every state" shows them
 
-  Each direction is shown in Hebrew (RTL) and Spanish (LTR), with English code. The chosen direction is recorded back into this spec before the UI tickets start.
+  The prototype's data is fake and its code is throwaway; only its look and behaviour carry over.
 
 ## Testing Decisions
 
