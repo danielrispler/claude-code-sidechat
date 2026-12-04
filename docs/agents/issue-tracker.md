@@ -32,6 +32,10 @@ When a skill says "publish to the issue tracker", create the issues above. Repla
 - **Frontier**: open issues with the feature label and `ready-for-agent`, no assignee, and no open blocker (`gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` is `0`). Lowest number wins.
 - **Claim**: `gh issue edit <n> --add-assignee @me` before any work.
 
+## Implementing one ticket
+
+`/implement <n>` claims the ticket, works on a branch `issue-<n>-<slug>` cut from `origin/main`, runs `/code-review` and the checks, commits, then always finishes with a PR: the outside review ([reviews.md](./reviews.md)), push, and `gh pr create` against `main`, its body written with `$pr`. Don't stop at a local commit or ask before opening the PR. Merge only when the user asks, by [ship.md](./ship.md).
+
 ## Implementing a spec
 
 `/implement-spec` runs a spec's tickets by these rules; where the installed skill differs, follow this section.
@@ -41,7 +45,7 @@ When a skill says "publish to the issue tracker", create the issues above. Repla
 - **Before spawning.** Spawn a ticket's implementer only once its blockers are merged into the integration branch, as the branch's `git log` shows. First refresh the ticket against the branch: paths it names that moved or were renamed.
 - **Worktrees.** Each implementer works in its own worktree on its own branch, cut from the integration branch's tip, and builds there; it never shares build or cache output with another worktree.
 - **Brief.** Every implementer and fix brief points at the issue and the spec, and includes: "Run each new test red, an assertion failure, not an import failure, before writing its fix."
-- **Checks.** A ticket is green when `node --test test/server.test.mjs`, `claude plugin test .` and the checks its acceptance criteria name all pass in its worktree.
+- **Checks.** A ticket is green when `node --test test/server.test.mjs test/outside-review.test.mjs`, `claude plugin test .` and the checks its acceptance criteria name all pass in its worktree.
 - **Merges.** Merge tickets into the integration branch one at a time, re-running the checks on the merged result.
 - **Unmet criteria.** A criterion that stays unmet moves to a new follow-up issue, linked from the original, before the original is closed.
 - **Blocked commands.** An implementer that hits a command auto mode blocks reports the command and stops; pass it to the user, and resume the implementer once they have run or allowed it.
