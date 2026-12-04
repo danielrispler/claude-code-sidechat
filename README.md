@@ -5,7 +5,7 @@ Live translator, sidecar browser window, and zero-pollution Q&A assistant for Cl
 
 The `sidechat` plugin opens a side window for a live Claude Code session. It mirrors each turn in your own language (or in plain English) and answers follow-up questions about the session, without adding anything to the main session's context. RTL languages render right-to-left automatically.
 
-**Status: v1 in development.** The code here is the `he-sidecar` prototype (Hebrew only, `/he-ui`), which v1 grows from. What v1 will be is in [docs/sidechat/SPEC.md](docs/sidechat/SPEC.md); the work is tracked as GitHub issues.
+**Status: v1 in development.** The code here is an early prototype (Hebrew only), which v1 grows from: `/sidechat` opens the window and `/sidechat new` starts a fresh side chat. What v1 will be is in [docs/sidechat/SPEC.md](docs/sidechat/SPEC.md); the work is tracked as GitHub issues.
 
 ## Install
 

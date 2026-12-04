@@ -86,7 +86,7 @@
 const TOKEN = new URLSearchParams(location.search).get('t')
 const $ = id => document.getElementById(id)
 const post = (path, body) => fetch(path, {
-  method: 'POST', headers: { 'content-type': 'application/json', 'x-he-token': TOKEN }, body: JSON.stringify(body),
+  method: 'POST', headers: { 'content-type': 'application/json', 'x-sidechat-token': TOKEN }, body: JSON.stringify(body),
 })
 
 // ---- tiny markdown: fences, inline code, bold, italics, links, headings, lists
@@ -200,14 +200,14 @@ const ask = async q => {
 }
 $('send').onclick = async () => {
   const q = $('input').value
-  if (await ask(q)) { if ($('input').value === q) $('input').value = '' } else banner('השרת לא זמין. הרץ ‎/he-ui‎ שוב.')
+  if (await ask(q)) { if ($('input').value === q) $('input').value = '' } else banner('השרת לא זמין. הרץ ‎/sidechat‎ שוב.')
 }
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('send').click() } }
 document.querySelectorAll('.chips button').forEach(b => { b.onclick = () => ask(b.dataset.q) })
 
 // ---- status
 const STATUS = {
-  'missing-key': 'אין מפתח Gemini API: הגדר GEMINI_API_KEY או ‎~/.config/he-sidecar/gemini-api-key‎. בינתיים זמינים רק מודלי Claude.',
+  'missing-key': 'אין מפתח Gemini API: הגדר GEMINI_API_KEY או ‎~/.config/sidechat/gemini-api-key‎. בינתיים זמינים רק מודלי Claude.',
   'models-failed': 'לא הצלחתי לטעון את רשימת מודלי Gemini. בדוק את המפתח והחיבור.',
 }
 function banner(text) { $('banner').textContent = text || ''; $('banner').classList.toggle('show', !!text) }
@@ -230,7 +230,7 @@ events.addEventListener('models', e => {
   banner(STATUS[d.status])
   fillModels(d.models, window.__defaults)
 })
-events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner('החיבור לשרת נסגר. הרץ ‎/he-ui‎ שוב.') }
+events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner('החיבור לשרת נסגר. הרץ ‎/sidechat‎ שוב.') }
 events.onopen = () => { if ($('banner').textContent.startsWith('החיבור')) banner('') }
 events.addEventListener('msg', e => draw(JSON.parse(e.data)))
 </script>
