@@ -40,6 +40,8 @@ let seen = new Set<string>()
 let bufferSession: string | undefined
 // Appends are recorded and sent in order, off the main session's hot path.
 let mirrorQueue: Promise<void> = Promise.resolve()
+// Live pushes wait for the opening load, so no block reaches the server ahead of earlier ones.
+let isMirrorLoaded = false
 
 async function post($: EngineInterface, path: string, body: unknown) {
   if (!server) return
@@ -116,7 +118,7 @@ function record($: EngineInterface, uuid: string, blocks: Block[]) {
     seen.add(uuid)
     if (!blocks.length) return
     buffer.push(...blocks)
-    await post($, '/mirror', { session, blocks })
+    if (isMirrorLoaded) await post($, '/mirror', { session, blocks })
   }).catch(err => $.ui.log(`sidechat: mirror push failed: ${err}`, { to: 'debug' }))
 }
 
@@ -125,8 +127,10 @@ function record($: EngineInterface, uuid: string, blocks: Block[]) {
 async function earlierTurns($: EngineInterface): Promise<HistoryBlock[]> {
   const rows = await $.session.messages({ last: 4096 })
   if (!Array.isArray(rows)) return []
+  // `seen` also holds rows the list never shows (attachments, hook rows), so
+  // only a listed row the mod saw marks where the buffer begins.
   const first = rows.findIndex(r => r.uuid !== undefined && seen.has(r.uuid))
-  const early = first >= 0 ? rows.slice(0, first) : seen.size ? [] : rows
+  const early = first >= 0 ? rows.slice(0, first) : rows
   return early.flatMap((m): HistoryBlock[] => {
     if (m.role === 'user') return isPrompt(m) ? [{ kind: 'prompt', text: m.text }] : []
     return [
@@ -142,6 +146,7 @@ function sendOpening($: EngineInterface) {
   mirrorQueue = mirrorQueue.then(async () => {
     const session = await currentSession(asked)
     await post($, '/mirror', { session, blocks: buffer, history: await earlierTurns($), isOpening: true })
+    isMirrorLoaded = true
   }).catch(err => $.ui.log(`sidechat: mirror load failed: ${err}`, { to: 'debug' }))
   return mirrorQueue
 }
@@ -194,6 +199,7 @@ function startServer($: EngineInterface, cwd: string): Promise<Server | undefine
       } finally {
         server = undefined
         starting = undefined
+        isMirrorLoaded = false
         resolve(undefined)
       }
     })()

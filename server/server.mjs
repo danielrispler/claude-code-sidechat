@@ -274,10 +274,12 @@ function receiveMirror({ session, blocks, history, isOpening }) {
 function translate(block) {
   if (!settings.autoTranslate) return
   const engine = settings.autoEngine || AUTO_DEFAULT
+  // A block whose session's mirror was reset is never translated, nor shown.
+  const isCurrent = () => mirror.blocks.includes(block)
   mirrorQueue = mirrorQueue.then(async () => {
+    if (!isCurrent()) return
     const emit = m => {
-      // A translation that outlives its session's mirror is dropped.
-      if (!mirror.blocks.includes(block)) return
+      if (!isCurrent()) return
       block.translation = m.text
       block.isTranslating = !m.done
       block.meta = m.meta

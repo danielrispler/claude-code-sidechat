@@ -117,3 +117,12 @@ test('a mod loaded at session start sends no history', async ($, on) => {
   expect(fake.mirror()[0]?.body.history).toEqual([])
   fake.release()
 })
+
+test('rows the message list never shows (attachments, hooks) do not hide earlier turns', async ($, on) => {
+  const fake = fakeServer(on, { rows: () => [{ uuid: 'o1', role: 'user', text: 'resumed prompt', toolUses: [] }] })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await append($, 'a1', 'attachment', 'attachment', [{ type: 'text', text: 'env' }])
+  await open($)
+  expect(fake.mirror()[0]?.body.history).toEqual([{ kind: 'prompt', text: 'resumed prompt' }])
+  fake.release()
+})
