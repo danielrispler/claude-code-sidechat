@@ -1,4 +1,4 @@
-/* Layout shared by V1–V3. Each page sets its own palette and how the two conversations differ. */
+/* Layout; the palette and the mirror highlight are in sidechat.html. */
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body { display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 15px/1.65 system-ui, sans-serif; }

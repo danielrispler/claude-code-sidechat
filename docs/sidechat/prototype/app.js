@@ -1,5 +1,4 @@
-// Shared by both directions: content markup, header controls and demo state.
-// Only the layout and its CSS differ per direction.
+// Content markup, header controls and demo state for the prototype.
 (() => {
   const state = { lang: 'he', style: 'as-written', mode: 'fast', fastBlocked: false, smart: 'claude-haiku', ask: 'claude-fork', auto: true, notice: false, answered: false, plainAsk: false, all: false }
   const $ = (s, el = document) => el.querySelector(s)
@@ -22,11 +21,9 @@
   const fallback = from => `<article class="reply fallback" dir="ltr"><p class="warn">Shown in English: the ${from} translation changed a code block.</p>${msg(english(EN.fallback))}<button type="button" data-act="retry">${from === 'Fast' ? 'Retry with Smart' : 'Retry'}</button></article>`
   const divider = p => `<h3 class="divider" dir="ltr">${esc(p)}</h3>`
 
-  // The content comes in named parts, so A and B can keep two areas and C and D can interleave them.
   const who = text => `<p class="who" dir="ltr">${text}</p>`
-  // V4 only (body[data-originals]): every message gets Copy, and every translated one gets Show Original.
-  const extras = () => document.body.dataset.originals !== undefined
-  const msg = (html, original) => !extras() ? html : `<div class="msg"><div class="shown">${html}</div>${original ? `<div class="original" dir="ltr" lang="en" hidden>${original}</div>` : ''}
+  // Every message gets Copy, and every translated one gets Show Original.
+  const msg = (html, original) => `<div class="msg"><div class="shown">${html}</div>${original ? `<div class="original" dir="ltr" lang="en" hidden>${original}</div>` : ''}
     <div class="actions" dir="ltr">${original ? '<button type="button" data-orig aria-pressed="false">Show Original</button>' : ''}<button type="button" data-copy>Copy</button></div></div>`
   function mirrorParts() {
     const card = `<article class="card"><header dir="ltr"><span class="tag">AskUserQuestion</span> <span class="tag ${state.answered ? 'zero' : 'cost'}">${state.answered ? '✓ answered in terminal' : 'waiting: answer in the terminal'}</span></header>
@@ -37,15 +34,10 @@
     const fullCard = card.replace(cardBody, () => msg(cardBody, cardEn))
     return {
       earlier: EN.earlier.map(([p, r]) => `<section class="turn old" dir="ltr">${divider(p)}${english(r)}<button type="button" data-act="translate">Translate</button></section>`).join(''),
-      prompt: extras() ? `<div class="divider">${msg(target(`<p>${inline(d().prompt)}</p>`), `<p>${esc(EN.prompt)}</p>`)}</div>` : divider(EN.prompt), reply1: block(d().reply1, pre(d().code)), tools1: tools(EN.tools1), failFast: fallback('Fast'),
+      prompt: `<div class="divider">${msg(target(`<p>${inline(d().prompt)}</p>`), `<p>${esc(EN.prompt)}</p>`)}</div>`, reply1: block(d().reply1, pre(d().code)), tools1: tools(EN.tools1), failFast: fallback('Fast'),
       tools2: tools(EN.tools2), reply2: block(d().reply2), failSmart: fallback('Smart'), card: fullCard,
     }
   }
-  function mirror() {
-    const m = mirrorParts()
-    return `${m.earlier}<section class="turn">${who('You → Claude')}${m.prompt}${m.reply1}${m.tools1}${m.failFast}${m.tools2}${m.reply2}${m.failSmart}${m.card}</section>`
-  }
-
   const q = text => `<article class="q">${who('You → sidechat · private, Claude never sees it')}${msg(target(`<p>${inline(text)}</p>`))}</article>`
   const files = (list, live) => `<ul class="files" dir="ltr">${list.map((f, i) => `<li class="${live && i === list.length - 1 ? 'live' : ''}">${live && i === list.length - 1 ? 'Reading' : 'Read'} <code>${f}</code></li>`).join('')}</ul>`
 
@@ -64,11 +56,6 @@
       queued: `${q(d().q3)}<p class="small" dir="ltr">Queued: starts when the running answer ends or is cancelled.</p>`,
     }
   }
-  function thread() {
-    const a = askParts()
-    return a.first + a.session + a.done + a.stopped + a.confirm + a.running + a.queued
-  }
-
   // One timeline: each side question sits where it was asked, with its answer directly under it.
   function timeline() {
     const m = mirrorParts(), a = askParts()
@@ -102,18 +89,16 @@
     <span><button type="button" class="primary" data-act="ask">Ask</button> <button type="button" data-act="investigate">Investigate in Repo</button></span></form>`
 
   // Elements with data-slot="name" are filled by controls[name] or a content renderer.
-  // V1–V3 open on a short, ordinary moment. "Show every state" switches to the full timeline.
+  // Opens on a short, ordinary moment. "Show every state" switches to the full timeline.
   function story() {
     if (state.all) return timeline()
     const m = mirrorParts(), a = askParts()
     const claude = html => `<section class="main-msg">${who('Claude')}${html}</section>`
-    const side = document.body.dataset.fold === undefined
-      ? `<section class="side">${a.first}</section>`
-      : `<details class="side"><summary>Your private question · <span lang="${state.lang}" dir="${d().dir}">${d().q1}</span></summary>${a.first}</details>`
+    const side = `<section class="side">${a.first}</section>`
     return `<section class="turn">${who('You → Claude')}${m.prompt}${claude(m.reply1)}${m.tools1}${side}${claude(m.reply2)}</section>`
   }
   const waiting = () => state.all ? pending() : ''
-  const slots = { ...controls, mirror, thread, composer, timeline, pending, story, waiting }
+  const slots = { ...controls, composer, story, waiting }
   function render() {
     const focused = document.activeElement?.dataset.set ?? document.activeElement?.dataset.mode
     for (const el of document.querySelectorAll('[data-slot]')) el.innerHTML = slots[el.dataset.slot]()
