@@ -372,8 +372,12 @@ Cases:
   - the spike: cache reuse, `--verbose`, session-file writes, Investigate's budget accounting
   - the mod's budget size and window, and whether cache reads count
   - whether the mod's spawn gives a stdin pipe that closes on parent exit
-  - whether the append events carry stable message ids and block indices, and whether the mod is loaded at session start (both settled in the first mod ticket)
   - the minimum macOS for headless Apple translation
   - Apple quality on real dev text (the 20-turn check)
   - Gemini's OpenAI-compatible endpoint and model ids, confirmed at the first live run
+- **Append events, settled in #9** (Claude Code 2.1.332: a probe mod under `claude -p`, and the API's type declarations):
+  - `session.append` fires once per row, and each block of a response is its own row. The event carries no API message id; its `uuid` is the row's id, the same one the transcript file and `$.session.messages({ last })` return. The mirror keys a block by session, row uuid, block index within the row (0 for a response row today) and a hash of its content.
+  - A prompt arrives twice: once by the door `queue` (the queue record's text) and once by `prompt`. The mirror keeps only `prompt`.
+  - The mod is loaded at session start: `session.start` fired before the first append. Rows a load returns are never appends (`--resume`, and every row from before a mod was enabled or hot-reloaded mid-session), so those turns come from the session message list as history.
+  - `/clear` raises `session.end` with reason `clear`, then the process goes on under a new id with no `session.start`. The mod keeps the server on `clear` and `resume`, and the server learns the new id from the next mirror push.
 - **Repo**: the plugin lives in its own repo, `claude-code-sidechat`, with its own marketplace file and CI. The dsh repo removes the `he-sidecar` plugin and links sidechat from its README. The research notes move with the spec into the sidechat repo.

@@ -1,0 +1,119 @@
+import { expect, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+// Stands in for the engine and the sidechat server: the server's ready line
+// comes over the spawned child's stdout, and every POST the mod makes is kept.
+function fakeServer(on: On, opts: { session?: () => string; rows?: () => unknown[] } = {}) {
+  const posts: { path: string; body: any }[] = []
+  let release = () => {}
+  const held = new Promise<void>(r => { release = r })
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.id', () => ({ value: opts.session?.() ?? 's1' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.messages', () => ({ value: (opts.rows?.() ?? []) as never }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } as never }))
+  on('process.spawn', async function* () {
+    yield { stream: 'stdout' as const, text: '{"type":"ready","url":"http://127.0.0.1:1","token":"t"}\n' }
+    await held
+    return { value: { code: 0, signal: null } }
+  })
+  on('http.fetch', (_, e) => {
+    posts.push({ path: new URL(e.url).pathname, body: JSON.parse(String(e.init?.body ?? '{}')) })
+    return { value: { status: 204, ok: true, headers: {}, text: '' } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  return { posts, release, mirror: () => posts.filter(p => p.path === '/mirror') }
+}
+
+type Door = 'prompt' | 'queue' | 'response' | 'tool-result' | 'attachment' | 'hook-context' | 'compaction' | 'notice'
+const append = ($: any, uuid: string, door: Door, type: 'user' | 'assistant' | 'attachment' | 'system', content: unknown[], agentId?: string) =>
+  $.session.append({ uuid, door, agentId, origin: { kind: 'model', model: 'm' }, message: { type, content } })
+
+const open = ($: any, args = '') =>
+  $.command.run({ command: 'sidechat', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+
+test('the mirror keeps prompts, replies, tool steps and AskUserQuestion, and drops subagent, thinking, attachment and hook rows', async ($, on) => {
+  const fake = fakeServer(on)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await append($, 'q1', 'queue', 'user', [{ type: 'text', text: 'fix the bug' }])
+  await append($, 'p1', 'prompt', 'user', [{ type: 'text', text: 'fix the bug' }])
+  await append($, 'a1', 'attachment', 'attachment', [{ type: 'text', text: '<system-reminder>env</system-reminder>' }])
+  await append($, 'r1', 'response', 'assistant', [{ type: 'thinking', thinking: 'hmm' }])
+  await append($, 'r2', 'response', 'assistant', [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'ls' } }])
+  await append($, 's1', 'response', 'assistant', [{ type: 'text', text: 'subagent words' }], 'agent-1')
+  await append($, 'r3', 'tool-result', 'user', [{ type: 'tool_result', tool_use_id: 'tu1', content: 'a.txt', is_error: false }])
+  await append($, 'h1', 'hook-context', 'attachment', [{ type: 'text', text: 'hook said' }])
+  await append($, 'r4', 'response', 'assistant', [{ type: 'text', text: 'Fixed.' }])
+  await append($, 'r5', 'response', 'assistant', [{ type: 'tool_use', id: 'tu2', name: 'AskUserQuestion', input: { questions: [{ question: 'Ship it?' }] } }])
+  await append($, 'c1', 'compaction', 'system', [{ type: 'text', text: 'summary' }])
+
+  await open($)
+  const [load] = fake.mirror()
+  expect(load?.body.session).toBe('s1')
+  expect(load?.body.isOpening).toBe(true)
+  expect(load?.body.blocks).toEqual([
+    { kind: 'prompt', uuid: 'p1', index: 0, text: 'fix the bug' },
+    { kind: 'tool', uuid: 'r2', index: 0, toolUseId: 'tu1', tool: 'Bash', input: '{"command":"ls"}' },
+    { kind: 'tool-result', uuid: 'r3', index: 0, toolUseId: 'tu1', text: 'a.txt', isError: false },
+    { kind: 'reply', uuid: 'r4', index: 0, text: 'Fixed.' },
+    { kind: 'ask', uuid: 'r5', index: 0, toolUseId: 'tu2', input: { questions: [{ question: 'Ship it?' }] } },
+  ])
+  fake.release()
+})
+
+test('after opening, each kept row goes to the server as it lands; a /clear keeps the server and starts the buffer over', async ($, on) => {
+  let session = 's1'
+  const fake = fakeServer(on, { session: () => session })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await append($, 'p1', 'prompt', 'user', [{ type: 'text', text: 'first' }])
+  await open($)
+  await append($, 'r1', 'response', 'assistant', [{ type: 'text', text: 'live reply' }])
+
+  session = 's2'
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } } as never)
+  await append($, 'p2', 'prompt', 'user', [{ type: 'text', text: 'second' }])
+  await open($)
+
+  expect(fake.posts.some(p => p.path === '/shutdown')).toBe(false)
+  expect(fake.mirror().map(p => [p.body.session, p.body.isOpening ?? false, p.body.blocks.map((b: { uuid: string }) => b.uuid)])).toEqual([
+    ['s1', true, ['p1']],
+    ['s1', false, ['r1']],
+    ['s2', false, ['p2']],
+    ['s2', true, ['p2']],
+  ])
+  fake.release()
+})
+
+test('turns from before the mod loaded come from the session message list as plain history', async ($, on) => {
+  const rows = [
+    { uuid: 'o1', role: 'user', text: 'old prompt', toolUses: [] },
+    { uuid: 'o2', role: 'assistant', text: '', toolUses: [{ tool: 'Read', input: { file_path: 'a.ts' } }] },
+    { uuid: 'o3', role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'x', text: 'file', isError: false }] },
+    { uuid: 'o4', role: 'assistant', text: 'old reply', toolUses: [] },
+    { uuid: 'p1', role: 'user', text: 'new prompt', toolUses: [] },
+  ]
+  const fake = fakeServer(on, { rows: () => rows })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await append($, 'p1', 'prompt', 'user', [{ type: 'text', text: 'new prompt' }])
+  await open($)
+
+  const [load] = fake.mirror()
+  expect(load?.body.history).toEqual([
+    { kind: 'prompt', text: 'old prompt' },
+    { kind: 'tool', text: 'Read {"file_path":"a.ts"}' },
+    { kind: 'reply', text: 'old reply' },
+  ])
+  expect(load?.body.blocks).toEqual([{ kind: 'prompt', uuid: 'p1', index: 0, text: 'new prompt' }])
+  fake.release()
+})
+
+test('a mod loaded at session start sends no history', async ($, on) => {
+  const fake = fakeServer(on, { rows: () => [{ uuid: 'p1', role: 'user', text: 'hi', toolUses: [] }] })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await append($, 'p1', 'prompt', 'user', [{ type: 'text', text: 'hi' }])
+  await open($)
+  expect(fake.mirror()[0]?.body.history).toEqual([])
+  fake.release()
+})
