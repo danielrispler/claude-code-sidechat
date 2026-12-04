@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -22,17 +22,18 @@ const PROFILES = {
   strict: { type: 'openai-compatible', baseUrl: api.url, model: 'strict-model' },
   quiet: { type: 'openai-compatible', baseUrl: api.url, model: 'no-usage' },
   tiny: { type: 'openai-compatible', baseUrl: api.url, model: 'tiny-model', contextCap: 300 },
+  broken: { type: 'openai-compatible', baseUrl: api.url }, // no model id: every call fails
   slow: { type: 'openai-compatible', baseUrl: api.url, model: 'slow-model' },
 }
 
-function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, env } = {}) {
+function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, env, cwd } = {}) {
   const config = join(tmp, 'config')
   if (settings) {
     mkdirSync(config, { recursive: true })
     writeFileSync(join(config, 'settings.json'), JSON.stringify({ profiles: PROFILES, ...settings }))
     writeFileSync(join(config, 'keys.json'), JSON.stringify({ test: 'test-key', strict: 'test-key', quiet: 'test-key', tiny: 'test-key' }))
   }
-  const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER, '--session', 'test-session'], {
+  const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER, '--session', 'test-session', ...(cwd ? ['--cwd', cwd] : [])], {
     // Not a Mac unless a test says so, so no test builds the real Apple helper.
     // An `undefined` in `env` removes that variable.
     env: Object.fromEntries(Object.entries({ ...process.env, SIDECHAT_TMP: tmp, SIDECHAT_CONFIG: config, SIDECHAT_MACOS_VERSION: 'none', ...env }).filter(([, v]) => v !== undefined)),
@@ -476,6 +477,137 @@ test('/sidechat new keeps the mirror; a new session id resets it and adds a divi
   } finally { s.parent.kill('SIGKILL') }
 })
 
+const keyOf = (snap, uuid) => snap.mirror.blocks.find(b => b.uuid === uuid).key
+const quiet = () => new Promise(r => setTimeout(r, 200))
+const card = (uuid, toolUseId) => ({ kind: 'ask', uuid, index: 0, toolUseId, input: { questions: [{
+  header: 'Storage', question: 'Where should the session be kept?', multiSelect: false,
+  options: [{ label: 'Per-port cookie', description: 'Servers never overwrite each other.' }, { label: 'localStorage', description: 'Simpler, readable by page scripts.' }],
+}] } })
+
+test('Translate and Retry spend only when clicked, and a block already translated is not translated again', async () => {
+  const s = await start({ settings: { smartEngine: 'test', language: 'he', mirrorMode: 'smart' } })
+  try {
+    const win = await openWindow(s)
+    await post(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.')] })
+    await post(s, '/mirror', { session: 'test-session', blocks: [prompt('p2', 'and the test'), reply('r2', 'Done.')] })
+    const before = api.requests.length
+    await quiet()
+    assert.equal(api.requests.length, before, 'nothing is spent while auto-mirror is off')
+
+    const snap = await snapshotOf(s)
+    const keys = [keyOf(snap, 'p1'), keyOf(snap, 'r1')]
+    await post(s, '/translate', { keys: [...keys, 'no-such-key'] })
+    assert.ok(await waitFor(() => api.requests.length === before + 2), 'Translate translates the turn: its prompt and reply')
+    assert.ok(await waitFor(() => keys.every(k => win.frames().some(f => f.event === 'block' && f.data.key === k && f.data.translation === 'שלום `code`' && !f.data.isTranslating && f.data.via === 'smart'))))
+    assert.match(JSON.stringify(api.requests.slice(before)), /fix the bug[\s\S]*Looking\./)
+
+    await post(s, '/translate', { keys })
+    await quiet()
+    assert.equal(api.requests.length, before + 2, 'a translated block is not translated again')
+
+    await post(s, '/translate', { keys: [keyOf(snap, 'r1')], retry: true })
+    assert.ok(await waitFor(() => api.requests.length === before + 3), 'Retry translates once more')
+    await quiet()
+    assert.equal(api.requests.length, before + 3)
+    assert.equal((await snapshotOf(s)).mirror.blocks.find(b => b.uuid === 'r2').translation, undefined, 'untouched turns stay English')
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a failed translation leaves the block in English, so Translate can run again', async () => {
+  const s = await start({ settings: { smartEngine: 'broken', language: 'he' } })
+  try {
+    const win = await openWindow(s)
+    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Looking.')] })
+    const key = keyOf(await snapshotOf(s), 'r1')
+    await post(s, '/translate', { keys: [key] })
+    assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.key === key && f.data.isTranslating === false)))
+    const block = (await snapshotOf(s)).mirror.blocks[0]
+    assert.equal(block.translation, undefined, 'no error text stands in for a translation')
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('an AskUserQuestion card is translated as prose only: option labels stay English', async () => {
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he', mirrorMode: 'smart' } })
+  try {
+    const win = await openWindow(s)
+    const before = api.requests.length
+    await post(s, '/mirror', { session: 'test-session', blocks: [prompt('p1', 'pick storage'), card('c1', 'tu1')] })
+    assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'c1' && f.data.translation && !f.data.isTranslating)), 'the live card is translated')
+    assert.equal(api.requests.length, before + 1, 'one call for the whole card; the prompt waits for Translate')
+    const sent = api.requests.at(-1).body.messages.at(-1).content
+    assert.deepEqual(JSON.parse(sent), ['Storage', 'Where should the session be kept?', 'Servers never overwrite each other.', 'Simpler, readable by page scripts.'])
+    const block = (await snapshotOf(s)).mirror.blocks.find(b => b.uuid === 'c1')
+    assert.deepEqual(block.questions[0].options.map(o => o.label), ['Per-port cookie', 'localStorage'])
+    assert.deepEqual(block.translation, [{ header: 'ע:Storage', question: 'ע:Where should the session be kept?', options: ['ע:Servers never overwrite each other.', 'ע:Simpler, readable by page scripts.'] }])
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a card whose translation does not come back as the same strings stays English', async () => {
+  const s = await start({ settings: { smartEngine: 'claude-haiku', autoTranslate: true, language: 'he', mirrorMode: 'smart' } })
+  try {
+    const win = await openWindow(s)
+    await post(s, '/mirror', { session: 'test-session', blocks: [card('c1', 'tu1')] })
+    assert.ok(await waitFor(() => s.lines.some(l => l.type === 'haiku')))
+    assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'c1' && f.data.isTranslating === false)))
+    assert.equal((await snapshotOf(s)).mirror.blocks[0].translation, undefined)
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('mirror blocks and Ask items share one order, so a side question sits where it was asked', async () => {
+  const s = await start({ settings: { askEngine: 'test' } })
+  try {
+    const win = await openWindow(s)
+    await post(s, '/mirror', { session: 'test-session', blocks: [prompt('p1', 'fix the bug')] })
+    await post(s, '/ask', { question: 'why?' })
+    assert.ok(await waitFor(() => win.frames().some(f => f.event === 'msg' && f.data.kind === 'answer' && f.data.done)))
+    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed.')] })
+    const fresh = await openWindow(s)
+    const { chat, mirror } = fresh.snapshot()
+    const order = [...chat, ...mirror.blocks].sort((a, b) => a.seq - b.seq).map(x => x.uuid ?? x.kind)
+    assert.deepEqual(order, ['p1', 'user', 'answer', 'r1'])
+    win.close(); fresh.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('the title names the repo and follows the branch after each finished turn', async () => {
+  const repo = join(mkdtempSync(join(tmpdir(), 'sidechat-test-')), 'my-repo')
+  mkdirSync(repo)
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo, encoding: 'utf8' }).trim()
+  git('init', '-q', '-b', 'feature-x')
+  git('commit', '-q', '--allow-empty', '-m', 'one')
+  const s = await start({ cwd: repo })
+  try {
+    const win = await openWindow(s)
+    const title = () => [...win.frames()].reverse().find(f => f.event === 'title')?.data ?? win.snapshot().title
+    assert.ok(await waitFor(() => title() === 'sidechat · my-repo · feature-x'), `title is ${title()}`)
+    const page = await (await fetch(`${s.url}/?t=${s.token}`)).text()
+    assert.match(page, /<title>sidechat · my-repo · feature-x<\/title>/)
+    assert.doesNotMatch(page, /__TITLE__/, "every title placeholder is filled")
+
+    git('checkout', '-q', '-b', 'next')
+    await post(s, '/transcript', { messages: [] })
+    assert.ok(await waitFor(() => title() === 'sidechat · my-repo · next'), `title is ${title()}`)
+
+    git('checkout', '-q', '--detach')
+    await post(s, '/transcript', { messages: [] })
+    const hash = git('rev-parse', '--short', 'HEAD')
+    assert.ok(await waitFor(() => title() === `sidechat · my-repo · ${hash}`), `title is ${title()}`)
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+
+  const plain = join(mkdtempSync(join(tmpdir(), 'sidechat-test-')), 'not-a-repo')
+  mkdirSync(plain)
+  const t = await start({ cwd: plain, env: { GIT_CEILING_DIRECTORIES: dirname(plain) } })
+  try {
+    await quiet()
+    assert.equal((await snapshotOf(t)).title, 'sidechat · not-a-repo', 'outside git the branch part is left out')
+  } finally { t.parent.kill('SIGKILL') }
+})
+
 test('UI choices survive a new server (the next session)', async () => {
   const first = await start({ settings: {} })
   await post(first, '/settings', { autoTranslate: true, askEngine: 'test', smartEngine: 'local', scope: 'full' })
@@ -883,7 +1015,7 @@ test('each Fast eligibility failure disables Fast with its own reason and fix, c
 async function fastBlock(s, win, text, uuid = 'r1', ms = 6000) {
   await post(s, '/mirror', { session: 'test-session', blocks: [reply(uuid, text)] })
   let block
-  await waitFor(() => (block = win.frames().filter(f => f.event === 'block' && f.data.uuid === uuid && !f.data.isTranslating && (f.data.translation !== undefined || f.data.fallback)).at(-1)?.data), ms)
+  await waitFor(() => (block = win.frames().filter(f => f.event === 'block' && f.data.uuid === uuid && !f.data.isTranslating && (f.data.translation !== undefined || f.data.error)).at(-1)?.data), ms)
   return block
 }
 const REPLY = 'Fixed in `server.mjs` and src/apple.mjs, see https://example.com/a and ~/notes.\n\n```js\nconst x = 1\n```'
@@ -899,6 +1031,7 @@ test('Fast translates prose on device, keeping code, inline code, URLs and paths
     assert.equal(block.translation, 'FIXED IN `server.mjs` AND src/apple.mjs, SEE https://example.com/a AND ~/notes.\n\n```js\nconst x = 1\n```')
     assert.equal(block.meta.claudeQuota, 0)
     assert.match(block.meta.engine, /Apple/)
+    assert.equal(block.via, 'fast')
     assert.equal(api.requests.length, before, 'no paid call')
     assert.ok(!s.lines.some(l => l.type === 'haiku' || l.type === 'fork'), 'no Claude call')
     assert.ok(stubLog(log).includes('translate en>he'))
@@ -915,9 +1048,8 @@ test('a masked span lost by Fast shows the block in English with Retry with Smar
     const block = await fastBlock(s, win, REPLY)
     assert.equal(block.translation, undefined, 'no corrupted translation is shown')
     assert.equal(block.text, REPLY, 'the English stays')
-    assert.equal(block.fallback.retry, 'smart')
-    assert.match(block.fallback.reason, /masked/)
-    assert.equal(block.meta.claudeQuota, 0)
+    assert.match(block.error, /masked/)
+    assert.equal(block.via, 'fast', 'so the window offers Retry with Smart')
     assert.equal(api.requests.length, before, 'no paid call')
     assert.ok(!s.lines.some(l => l.type === 'haiku' || l.type === 'fork'), 'no fallback to a Claude model')
   } finally { await win.close(); s.parent.kill('SIGKILL') }
@@ -978,8 +1110,8 @@ test('while Fast is disabled the Fast mirror leaves blocks in English and never 
     const before = api.requests.length
     await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Hello.')] })
     await new Promise(r => setTimeout(r, 500))
-    const blocks = win.frames().filter(f => f.event === 'block').map(f => f.data)
-    assert.ok(blocks.length && blocks.every(b => b.translation === undefined && !b.isTranslating))
+    const last = win.frames().filter(f => f.event === 'block').at(-1)?.data
+    assert.ok(last && last.translation === undefined && !last.isTranslating)
     assert.equal(api.requests.length, before, 'no paid call')
     assert.ok(!s.lines.some(l => l.type === 'haiku' || l.type === 'fork'), 'no Claude call')
   } finally { await win.close(); s.parent.kill('SIGKILL') }
@@ -990,4 +1122,38 @@ test('the platform adapter puts the helper cache where each OS keeps caches', ()
   assert.equal(cacheDir({ platform: 'linux', env: {}, home: '/home/u' }), '/home/u/.cache/sidechat')
   assert.equal(cacheDir({ platform: 'linux', env: { XDG_CACHE_HOME: '/x' }, home: '/home/u' }), '/x/sidechat')
   assert.equal(cacheDir({ platform: 'win32', env: { LOCALAPPDATA: 'C:\\L' }, home: 'C:\\U' }), 'C:\\L\\sidechat\\cache')
+})
+
+test('Retry with Smart on a Fast block that lost a mask translates it with the Smart engine', async () => {
+  const { env } = appleEnv({ STUB_APPLE_MODE: 'drop-mask' })
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(s)
+    const failed = await fastBlock(s, win, REPLY)
+    assert.ok(failed.error)
+    const before = api.requests.length
+    await post(s, '/translate', { keys: [failed.key], retry: true })
+    assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.key === failed.key && f.data.via === 'smart' && !f.data.isTranslating)))
+    assert.equal(api.requests.length, before + 1, 'one Smart call, on the click')
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('in Fast, an AskUserQuestion card is translated on device too, its option labels untouched', async () => {
+  const { log, env } = appleEnv()
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(s)
+    const before = api.requests.length
+    const input = { questions: [{ header: 'Storage', question: 'Where to keep it?', options: [{ label: 'cookie', description: 'Per port.' }] }] }
+    await post(s, '/mirror', { session: 'test-session', blocks: [{ kind: 'ask', uuid: 'c1', index: 0, toolUseId: 'tu1', input }] })
+    let card
+    assert.ok(await waitFor(() => (card = win.frames().filter(f => f.event === 'block' && f.data.uuid === 'c1' && f.data.translation).at(-1)?.data)))
+    assert.deepEqual(card.translation, [{ header: 'STORAGE', question: 'WHERE TO KEEP IT?', options: ['PER PORT.'] }])
+    assert.equal(card.questions[0].options[0].label, 'cookie')
+    assert.equal(card.via, 'fast')
+    assert.equal(api.requests.length, before, 'no paid call')
+    assert.ok(stubLog(log).includes('translate en>he'))
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
