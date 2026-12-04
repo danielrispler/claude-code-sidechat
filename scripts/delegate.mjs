@@ -3,11 +3,11 @@
 // draft spec or ticket breakdown from `routing.json`'s `critic` list. When it is Gemini, it runs it and prints its
 // findings; when it is Claude, it prints the prompt that critic gets. Gemini runs as the outside review runs it: in a
 // throwaway folder with a worktree of HEAD, where the deny hook allows only reads.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { agyCall, allowedReads, FLOORS, hookDecisions, quotaLeft, readOnly, underFloors } from "./outside-review.mjs";
+import { agyCall, allowedReads, FLOORS, hookDecisions, quotaLeft, readOnly, spawned, underFloors } from "./outside-review.mjs";
 
 const MINUTES = 15;
 
@@ -91,10 +91,10 @@ const parse = (argv) => {
 };
 
 /** The verdict of a finished Gemini critic run: its findings as text, or why it gave none. */
-const criticOutcome = ({ status, signal, error, stdout, stderr, reads }) => {
+const criticOutcome = ({ status, missing, stdout, stderr, reads }) => {
   // agy exits 3 when `--print-timeout` cuts it; the spawn's own timeout is the backstop.
-  if (status === 3 || signal) return { failed: `was cut at ${MINUTES} minutes` };
-  if (error) return { failed: `failed: ${error.message}` };
+  if (status === 3) return { failed: `was cut at ${MINUTES} minutes` };
+  if (missing) return { failed: "failed: agy is not installed" };
   if (status !== 0) return { failed: `failed: exit ${status}${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1).slice(0, 200)}` : ""}` };
   let result = null;
   try {
@@ -117,32 +117,46 @@ const criticOutcome = ({ status, signal, error, stdout, stderr, reads }) => {
 };
 
 /** One headless, read-only Gemini critic run of `draft`, in a throwaway folder holding a worktree of HEAD. */
-const runAgy = (model, draft, kind) => {
+const runAgy = async (model, draft, kind) => {
   const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "critic-")));
   const repo = join(folder, "repo");
   const log = join(folder, "hook.log");
+  let child = null;
+  const attempt = (f) => {
+    try {
+      f();
+    } catch {}
+  };
+  const cleanup = () => {
+    attempt(() => git("worktree", "remove", "--force", repo));
+    attempt(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    attempt(() => git("worktree", "prune"));
+  };
+  // Killed mid-run: end agy and leave no worktree behind.
+  const stop = () => {
+    child?.kill();
+    cleanup();
+    process.exit(1);
+  };
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.on(signal, stop);
   try {
     git("worktree", "add", "--quiet", "--detach", repo, "HEAD");
     mkdirSync(join(folder, "review"));
     writeFileSync(join(folder, "review/draft.md"), draft);
-    const tree = git("-C", repo, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(Boolean);
+    const tree = git("-C", repo, "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(Boolean);
     writeFileSync(join(folder, "review/tree.txt"), tree.map((path) => join(repo, path)).join("\n") + "\n");
     writeFileSync(join(folder, "review/schema.json"), JSON.stringify(SCHEMA));
     readOnly(folder, log);
     const call = agyCall({ model }, { schema: join(folder, "review/schema.json"), prompt: geminiBrief(folder, kind), env: process.env });
-    const ran = spawnSync("agy", call.args, { cwd: folder, env: call.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: (MINUTES + 1) * 60_000, maxBuffer: 64 * 1024 * 1024 });
+    const ran = await spawned(call.args, { cwd: folder, env: call.env }, (MINUTES + 1) * 60_000, (c) => (child = c));
     return criticOutcome({ ...ran, reads: allowedReads(hookDecisions(log)) });
   } catch (error) {
     return { failed: `failed: ${error.message.split("\n")[0]}` };
   } finally {
-    try {
-      git("worktree", "remove", "--force", repo);
-    } catch {}
-    rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    try {
-      git("worktree", "prune");
-    } catch {}
+    for (const signal of signals) process.off(signal, stop);
+    cleanup();
   }
 };
 
@@ -164,7 +178,7 @@ const shortOf = (candidate) => {
 
 const named = (candidate) => [`critic: ${candidate.cli} ${candidate.model}`, candidate.effort && `effort ${candidate.effort}`].filter(Boolean).join(" ");
 
-const pickCritic = ({ kind, draft: path, routing }) => {
+const pickCritic = async ({ kind, draft: path, routing }) => {
   let why = null;
   const draft = readFileSync(path, "utf8");
   const prompt = brief(kind) + draft;
@@ -175,7 +189,7 @@ const pickCritic = ({ kind, draft: path, routing }) => {
       continue;
     }
     if (candidate.cli !== "agy") return `${[named(candidate), why && `why: ${why}`].filter(Boolean).join("\n")}\n\n${prompt.trimEnd()}`;
-    const { answer, failed } = runAgy(candidate.model, draft, kind);
+    const { answer, failed } = await runAgy(candidate.model, draft, kind);
     if (answer) return `${named(candidate)}\n\n${answer.trimEnd()}`;
     why = `${candidate.cli} ${candidate.model} ${failed}`;
   }
@@ -185,7 +199,7 @@ const pickCritic = ({ kind, draft: path, routing }) => {
 // `import.meta.filename` is the real path; a path that goes through a symlink names the same file.
 if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
   try {
-    console.log(pickCritic(parse(process.argv.slice(2)).flags));
+    console.log(await pickCritic(parse(process.argv.slice(2)).flags));
   } catch (error) {
     if (!(error instanceof Usage)) throw error;
     console.error(`${error.message}\nusage: delegate pick critic --spec <draft> | --breakdown <draft> [--routing <file>]`);

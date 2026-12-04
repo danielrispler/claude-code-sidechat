@@ -115,7 +115,7 @@ export const outcome = ({ status, missing, stdout, stderr, reads }) => {
 /** Makes `folder` a read-only workspace for an `agy` run started in it: `deny-hook.mjs` denies every tool but a read inside it, logging each decision to `log`. */
 export const readOnly = (folder, log) => {
   const hook = join(import.meta.dirname, "deny-hook.mjs");
-  const command = [process.execPath, hook, folder, log].map((part) => `'${part}'`).join(" ");
+  const command = [process.execPath, hook, folder, log].map((part) => `'${part.replaceAll("'", "'\\''")}'`).join(" ");
   mkdirSync(join(folder, ".agents"));
   writeFileSync(
     join(folder, ".agents/hooks.json"),
@@ -171,7 +171,7 @@ const safe = (f, otherwise) => {
 
 // Runs `agy` without blocking, so a signal still reaches this script while the review runs.
 // `started` gets the child; past `limit` milliseconds it is ended, as agy's own exit code 3.
-const spawned = (args, more, limit, started) =>
+export const spawned = (args, more, limit, started) =>
   new Promise((done) => {
     const child = spawn("agy", args, { ...more, stdio: ["ignore", "pipe", "pipe"] });
     started(child);
@@ -246,8 +246,8 @@ const main = async (opts) => {
     const absolute = (paths) => paths.split("\n").filter(Boolean).map((p) => join(repo, p)).join("\n") + "\n";
     mkdirSync(join(folder, "review"));
     writeFileSync(join(folder, "review/diff.patch"), diff + "\n");
-    writeFileSync(join(folder, "review/changed.txt"), absolute(git("diff", "--name-only", "--diff-filter=d", base, head)));
-    writeFileSync(join(folder, "review/tree.txt"), absolute(git("ls-tree", "-r", "--name-only", head)));
+    writeFileSync(join(folder, "review/changed.txt"), absolute(git("-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=d", base, head)));
+    writeFileSync(join(folder, "review/tree.txt"), absolute(git("-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", head)));
     writeFileSync(join(folder, "review/schema.json"), JSON.stringify(SCHEMA));
     readOnly(folder, log);
     const call = agyCall(opts, { schema: join(folder, "review/schema.json"), prompt: brief(folder), env: process.env });
