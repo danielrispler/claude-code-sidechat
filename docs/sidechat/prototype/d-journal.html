@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sidechat prototype D · journal</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="timeline.css">
+<style>
+:root { color-scheme: light; --bg: #faf8f3; --panel: #fff; --line: #e6e1d6; --text: #26231d; --dim: #756f62; --code: #f0ece2; --accent: #0f766e; --side: #0f766e; --ok: #18794e; --warn: #9a5200; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --bg: #191815; --panel: #22211d; --line: #34322c; --text: #ece8de; --dim: #a29c8e; --code: #100f0d; --accent: #5ec4b6; --side: #5ec4b6; --ok: #8bd5a0; --warn: #f2a65a; } }
+body { font-size: 15px; line-height: 1.65; }
+.seg button[aria-pressed="true"] { color: var(--bg); }
+.turn > .divider { font-size: 17px; line-height: 1.4; color: var(--text); border-top: 2px solid var(--text); padding-top: 12px; top: -20px; }
+.old { border-bottom: 1px solid var(--line); padding-bottom: 12px; font-size: 13.5px; }
+.main-msg .reply { margin: 0; }
+.main-msg > .who { display: none; }
+.card { background: var(--panel); border-color: var(--line); border-radius: 4px; }
+.side { background: var(--panel); border-inline-start: 4px solid var(--side); border-radius: 0 8px 8px 0; padding: 10px 14px; font-size: 14px; box-shadow: 0 2px 10px #0000001a; }
+.side .q { font-style: normal; font-weight: 600; margin-bottom: 8px; }
+button { border-radius: 4px; }
+</style>
+</head>
+<body>
+<aside class="demo" aria-label="Demo controls (not part of the design)">
+  <strong>Demo D · journal</strong>
+  <a href="c-chat.html">other design</a>
+  <label><input type="checkbox" data-demo="fastBlocked"> Fast unavailable</label>
+  <label><input type="checkbox" data-demo="answered"> question answered</label>
+  <label><input type="checkbox" data-demo="plainAsk"> plain Ask running</label>
+  <span id="toast" role="status"></span>
+</aside>
+<header class="top">
+  <h1>claude-code-sidechat <span>main</span></h1>
+  <span data-slot="mode"></span>
+  <button type="button" popovertarget="settings">Settings</button>
+  <div id="settings" popover role="dialog" aria-label="Settings">
+    <div data-slot="language"></div><div data-slot="style"></div><div data-slot="engines"></div><div data-slot="auto"></div>
+    <button type="button" popovertarget="settings" popovertargetaction="hide">Close</button>
+  </div>
+  <div data-slot="notice"></div>
+</header>
+<main data-slot="timeline" aria-label="Session and side questions"></main>
+<div data-slot="pending"></div>
+<div data-slot="composer"></div>
+<script src="data.js"></script>
+<script src="app.js"></script>
+<script>
+// Open on the newest item, like a chat.
+const log = document.querySelector('main')
+log.scrollTop = log.scrollHeight
+</script>
+</body>
+</html>

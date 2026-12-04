@@ -6,3 +6,10 @@ Open `a-stack.html` or `b-tabs.html` from disk. Add `#es` for Spanish; the defau
 - **B · tabs**: only Fast/Smart in the header, the rest under Settings; Mirror and Ask are tabs.
 
 The dashed bar at the top is demo-only: it forces "Fast unavailable", "question answered" and which kind of answer is running. "Explain simply" or Smart shows the cost state and the auto-mirror notice. All data is fake.
+
+## One timeline (C and D)
+
+Side questions sit in the session timeline where they were asked, with the answer under each, and a running one stays pinned above the composer. Both follow the system's light or dark setting.
+
+- **C · chat** (`c-chat.html`): chat bubbles; side questions are tinted violet blocks.
+- **D · journal** (`d-journal.html`): a reading view; side questions are inset note cards.

@@ -22,30 +22,57 @@
   const fallback = from => `<article class="reply fallback" dir="ltr"><p class="warn">Shown in English: the ${from} translation changed a code block.</p>${english(EN.fallback)}<button type="button" data-act="retry">${from === 'Fast' ? 'Retry with Smart' : 'Retry'}</button></article>`
   const divider = p => `<h3 class="divider" dir="ltr">${esc(p)}</h3>`
 
-  function mirror() {
-    const earlier = EN.earlier.map(([p, r]) => `<section class="turn old" dir="ltr">${divider(p)}${english(r)}<button type="button" data-act="translate">Translate</button></section>`).join('')
+  // The content comes in named parts, so A and B can keep two areas and C and D can interleave them.
+  const who = text => `<p class="who" dir="ltr">${text}</p>`
+  function mirrorParts() {
     const card = `<article class="card"><header dir="ltr"><span class="tag">AskUserQuestion</span> <span class="tag ${state.answered ? 'zero' : 'cost'}">${state.answered ? '✓ answered in terminal' : 'waiting: answer in the terminal'}</span></header>
       ${target(`<p class="small">${d().askHeader}</p><p><strong>${d().askTitle}</strong></p>`)}
       <ul>${d().options.map(([label, text]) => `<li><strong dir="ltr">${label}</strong>${target(`<p>${text}</p>`)}</li>`).join('')}</ul></article>`
-    return `${earlier}<section class="turn">${divider(EN.prompt)}
-      ${block(d().reply1, pre(d().code))}${tools(EN.tools1)}${fallback('Fast')}${tools(EN.tools2)}${block(d().reply2)}${fallback('Smart')}${card}</section>`
+    return {
+      earlier: EN.earlier.map(([p, r]) => `<section class="turn old" dir="ltr">${divider(p)}${english(r)}<button type="button" data-act="translate">Translate</button></section>`).join(''),
+      prompt: divider(EN.prompt), reply1: block(d().reply1, pre(d().code)), tools1: tools(EN.tools1), failFast: fallback('Fast'),
+      tools2: tools(EN.tools2), reply2: block(d().reply2), failSmart: fallback('Smart'), card,
+    }
+  }
+  function mirror() {
+    const m = mirrorParts()
+    return `${m.earlier}<section class="turn">${m.prompt}${m.reply1}${m.tools1}${m.failFast}${m.tools2}${m.reply2}${m.failSmart}${m.card}</section>`
   }
 
-  const q = text => `<article class="q">${target(`<p>${inline(text)}</p>`)}</article>`
+  const q = text => `<article class="q">${who('Side question · Claude doesn’t see this')}${target(`<p>${inline(text)}</p>`)}</article>`
   const files = (list, live) => `<ul class="files" dir="ltr">${list.map((f, i) => `<li class="${live && i === list.length - 1 ? 'live' : ''}">${live && i === list.length - 1 ? 'Reading' : 'Read'} <code>${f}</code></li>`).join('')}</ul>`
 
-  function thread() {
+  function askParts() {
     const e = state.ask
-    return `${q(d().q1)}<article class="a">${target(paras(d().a1))}${foot(`${e} · 4.2s ·${e === 'agy' ? '' : ' 18,420 tokens ·'} ${quota(e)} <button type="button" data-act="investigate">Investigate in repo</button>`)}</article>
-      <p class="divider session" dir="ltr">new session</p>
-      ${q(d().q2)}<article class="a inv"><p class="tag" dir="ltr">Investigate · done</p>${files(['server/server.mjs', 'server/ui.html', 'test/server.test.mjs'])}${target(paras(d().a2))}${foot(`claude · 21.7s · 64,100 tokens · ${quota('claude')} · based on the session up to its last saved turn`)}</article>
-      ${q(d().q4)}<article class="a inv"><p class="tag" dir="ltr">Investigate · stopped at the tool-step limit</p>${files(['hooks/hooks.json', 'hooks/register.ts'])}${target(paras(d().partial))}${foot(`claude · 60.0s · ${quota('claude')} · based on the session up to its last saved turn`)}</article>
-      <article class="confirm" dir="ltr"><p><strong>Investigate can’t reuse the prompt cache.</strong> Estimated input: ~92,000 tokens of Claude quota (approximate).</p><button type="button" data-act="confirm">Run anyway</button> <button type="button" data-act="cancel">Don’t run</button></article>
-      ${state.plainAsk
-        ? `${q(d().q3)}<article class="a running" dir="ltr"><p class="working">${e} is working…</p><button type="button" data-act="cancel">Cancel</button></article>`
-        : `${q(d().q4)}<article class="a inv running"><p class="tag" dir="ltr">Investigate · running</p>${files(['hooks/register.ts', 'server/server.mjs'], true)}<button type="button" data-act="cancel" dir="ltr">Cancel</button></article>`}
-      ${q(d().q3)}<p class="small" dir="ltr">Queued: starts when the running answer ends or is cancelled.</p>`
+    const saved = 'based on the session up to its last saved turn'
+    return {
+      first: `${q(d().q1)}<article class="a">${target(paras(d().a1))}${foot(`${e} · 4.2s ·${e === 'agy' ? '' : ' 18,420 tokens ·'} ${quota(e)} <button type="button" data-act="investigate">Investigate in repo</button>`)}</article>`,
+      session: '<p class="divider session" dir="ltr">new session</p>',
+      done: `${q(d().q2)}<article class="a inv"><p class="tag" dir="ltr">Investigate · done</p>${files(['server/server.mjs', 'server/ui.html', 'test/server.test.mjs'])}${target(paras(d().a2))}${foot(`claude · 21.7s · 64,100 tokens · ${quota('claude')} · ${saved}`)}</article>`,
+      stopped: `${q(d().q4)}<article class="a inv"><p class="tag" dir="ltr">Investigate · stopped at the tool-step limit</p>${files(['hooks/hooks.json', 'hooks/register.ts'])}${target(paras(d().partial))}${foot(`claude · 60.0s · ${quota('claude')} · ${saved}`)}</article>`,
+      confirm: `${q(d().q2)}<article class="confirm" dir="ltr"><p><strong>Investigate can’t reuse the prompt cache.</strong> Estimated input: ~92,000 tokens of Claude quota (approximate).</p><button type="button" data-act="confirm">Run anyway</button> <button type="button" data-act="cancel">Don’t run</button></article>`,
+      running: state.plainAsk
+        ? `${q(d().q3)}<article class="a running" id="running" dir="ltr"><p class="working">${e} is working…</p><button type="button" data-act="cancel">Cancel</button></article>`
+        : `${q(d().q4)}<article class="a inv running" id="running"><p class="tag" dir="ltr">Investigate · running</p>${files(['hooks/register.ts', 'server/server.mjs'], true)}<button type="button" data-act="cancel" dir="ltr">Cancel</button></article>`,
+      queued: `${q(d().q3)}<p class="small" dir="ltr">Queued: starts when the running answer ends or is cancelled.</p>`,
+    }
   }
+  function thread() {
+    const a = askParts()
+    return a.first + a.session + a.done + a.stopped + a.confirm + a.running + a.queued
+  }
+
+  // One timeline: each side question sits where it was asked, with its answer directly under it.
+  function timeline() {
+    const m = mirrorParts(), a = askParts()
+    const side = html => `<section class="side" aria-label="Side question">${html}</section>`
+    const claude = html => `<section class="main-msg">${who('Claude')}${html}</section>`
+    return `${m.earlier}${a.session}<section class="turn">${m.prompt}
+      ${claude(m.reply1)}${side(a.first)}${m.tools1}${claude(m.failFast)}${side(a.done)}${m.tools2}${claude(m.reply2)}${side(a.stopped)}
+      ${claude(m.failSmart)}${m.card}${side(a.confirm)}${side(a.running)}${side(a.queued)}</section>`
+  }
+  // Pinned above the composer, so a running question stays in reach while the session moves on.
+  const pending = () => `<div class="pending" dir="ltr"><span class="working">${state.plainAsk ? state.ask + ' is working…' : 'Investigating · server/server.mjs'}</span><span class="small">1 queued</span><button type="button" data-jump>Show</button><button type="button" data-act="cancel">Cancel</button></div>`
 
   const select = (key, label, options) => `<label>${label} <select data-set="${key}">${options.map(([v, t]) => `<option value="${v}"${state[key] === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`
   const controls = {
@@ -68,7 +95,7 @@
     <span><button type="button">Ask</button> <button type="button">Investigate in repo</button></span></form>`
 
   // Elements with data-slot="name" are filled by controls[name] or a content renderer.
-  const slots = { ...controls, mirror, thread, composer }
+  const slots = { ...controls, mirror, thread, composer, timeline, pending }
   function render() {
     const focused = document.activeElement?.dataset.set ?? document.activeElement?.dataset.mode
     for (const el of document.querySelectorAll('[data-slot]')) el.innerHTML = slots[el.dataset.slot]()
@@ -91,6 +118,7 @@
   document.addEventListener('click', e => {
     const b = e.target.closest('button')
     if (!b) return
+    if ('jump' in b.dataset) return $('#running').scrollIntoView({ block: 'center' })
     if (b.dataset.mode) change({ mode: b.dataset.mode })
     else if (b.dataset.act) $('#toast').textContent = `Prototype: “${b.textContent}” does nothing here.`
   })

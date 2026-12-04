@@ -38,3 +38,4 @@ pre code { padding: 0; overflow-wrap: normal; }
 @media (prefers-reduced-motion: reduce) { .files .live, .working { animation: none; } }
 .composer { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--panel); }
 .composer textarea { resize: vertical; width: 100%; }
+.who { display: none; }
