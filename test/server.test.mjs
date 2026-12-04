@@ -262,13 +262,15 @@ const CLI_PROFILES = {
   filed: { command: process.execPath, args: [STUB_CLI, '--file', '{promptFile}'] },
   argued: { command: process.execPath, args: [STUB_CLI, '--prompt={prompt}'] },
 }
-const askCli = async (engine, question, transcript = SESSION) => {
+// `inspect(s)` runs while the server is still up.
+const askCli = async (engine, question, transcript = SESSION, inspect = () => {}) => {
   const s = await start({ settings: { cliProfiles: CLI_PROFILES, askEngine: engine } })
   const w = await watch(s)
   try {
     await post(s, '/transcript', { messages: transcript })
     await post(s, '/ask', { question, scope: 'last' })
     const { msg, raw } = await w.until('answer')
+    inspect(s)
     return { s, msg, raw }
   } finally { await w.close(); s.parent.kill('SIGKILL') }
 }
@@ -308,11 +310,12 @@ test('a CLI engine gets the prompt as a {prompt} argument, as one argument howev
 
 test('an argument prompt over the OS cap is never spawned and says what to change', async () => {
   const huge = [{ role: 'user', text: 'big', isPrompt: true, tools: [] }, { role: 'assistant', text: 'y'.repeat(590_000), isPrompt: false, tools: [] }]
-  const { s, msg } = await askCli('argued', `${'q'.repeat(1_100_000)} end`, huge)
+  const { msg } = await askCli('argued', `${'q'.repeat(1_100_000)} end`, huge, s => {
+    const serverDir = join(s.tmp, readdirSync(s.tmp).find(n => n.startsWith('sidechat-')))
+    assert.ok(!readdirSync(serverDir).some(n => n.startsWith('cli-')), 'no scratch dir left behind')
+  })
   assert.match(msg.text, /too long[\s\S]*latest turn[\s\S]*stdin[\s\S]*\{promptFile\}/)
   assert.doesNotMatch(msg.text, /E2BIG|ENAMETOOLONG|spawn/)
-  const serverDir = join(s.tmp, readdirSync(s.tmp).find(n => n.startsWith('sidechat-')))
-  assert.ok(!readdirSync(serverDir).some(n => n.startsWith('cli-')), 'no scratch dir left behind')
 })
 
 test('on Windows a .cmd or .bat CLI profile is refused with how to fix it', () => {
@@ -335,6 +338,18 @@ test('the argument cap follows each OS limit, in bytes, with headroom', () => {
   // macOS: arguments plus environment, ARG_MAX of 1 MiB.
   assert.equal(fits('darwin', 'a'.repeat(1_000_000)), true)
   assert.equal(fits('darwin', 'a'.repeat(1_000_000), { BIG: 'b'.repeat(100_000) }), false, 'the environment counts')
+})
+
+test('a {promptFile} argument gets its file even when the profile also pipes stdin', async () => {
+  const s = await start({ settings: { cliProfiles: { both: { command: process.execPath, args: [STUB_CLI, '--file', '{promptFile}'], promptVia: 'stdin' } }, askEngine: 'both' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'hello there' })
+    const { msg } = await w.until('answer')
+    const got = JSON.parse(msg.text)
+    assert.match(got.file, /hello there/)
+    assert.match(got.stdin, /hello there/)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
 test('a {prompt} argument is capped even when the profile also pipes stdin', async () => {

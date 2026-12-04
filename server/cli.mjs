@@ -32,5 +32,7 @@ export function cliCommand(profile, prompt, promptFile) {
   // One pass, so a placeholder inside the prompt is never substituted again.
   const argv = [profile.command, ...profile.args.map(a => a.replace(PLACEHOLDER, m => (m === '{prompt}' ? text : promptFile)))]
   if (profile.args.some(a => a.includes('{prompt}')) && !argumentsFit(argv)) throw new Error(TOO_LONG)
-  return { argv, stdin: profile.promptVia === 'stdin' ? text : '', fileText: profile.promptVia === 'file' ? text : undefined }
+  // A {promptFile} argument always gets its file, whatever else the profile does.
+  const fileText = profile.args.some(a => a.includes('{promptFile}')) ? text : undefined
+  return { argv, stdin: profile.promptVia === 'stdin' ? text : '', fileText }
 }
