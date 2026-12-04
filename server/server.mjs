@@ -1,5 +1,5 @@
-// he-sidecar server: one per Claude Code session, started by hooks/register.ts
-// on the first /he-ui. Serves the UI on 127.0.0.1, streams answers over SSE,
+// sidechat server: one per Claude Code session, started by hooks/register.ts
+// on the first /sidechat. Serves the UI on 127.0.0.1, streams answers over SSE,
 // calls the Gemini API directly (a plain model call: no tools, no files), and
 // asks the mod (over stdout) for Claude calls. Exits with its session.
 
@@ -18,10 +18,10 @@ const SESSION = arg('session') ?? 'dev'
 const PROJECT = (arg('cwd') ?? process.cwd()).split('/').filter(Boolean).at(-1) ?? ''
 const UI = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8')
 const TOKEN = randomBytes(16).toString('hex')
-const CONFIG_DIR = process.env.HE_SIDECAR_CONFIG ?? join(homedir(), '.config', 'he-sidecar')
+const CONFIG_DIR = process.env.SIDECHAT_CONFIG ?? join(homedir(), '.config', 'sidechat')
 // UI choices outlive the server: its port, and so the page's own storage, change every session.
 const PREFS = join(CONFIG_DIR, 'settings.json')
-const GEMINI_URL = process.env.HE_SIDECAR_GEMINI_URL ?? 'https://generativelanguage.googleapis.com/v1beta'
+const GEMINI_URL = process.env.SIDECHAT_GEMINI_URL ?? 'https://generativelanguage.googleapis.com/v1beta'
 const GEMINI_KEY = process.env.GEMINI_API_KEY ?? readKeyFile()
 const CALL_TIMEOUT_MS = 120_000
 const CONTEXT_CAP = 600_000 // characters; the full transcript keeps its newest part
@@ -47,7 +47,7 @@ function readKeyFile() {
 }
 
 // Only the log lives on disk; a fresh folder per server, so two never collide.
-const DIR = mkdtempSync(join(process.env.HE_SIDECAR_TMP ?? tmpdir(), 'he-sidecar-'))
+const DIR = mkdtempSync(join(process.env.SIDECHAT_TMP ?? tmpdir(), 'sidechat-'))
 const log = line => { try { appendFileSync(join(DIR, 'server.log'), `${new Date().toISOString()} ${line}\n`) } catch {} }
 
 // ---- state ---------------------------------------------------------------
@@ -143,7 +143,7 @@ async function runGemini(model, system, turns, msg) {
   const started = Date.now()
   let usage
   try {
-    if (!GEMINI_KEY) throw new Error('no Gemini API key (set GEMINI_API_KEY or ~/.config/he-sidecar/gemini-api-key)')
+    if (!GEMINI_KEY) throw new Error('no Gemini API key (set GEMINI_API_KEY or ~/.config/sidechat/gemini-api-key)')
     const res = await fetch(`${GEMINI_URL}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
@@ -284,7 +284,7 @@ const server = createServer(async (req, res) => {
   // Defense against DNS rebinding: only our own address.
   if (req.headers.host !== `127.0.0.1:${port}`) { res.writeHead(403).end('forbidden'); return }
   const url = new URL(req.url, 'http://127.0.0.1')
-  const token = req.headers['x-he-token'] ?? url.searchParams.get('t')
+  const token = req.headers['x-sidechat-token'] ?? url.searchParams.get('t')
   if (token !== TOKEN) { res.writeHead(403).end('forbidden'); return }
 
   if (req.method === 'GET' && url.pathname === '/') {

@@ -13,9 +13,9 @@ test.after(() => gemini.close())
 const here = new URL('.', import.meta.url).pathname
 const SERVER = join(here, '..', 'server', 'server.mjs')
 
-function start(tmp = mkdtempSync(join(tmpdir(), 'he-test-'))) {
+function start(tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-'))) {
   const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER, '--session', 'test-session'], {
-    env: { ...process.env, HE_SIDECAR_GEMINI_URL: gemini.url, GEMINI_API_KEY: 'test-key', HE_SIDECAR_TMP: tmp, HE_SIDECAR_CONFIG: join(tmp, 'config') },
+    env: { ...process.env, SIDECHAT_GEMINI_URL: gemini.url, GEMINI_API_KEY: 'test-key', SIDECHAT_TMP: tmp, SIDECHAT_CONFIG: join(tmp, 'config') },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   return new Promise(resolve => {
@@ -53,10 +53,26 @@ test('refuses requests without the token', async () => {
   } finally { s.parent.kill('SIGKILL') }
 })
 
+test('keeps its settings and temp folder under the sidechat name', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'sidechat-test-'))
+  const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home }
+  const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+  try {
+    let out = ''
+    parent.stdout.on('data', d => { out += d })
+    assert.ok(await waitFor(() => /"ready".*\n/.test(out)), 'server is ready')
+    const ready = JSON.parse(out.split('\n').find(l => l.includes('"ready"')))
+    const headers = { 'x-sidechat-token': ready.token }
+    assert.equal((await fetch(`${ready.url}/settings`, { method: 'POST', headers, body: '{"scope":"full"}' })).status, 204)
+    assert.ok(existsSync(join(home, '.config', 'sidechat', 'settings.json')), 'settings saved in the sidechat config dir')
+    assert.ok(readdirSync(home).some(n => /^sidechat-(?!test-)/.test(n)), 'session folder is named for sidechat')
+  } finally { parent.kill('SIGKILL') }
+})
+
 test('streams a Gemini answer over SSE, Hebrew intact across chunks, with a zero-Claude-token footer', async () => {
   const s = await start()
   try {
-    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-he-token': s.token }, body: JSON.stringify(b) })
+    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
     await post('/transcript', { messages: [{ role: 'user', text: 'fix the bug', isPrompt: true, tools: [] }, { role: 'assistant', text: 'done', isPrompt: false, tools: [] }] })
     const res = await fetch(`${s.url}/events?t=${s.token}`)
     const reader = res.body.getReader()
@@ -77,7 +93,7 @@ test('streams a Gemini answer over SSE, Hebrew intact across chunks, with a zero
 test('auto-translate translates the reply text, not the tool calls, while a window is open', async () => {
   const s = await start()
   try {
-    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-he-token': s.token }, body: JSON.stringify(b) })
+    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
     const res = await fetch(`${s.url}/events?t=${s.token}`)
     const reader = res.body.getReader()
     await post('/settings', { autoTranslate: true, autoEngine: 'gemini:gemini-test' })
@@ -106,7 +122,7 @@ test('auto-translate translates the reply text, not the tool calls, while a wind
 
 test('UI choices survive a new server (the next session)', async () => {
   const first = await start()
-  await fetch(`${first.url}/settings`, { method: 'POST', headers: { 'x-he-token': first.token }, body: JSON.stringify({ autoTranslate: true, qaModel: 'gemini:gemini-test', scope: 'full' }) })
+  await fetch(`${first.url}/settings`, { method: 'POST', headers: { 'x-sidechat-token': first.token }, body: JSON.stringify({ autoTranslate: true, qaModel: 'gemini:gemini-test', scope: 'full' }) })
   first.parent.kill('SIGKILL')
   const second = await start(first.tmp)
   try {
@@ -124,7 +140,7 @@ test('UI choices survive a new server (the next session)', async () => {
 test('exits and removes its folder when the parent dies', async () => {
   const s = await start()
   assert.ok(isAlive(s.pid))
-  const dir = readdirSync(s.tmp).find(n => n.startsWith('he-sidecar-'))
+  const dir = readdirSync(s.tmp).find(n => n.startsWith('sidechat-'))
   assert.ok(dir, 'session folder exists')
   s.parent.kill('SIGKILL')
   assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited after its parent died')
@@ -134,7 +150,7 @@ test('exits and removes its folder when the parent dies', async () => {
 test('two quick questions run one after the other', async () => {
   const s = await start()
   try {
-    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-he-token': s.token }, body: JSON.stringify(b) })
+    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
     const before = gemini.requests.length
     await Promise.all([post('/ask', { question: 'one', model: 'gemini:gemini-test' }), post('/ask', { question: 'two', model: 'gemini:gemini-test' })])
     assert.ok(await waitFor(() => gemini.requests.length === before + 2))
@@ -146,7 +162,7 @@ test('two quick questions run one after the other', async () => {
 test('exits on POST /shutdown', async () => {
   const s = await start()
   try {
-    await fetch(`${s.url}/shutdown`, { method: 'POST', headers: { 'x-he-token': s.token } })
+    await fetch(`${s.url}/shutdown`, { method: 'POST', headers: { 'x-sidechat-token': s.token } })
     assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited')
   } finally { s.parent.kill('SIGKILL') }
 })
