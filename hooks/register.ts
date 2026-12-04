@@ -1,6 +1,6 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-// The mod starts a local node server (server/server.mjs) the first time /he-ui
+// The mod starts a local node server (server/server.mjs) the first time /sidechat
 // runs, feeds it the session after each main turn, and runs the Claude-side
 // model calls it asks for. Every command answer is display-only, so nothing
 // here reaches the main session's requests.
@@ -24,7 +24,7 @@ async function post($: EngineInterface, path: string, body: unknown) {
   if (!server) return
   await $.http.fetch(`${server.url}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-he-token': server.token },
+    headers: { 'content-type': 'application/json', 'x-sidechat-token': server.token },
     body: JSON.stringify(body),
   })
 }
@@ -88,7 +88,7 @@ function startServer($: EngineInterface, cwd: string): Promise<Server | undefine
           }
         }
       } catch (err) {
-        $.ui.log(`he-sidecar: server stream failed: ${err}`, { to: 'debug' })
+        $.ui.log(`sidechat: server stream failed: ${err}`, { to: 'debug' })
       } finally {
         server = undefined
         starting = undefined
@@ -102,35 +102,33 @@ function startServer($: EngineInterface, cwd: string): Promise<Server | undefine
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.command.register({ name: 'he-ui', description: 'Open the Hebrew side window for this session' })
-    await $.command.register({ name: 'he-new', description: 'Start a fresh Hebrew side chat' })
+    await $.command.register({ name: 'sidechat', description: 'Open the side window for this session', argumentHint: '[new]' })
     return started
   })
 
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId === undefined) {
-      await pushTranscript($, true).catch(err => $.ui.log(`he-sidecar: transcript push failed: ${err}`, { to: 'debug' }))
+      await pushTranscript($, true).catch(err => $.ui.log(`sidechat: transcript push failed: ${err}`, { to: 'debug' }))
     }
     return done
   })
 
-  on('command.run', { command: 'he-ui' }, async $ => {
+  on('command.run', { command: 'sidechat' }, async ($, e) => {
+    if (e.args.trim() === 'new') {
+      await post($, '/reset', {})
+      return shown(server ? 'sidechat: new side chat.' : 'sidechat: no window yet; run /sidechat.')
+    }
     const ready = await startServer($, await $.session.cwd())
-    if (!ready) return shown('he-sidecar: the server did not start (is `node` on PATH?).')
+    if (!ready) return shown('sidechat: the server did not start (is `node` on PATH?).')
     await pushTranscript($, false)
     const url = `${ready.url}/?t=${ready.token}`
     const opened = await $.process.run(
       ['open', '-na', 'Google Chrome', '--args', `--app=${url}`, '--window-size=520,1000'],
     ).catch(() => undefined)
-    if (opened?.exitCode === 0) return shown('he-sidecar: opened the Hebrew window.')
+    if (opened?.exitCode === 0) return shown('sidechat: opened the window.')
     await $.process.run(['open', url]).catch(() => undefined)
-    return shown('he-sidecar: opened the Hebrew window in your default browser.')
-  })
-
-  on('command.run', { command: 'he-new' }, async $ => {
-    await post($, '/reset', {})
-    return shown(server ? 'he-sidecar: new side chat.' : 'he-sidecar: no window yet; run /he-ui.')
+    return shown('sidechat: opened the window in your default browser.')
   })
 
   on('session.end', async ($, e, next) => {
