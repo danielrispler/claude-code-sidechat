@@ -173,10 +173,10 @@ test('exits on POST /shutdown', async () => {
 })
 
 // A server whose helper (test/tree.mjs) has started a grandchild; resolves once both pids are known.
-async function startWithTree() {
+async function startWithTree(env = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-'))
   const pidsFile = join(tmp, 'tree.json')
-  const s = await start(tmp, { SIDECHAT_STUB_HELPER: join(here, 'tree.mjs'), SIDECHAT_TREE_PIDS: pidsFile })
+  const s = await start(tmp, { SIDECHAT_STUB_HELPER: join(here, 'tree.mjs'), SIDECHAT_TREE_PIDS: pidsFile, ...env })
   if (!await waitFor(() => existsSync(pidsFile) && readFileSync(pidsFile, 'utf8'))) {
     s.parent.kill('SIGKILL')
     assert.fail('the helper started its grandchild')
@@ -248,4 +248,12 @@ test('a key file is readable by its owner only', { skip: process.platform === 'w
   writePrivateFile(file, '{"k":"secret"}')
   assert.equal(statSync(file).mode & 0o777, 0o600)
   assert.equal(readFileSync(file, 'utf8'), '{"k":"secret"}')
+})
+
+test('a helper that exits takes its grandchildren with it, while the server runs on', { skip: process.platform === 'win32' && 'Windows cannot reach the grandchildren of an exited helper (SPEC: Further Notes)' }, async () => {
+  const s = await startWithTree({ SIDECHAT_TREE_EXIT: '1' })
+  try {
+    assert.ok(await waitFor(() => !isAlive(s.tree.grandchild)), 'the grandchild of an exited helper is killed')
+    assert.ok(isAlive(s.pid), 'the server keeps running')
+  } finally { s.parent.kill('SIGKILL'); try { process.kill(s.tree.grandchild, 'SIGKILL') } catch {} }
 })

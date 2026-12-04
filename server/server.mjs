@@ -356,6 +356,8 @@ function startHelper(command, args, options) {
   const child = spawnHelper(command, args, options)
   helpers.add(child)
   child.on('error', err => log(`helper ${command} failed: ${err}`))
+  // What it left running dies now, and the entry goes: once the group is empty its pid may be reused.
+  child.on('exit', () => void killTree(child).finally(() => helpers.delete(child)))
   return child
 }
 
