@@ -32,6 +32,10 @@ When a skill says "publish to the issue tracker", create the issues above. Repla
 - **Frontier**: open issues with the feature label and `ready-for-agent`, no assignee, and no open blocker (`gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` is `0`). Lowest number wins.
 - **Claim**: `gh issue edit <n> --add-assignee @me` before any work.
 
+## Implementing one ticket
+
+`/implement <n>` claims the ticket, works on a branch `issue-<n>-<slug>` cut from `origin/main`, runs `/code-review` and the checks, commits, then always finishes with a PR: the outside review ([reviews.md](./reviews.md)), push, and `gh pr create` against `main`, its body written with `$pr`. Don't stop at a local commit or ask before opening the PR. Merge only when the user asks, by [ship.md](./ship.md).
+
 ## Implementing a spec
 
 `/implement-spec` runs a spec's tickets by these rules; where the installed skill differs, follow this section.
