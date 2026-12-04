@@ -92,11 +92,11 @@ Engines and quota
   - uses the new values for every engine, Investigate included
 - **Lifetime**: the server exits, killing every child it spawned (the Apple helper, CLI engines, Investigate runs), when:
   - the session ends
-  - its stdin pipe from the mod closes (the cross-platform signal that the parent is gone)
+  - its pipe to the mod closes (the cross-platform signal that the parent is gone; see *Further Notes*)
   - it receives a termination signal where the OS has them
   - `/shutdown` is called
 
-  Whether the mod's process spawn exposes a stdin pipe that closes on parent exit is verified in the first implementation ticket. If not, the fallback is a heartbeat from the mod, with the server exiting after missing several.
+  The mod's spawn gives the server no stdin pipe, so the server watches its stdout pipe instead (*Further Notes*).
 
 ### Platform adapter
 
@@ -333,6 +333,7 @@ Cases:
   - changing a profile's base URL deletes its key
 - Settings survive a new server.
 - Every child process dies on `/shutdown` and when the parent's pipe closes.
+- The platform adapter picks the right launch command and config dir per OS, and protects the key file. These are asserted on the adapter's own exports, the one exception to driving tests through an outer interface, since one machine runs one OS.
 - Queueing.
 
 **Seam 2: the mod via `claude plugin test`.** It checks that:
@@ -342,7 +343,6 @@ Cases:
 - AskUserQuestion is forwarded and marked answered
 - the nothing-to-fork fallback works
 - budget thresholds are tracked
-- the platform adapter picks the right launch command per OS
 
 **Seam 3: a headless DOM test of the window** using a lightweight DOM library. It feeds mixed Hebrew/English and Spanish/English samples and XSS payloads in markdown, tool summaries and cards. It asserts the `dir` attributes, LTR code and sanitized output.
 
@@ -371,9 +371,11 @@ Cases:
 - **Open facts, each resolved in the ticket that needs it**:
   - the spike: cache reuse, `--verbose`, session-file writes, Investigate's budget accounting
   - the mod's budget size and window, and whether cache reads count
-  - whether the mod's spawn gives a stdin pipe that closes on parent exit
   - whether the append events carry stable message ids and block indices, and whether the mod is loaded at session start (both settled in the first mod ticket)
   - the minimum macOS for headless Apple translation
   - Apple quality on real dev text (the 20-turn check)
   - Gemini's OpenAI-compatible endpoint and model ids, confirmed at the first live run
+- **Parent-exit signal (settled in the platform adapter ticket, #4)**: the mod's `$.process.spawn` gives the child no stdin pipe: with no `input`, "standard input is closed from the start" (`ProcessSpawnRequest.input` in Claude Code 2.1.332's `claude-code.d.ts`). So the server can't wait for stdin to close. Instead of a heartbeat from the mod, the server writes a `ping` line to its stdout every 2 s, a pipe only the mod reads: once the parent is gone, the write fails (`EPIPE`) and the server exits, killing its helpers' process trees. It needs no mod code, works the same on every OS, and is tested by killing the fake parent.
+- **Window launch (settled in #4)**: the server launches the window, not the mod. On Linux and Windows a browser started when none is running stays up as that process, so the mod's `$.process.run` would wait on it and `$.process.spawn` would kill it with the module. The server starts each launch command detached, and the mod asks it over the mod channel (`POST /open`), which also answers "already open" while a window is connected. The adapter's launch table is therefore tested at seam 1, not seam 2.
+- **Kill caveats (#4)**: when the server is ended by a signal it can't catch (`SIGKILL` anywhere, any kill on Windows), it can't kill its helpers' trees; `/shutdown`, session end, a catchable signal and the parent's pipe closing all do. On Windows, `taskkill /T` can't reach the grandchildren of a helper that has already exited, since the tree is found through living parents.
 - **Repo**: the plugin lives in its own repo, `claude-code-sidechat`, with its own marketplace file and CI. The dsh repo removes the `he-sidecar` plugin and links sidechat from its README. The research notes move with the spec into the sidechat repo.

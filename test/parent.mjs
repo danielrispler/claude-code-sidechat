@@ -1,8 +1,10 @@
 // Plays Claude Code in tests: starts the server, relays its stdout, and answers
 // its Claude calls the way the mod does. SIDECHAT_FAKE_FORK=nothing-to-fork makes
 // every fork report that there is nothing to fork yet.
+// Detached: on Windows, libuv puts a child spawned without it in a job object that kills it with
+// its parent, which would end the server before its own shutdown runs.
 import { spawn } from 'node:child_process'
-const child = spawn(process.execPath, process.argv.slice(2), { stdio: ['ignore', 'pipe', 'inherit'] })
+const child = spawn(process.execPath, process.argv.slice(2), { stdio: ['ignore', 'pipe', 'inherit'], detached: true, windowsHide: true })
 let server
 let buffer = ''
 child.stdout.on('data', d => {

@@ -6,20 +6,20 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chatCompletion, PRESETS } from './openai.mjs'
+import { configDir, killTree, launch, launchCommands, spawnHelper, tempDir } from './platform.mjs'
 
 const arg = name => {
   const i = process.argv.indexOf(`--${name}`)
   return i > 0 ? process.argv[i + 1] : undefined
 }
 const SESSION = arg('session') ?? 'dev'
-const PROJECT = (arg('cwd') ?? process.cwd()).split('/').filter(Boolean).at(-1) ?? ''
+const PROJECT = basename(arg('cwd') ?? process.cwd())
 const UI = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8')
 const TOKEN = randomBytes(16).toString('hex')
-const CONFIG_DIR = process.env.SIDECHAT_CONFIG ?? join(homedir(), '.config', 'sidechat')
+const CONFIG_DIR = process.env.SIDECHAT_CONFIG ?? configDir()
 // UI choices outlive the server: its port, and so the page's own storage, change every session.
 // The developer's engine profiles live in the same file, under `profiles`.
 const PREFS = join(CONFIG_DIR, 'settings.json')
@@ -27,6 +27,7 @@ const KEYS = join(CONFIG_DIR, 'keys.json') // { <profile id>: <key> }
 const CALL_TIMEOUT_MS = 120_000
 const DEFAULT_CAP = 600_000 // characters of session context; the newest part is kept
 const HISTORY_TURNS = 6
+const PING_MS = 2000
 
 const TUTOR = [
   'You are a tutor explaining a Claude Code working session to its developer, a native Hebrew speaker.',
@@ -43,7 +44,7 @@ const MIRROR = [
 const readJsonFile = path => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return undefined } }
 
 // Only the log lives on disk; a fresh folder per server, so two never collide.
-const DIR = mkdtempSync(join(process.env.SIDECHAT_TMP ?? tmpdir(), 'sidechat-'))
+const DIR = mkdtempSync(join(process.env.SIDECHAT_TMP ?? tempDir(), 'sidechat-'))
 const log = line => { try { appendFileSync(join(DIR, 'server.log'), `${new Date().toISOString()} ${line}\n`) } catch {} }
 
 // ---- engine profiles -------------------------------------------------------
@@ -90,6 +91,7 @@ const applySettings = patch => {
 let settings = { autoTranslate: false, scope: 'last', askEngine: 'claude-fork', smartEngine: 'claude-haiku' }
 applySettings(stored)
 const clients = new Set()
+const helpers = new Set() // child processes the server owns; each dies with it, tree and all
 const pendingModel = new Map() // id -> resolve, for Claude calls run by the mod
 let askQueue = Promise.resolve()
 let mirrorBusy = false
@@ -327,6 +329,16 @@ const server = createServer(async (req, res) => {
     case '/model-result':
       pendingModel.get(body.id)?.(body)
       break
+    case '/open': {
+      // One window per session: a connected one is never duplicated.
+      const base = `http://127.0.0.1:${port}`
+      let state = 'failed'
+      if ([...clients].some(c => !c.destroyed)) state = 'already-open'
+      else for (const cmd of launchCommands(`${base}/?t=${TOKEN}`)) if (await launch(cmd)) { state = cmd.kind; break }
+      log(`open: ${state}`)
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ state, url: base }))
+      return
+    }
     case '/shutdown':
       res.writeHead(204).end()
       shutdown()
@@ -339,22 +351,35 @@ const server = createServer(async (req, res) => {
 })
 
 // ---- lifetime ------------------------------------------------------------
+// Starts a helper the server owns, killed (tree and all) when the server exits.
+function startHelper(command, args, options) {
+  const child = spawnHelper(command, args, options)
+  helpers.add(child)
+  child.on('error', err => log(`helper ${command} failed: ${err}`))
+  // What it left running dies now, and the entry goes: once the group is empty its pid may be reused.
+  child.on('exit', () => void killTree(child).finally(() => helpers.delete(child)))
+  return child
+}
+
 let isShuttingDown = false
-function shutdown() {
+async function shutdown() {
   if (isShuttingDown) return
   isShuttingDown = true
   for (const res of clients) res.end()
-  try { rmSync(DIR, { recursive: true, force: true }) } catch {}
   server.close()
+  await Promise.all([...helpers].map(killTree))
+  try { rmSync(DIR, { recursive: true, force: true }) } catch {}
   process.exit(0)
 }
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, shutdown)
+// The mod's spawn gives no stdin (SPEC: Further Notes), so the parent's death
+// shows on stdout instead: a write to the closed pipe fails, and the server exits.
 process.stdout.on('error', shutdown)
-// Orphaned: the parent (Claude Code) died and we were re-parented.
-const PARENT = process.ppid
-setInterval(() => { if (process.ppid !== PARENT) shutdown() }, 2000).unref()
+setInterval(() => process.stdout.write(`${JSON.stringify({ type: 'ping' })}\n`), PING_MS).unref()
 
 server.listen(0, '127.0.0.1', () => {
   port = server.address().port
   process.stdout.write(`${JSON.stringify({ type: 'ready', url: `http://127.0.0.1:${port}`, token: TOKEN })}\n`)
 })
+// Tests stand a stub in for the helpers (Apple, CLI engines, Investigate) until those land.
+if (process.env.SIDECHAT_STUB_HELPER) startHelper(process.execPath, [process.env.SIDECHAT_STUB_HELPER], { stdio: 'ignore' })
