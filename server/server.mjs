@@ -8,9 +8,9 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { createServer } from 'node:http'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cliCommand, readCliProfile, refusal } from './cli.mjs'
+import { cliCommand, readCliProfile } from './cli.mjs'
 import { chatCompletion, PRESETS } from './openai.mjs'
-import { configDir, killTree, launch, launchCommands, spawnHelper, tempDir } from './platform.mjs'
+import { configDir, killTree, launch, launchCommands, shimRefusal, spawnHelper, tempDir } from './platform.mjs'
 
 const arg = name => {
   const i = process.argv.indexOf(`--${name}`)
@@ -56,14 +56,15 @@ const log = line => { try { appendFileSync(join(DIR, 'server.log'), `${new Date(
 // ---- engine profiles -------------------------------------------------------
 const stored = readJsonFile(PREFS) ?? {}
 const cap = n => (Number.isFinite(n) && n > 0 ? n : DEFAULT_CAP)
+const labelOf = (id, p) => (typeof p.label === 'string' && p.label ? p.label : id)
 const BUILT_IN = new Set(['claude-haiku', 'claude-fork'])
 // CLI profiles come only from their own section of the config file, which HTTP never writes.
 const cliProfiles = Object.fromEntries(
   Object.entries(stored.cliProfiles ?? {})
     .filter(([id]) => !BUILT_IN.has(id))
-    .map(([id, p]) => [id, readCliProfile(id, p)])
+    .map(([id, p]) => [id, readCliProfile(p)])
     .filter(([, p]) => p)
-    .map(([id, p]) => [id, { ...p, contextCap: cap(p.contextCap) }]),
+    .map(([id, p]) => [id, { ...p, label: labelOf(id, p), contextCap: cap(p.contextCap) }]),
 )
 // OpenAI-compatible and CLI profiles from the config file; the two Claude engines always exist.
 // An OpenAI-compatible id that a CLI profile already holds is rejected.
@@ -74,7 +75,7 @@ const profiles = {
       .filter(([id, p]) => p?.type === 'openai-compatible' && !Object.hasOwn(cliProfiles, id))
       .map(([id, p]) => [id, {
         type: p.type,
-        label: typeof p.label === 'string' && p.label ? p.label : id,
+        label: labelOf(id, p),
         baseUrl: p.baseUrl ?? PRESETS[p.preset],
         model: p.model,
         contextCap: cap(p.contextCap),
@@ -193,13 +194,13 @@ const runClaude = (kind, prompt, system) =>
 // Runs a CLI engine on one prompt, with direct arguments from an empty scratch
 // dir inside the server's temp folder, never the repo. Resolves { text }.
 async function runCli(p, prompt) {
-  const why = refusal(p)
+  const why = shimRefusal(p.command)
   if (why) throw new Error(why)
   const scratch = mkdtempSync(join(DIR, 'cli-'))
   try {
     const promptFile = join(scratch, 'prompt.txt')
     const cmd = cliCommand(p, prompt, promptFile)
-    if (cmd.file !== undefined) writeFileSync(promptFile, cmd.file)
+    if (cmd.fileText !== undefined) writeFileSync(promptFile, cmd.fileText)
     const child = startHelper(cmd.argv[0], cmd.argv.slice(1), { cwd: scratch, stdio: ['pipe', 'pipe', 'pipe'] })
     return await new Promise((resolve, reject) => {
       const out = []
@@ -208,11 +209,14 @@ async function runCli(p, prompt) {
       child.stderr.on('data', d => err.push(d))
       child.stdin.on('error', () => {}) // a CLI that never reads its stdin
       child.stdin.end(cmd.stdin)
-      const timer = setTimeout(() => { reject(new Error(`${p.label} timed out after ${CALL_TIMEOUT_MS / 1000}s`)); void killTree(child) }, CALL_TIMEOUT_MS)
+      // A timed-out child is killed, tree and all; 'close' then settles, so the scratch dir goes only once it has.
+      let timedOut = false
+      const timer = setTimeout(() => { timedOut = true; void killTree(child) }, CALL_TIMEOUT_MS)
       child.on('error', e => { clearTimeout(timer); reject(e) })
       child.on('close', code => {
         clearTimeout(timer)
-        if (code === 0) resolve({ text: Buffer.concat(out).toString('utf8').trim() })
+        if (timedOut) reject(new Error(`${p.label} timed out after ${CALL_TIMEOUT_MS / 1000}s`))
+        else if (code === 0) resolve({ text: Buffer.concat(out).toString('utf8').trim() })
         else reject(new Error(`${p.label} exited with code ${code}: ${Buffer.concat(err).toString('utf8').trim().slice(-300)}`))
       })
     })
@@ -224,6 +228,8 @@ async function runCli(p, prompt) {
 // A Claude call takes one prompt: earlier turns are written out before the last.
 const asPrompt = list =>
   list.length === 1 ? list[0].content : list.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n\n')
+// The instruction, then the conversation, as one prompt (the fork and CLI engines).
+const withInstruction = (system, list) => [system, asPrompt(list)].filter(Boolean).join('\n\n')
 
 // Every chat engine: { system?, messages: [{ role, content }], onChunk? } in,
 // { text, footer: { engine, latencyMs, tokens?, claudeQuota } } out; a failure throws.
@@ -236,10 +242,10 @@ async function chatWith(id, { system, messages: list, onChunk }) {
     r = { ...(await chatCompletion({ ...p, key, system, messages: list, onChunk, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
   } else if (p.type === 'cli') {
     // One combined prompt: the instruction, the context and the question.
-    r = { ...(await runCli(p, [system, asPrompt(list)].filter(Boolean).join('\n\n'))), claudeQuota: 0 }
+    r = { ...(await runCli(p, withInstruction(system, list))), claudeQuota: 0 }
   } else if (p.type === 'claude-fork') {
     // No system instruction: one would break the fork's cache, so it leads the prompt.
-    r = await runClaude('fork', [system, asPrompt(list)].filter(Boolean).join('\n\n'))
+    r = await runClaude('fork', withInstruction(system, list))
   } else {
     r = await runClaude('haiku', asPrompt(list), system)
   }

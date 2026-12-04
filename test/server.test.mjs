@@ -7,8 +7,7 @@ import http from 'node:http'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { startFakeOpenAI } from './fake-openai.mjs'
-import { configDir, launchCommands, writePrivateFile } from '../server/platform.mjs'
-import { refusal } from '../server/cli.mjs'
+import { argumentsFit, configDir, launchCommands, shimRefusal, writePrivateFile } from '../server/platform.mjs'
 
 const api = await startFakeOpenAI()
 test.after(() => api.close())
@@ -312,14 +311,40 @@ test('an argument prompt over the OS cap is never spawned and says what to chang
   const { s, msg } = await askCli('argued', `${'q'.repeat(1_100_000)} end`, huge)
   assert.match(msg.text, /too long[\s\S]*latest turn[\s\S]*stdin[\s\S]*\{promptFile\}/)
   assert.doesNotMatch(msg.text, /E2BIG|ENAMETOOLONG|spawn/)
-  assert.equal(readdirSync(readdirSync(s.tmp).filter(n => n.startsWith('sidechat-')).map(n => join(s.tmp, n))[0]).filter(n => n.startsWith('cli-')).length, 0, 'no scratch dir left behind')
+  const serverDir = join(s.tmp, readdirSync(s.tmp).find(n => n.startsWith('sidechat-')))
+  assert.ok(!readdirSync(serverDir).some(n => n.startsWith('cli-')), 'no scratch dir left behind')
 })
 
 test('on Windows a .cmd or .bat CLI profile is refused with how to fix it', () => {
-  assert.match(refusal({ command: 'C:\\Users\\me\\AppData\\Roaming\\npm\\gemini.CMD' }, 'win32'), /\.cmd[\s\S]*\.exe[\s\S]*node/)
-  assert.ok(refusal({ command: 'agy.bat' }, 'win32'))
-  assert.equal(refusal({ command: 'C:\\Program Files\\agy\\agy.exe' }, 'win32'), undefined)
-  assert.equal(refusal({ command: '/usr/local/bin/gemini.cmd' }, 'darwin'), undefined, 'only Windows routes .cmd through a shell')
+  assert.match(shimRefusal('C:\\Users\\me\\AppData\\Roaming\\npm\\gemini.CMD', 'win32'), /\.cmd[\s\S]*\.exe[\s\S]*node/)
+  assert.ok(shimRefusal('agy.bat', 'win32'))
+  assert.equal(shimRefusal('C:\\Program Files\\agy\\agy.exe', 'win32'), undefined)
+  assert.equal(shimRefusal('/usr/local/bin/gemini.cmd', 'darwin'), undefined, 'only Windows routes .cmd through a shell')
+})
+
+test('the argument cap follows each OS limit, in bytes, with headroom', () => {
+  const fits = (platform, prompt, env = {}) => argumentsFit(['cli', `--prompt=${prompt}`], { platform, env })
+  // Linux: one argument up to 128 KiB.
+  assert.equal(fits('linux', 'a'.repeat(120_000)), true)
+  assert.equal(fits('linux', 'a'.repeat(131_072)), false)
+  assert.equal(fits('linux', 'א'.repeat(66_000)), false, 'Hebrew is 2 bytes a letter')
+  // Windows: the whole command line, 32,767 characters; Node escapes quotes and backslashes.
+  assert.equal(fits('win32', 'a'.repeat(28_000)), true)
+  assert.equal(fits('win32', 'a'.repeat(32_767)), false)
+  assert.equal(fits('win32', '"'.repeat(15_000)), false, 'each quote is escaped on the command line')
+  // macOS: arguments plus environment, ARG_MAX of 1 MiB.
+  assert.equal(fits('darwin', 'a'.repeat(1_000_000)), true)
+  assert.equal(fits('darwin', 'a'.repeat(1_000_000), { BIG: 'b'.repeat(100_000) }), false, 'the environment counts')
+})
+
+test('a {prompt} argument is capped even when the profile also pipes stdin', async () => {
+  const s = await start({ settings: { cliProfiles: { both: { command: process.execPath, args: [STUB_CLI, '{prompt}'], promptVia: 'stdin' } }, askEngine: 'both' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'q'.repeat(1_100_000) })
+    const { msg } = await w.until('answer')
+    assert.match(msg.text, /too long/)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
 test('a CLI engine is never the mirror, and HTTP can neither add nor change one', async () => {

@@ -96,3 +96,32 @@ export async function killTree(child) {
 function signalGroup(pid, signal) {
   try { process.kill(-pid, signal); return true } catch { return false }
 }
+
+// Why a CLI engine's command can't run here, or undefined. Node refuses to
+// spawn a .cmd or .bat file without a shell (CVE-2024-27980), and a shell must
+// never see transcript text.
+export function shimRefusal(command, platform = process.platform) {
+  if (platform !== 'win32') return undefined
+  const ext = win32.extname(command).toLowerCase()
+  if (ext !== '.cmd' && ext !== '.bat') return undefined
+  return `The CLI engine's command is a ${ext} shim, which can only run through a shell, and a shell must never see transcript text. ` +
+    'Point "command" in the config file at the real .exe, or at node.exe with the CLI\'s script as the first argument.'
+}
+
+const ARG_HEADROOM = 4096 // bytes kept free for what the OS adds to the command line
+
+// Whether `argv` fits the OS limit on a command line, measured in bytes (so
+// never under a character count), minus headroom. Linux caps one argument at
+// 128 KiB (MAX_ARG_STRLEN); Windows the whole command line at 32,767
+// characters (CreateProcessW), where Node escapes each quote and backslash;
+// macOS arguments plus environment at ARG_MAX, 1 MiB.
+export function argumentsFit(argv, { platform = process.platform, env = process.env } = {}) {
+  const bytes = s => Buffer.byteLength(s) + 1
+  if (platform === 'linux') return argv.every(a => bytes(a) <= 128 * 1024 - ARG_HEADROOM)
+  if (platform === 'win32') {
+    const line = argv.reduce((n, a) => n + bytes(a) + (a.match(/["\\]/g)?.length ?? 0) + 2, 0) // escapes and the quotes around it
+    return line <= 32_767 - ARG_HEADROOM
+  }
+  const environment = Object.entries(env).reduce((n, [k, v]) => n + bytes(`${k}=${v}`), 0)
+  return argv.reduce((n, a) => n + bytes(a), 0) + environment <= 1024 * 1024 - ARG_HEADROOM
+}
