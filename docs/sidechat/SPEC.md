@@ -140,7 +140,7 @@ How the two kinds of profile are kept apart:
 
 Two interfaces, because a chat model and a translator are different things.
 
-- **Chat engines** take `{ system?, messages: [{ role, content }], onChunk? }` and return the text plus a footer `{ engine, latencyMs, tokens?, claudeQuota }`. `tokens` is optional because some providers don't report usage.
+- **Chat engines** take `{ system?, messages: [{ role, content }], onChunk?, signal? }` (aborting `signal` is Cancel) and return the text plus a footer `{ engine, latencyMs, tokens?, claudeQuota }`. `tokens` is optional because some providers don't report usage.
 - **Translator** (Apple only) takes `(blocks, source, target)` and returns the translated blocks.
 
 | Engine | Interface | Where it runs | Key | Used for |
