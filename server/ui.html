@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="he" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
@@ -54,7 +54,9 @@
   .msg .tag { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
   .msg p, .msg ul, .msg ol { margin: 4px 0; }
   .msg ul, .msg ol { padding-inline-start: 20px; }
-  .msg :is(p, li, h1, h2, h3, h4) { unicode-bidi: plaintext; }
+  .error { color: var(--warn); }
+  select:disabled, button:disabled { opacity: .5; cursor: default; }
+  #language-other { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; width: 130px; }
   code { font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; background: var(--code);
     padding: 1px 4px; border-radius: 4px; direction: ltr; unicode-bidi: isolate; }
   pre { direction: ltr; text-align: left; background: var(--code); padding: 8px 10px;
@@ -64,16 +66,17 @@
   .badge { display: inline-block; padding: 0 6px; border-radius: 10px; margin-inline-end: 6px; }
   .badge.zero { background: #1e3a28; color: var(--ok); }
   .badge.cost { background: #3d2a17; color: var(--warn); }
+  .cancel { margin-top: 6px; font-size: 12px; padding: 1px 8px; }
   .typing::after { content: "▍"; animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8px 12px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
   .chips button { font-size: 13px; padding: 1px 8px; border-radius: 12px; }
   .row { display: flex; gap: 6px; }
-  textarea { flex: 1; resize: none; padding: 6px 8px; min-height: 40px; max-height: 160px; unicode-bidi: plaintext; }
+  textarea { flex: 1; resize: none; padding: 6px 8px; min-height: 40px; max-height: 160px; }
   .empty { color: var(--dim); text-align: center; margin-top: 30px; }
   table { border-collapse: collapse; margin: 6px 0; font-size: 14px; }
-  th, td { border: 1px solid var(--line); padding: 3px 8px; unicode-bidi: plaintext; }
+  th, td { border: 1px solid var(--line); padding: 3px 8px; }
   #banner { display: none; padding: 6px 12px; background: #3d2a17; color: var(--warn); font-size: 13px; }
   #banner.show { display: block; }
 </style>
@@ -81,27 +84,37 @@
 <body>
 <header>
   <strong id="title" dir="ltr">__TITLE__</strong>
-  <span class="seg" id="scope" role="group" aria-label="היקף הקשר">
-    <button id="scope-last" aria-pressed="true" title="Last turn + the session's first request">תור אחרון</button>
-    <button id="scope-full" aria-pressed="false" title="The full session transcript">כל הסשן</button>
+  <label><span data-str="language"></span> <select id="language"></select></label>
+  <input id="language-other" data-str-label="languageOther" data-str-placeholder="languageOther" maxlength="60" hidden>
+  <label><span data-str="style"></span> <select id="style">
+    <option value="as-written" data-str="asWritten"></option>
+    <option value="explain-simply" data-str="explainSimply"></option>
+  </select></label>
+  <span class="seg" id="mode" role="group" data-str-label="mode">
+    <button id="fast" data-str="fast" aria-pressed="false" disabled></button>
+    <button id="smart" data-str="smart" aria-pressed="true"></button>
   </span>
-  <label>מודל <select id="ask-engine"></select></label>
-  <label><input type="checkbox" id="auto"> תרגום אוטומטי</label>
-  <label>מנוע <select id="smart-engine"></select></label>
-  <button id="new-chat">שיחה חדשה</button>
+  <span class="seg" id="scope" role="group" data-str-label="scope">
+    <button id="scope-last" aria-pressed="true" data-str="scopeLast" data-str-title="scopeLastTitle"></button>
+    <button id="scope-full" aria-pressed="false" data-str="scopeFull" data-str-title="scopeFullTitle"></button>
+  </span>
+  <label><span data-str="askEngine"></span> <select id="ask-engine"></select></label>
+  <label><input type="checkbox" id="auto"> <span data-str="auto"></span></label>
+  <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
+  <button id="new-chat" data-str="newChat"></button>
 </header>
 <div id="banner" role="status"></div>
-<main id="log"><div class="empty">שאל שאלה על הסשן, או הפעל תרגום אוטומטי.</div></main>
+<main id="log"></main>
 <footer>
   <div class="chips">
-    <button data-q="הסבר בפשטות מה קרה בתור האחרון.">הסבר בפשטות</button>
-    <button data-q="מה הסיכונים בשינוי הזה?">מה הסיכונים?</button>
-    <button data-q="תסביר את ה-diff ואת השינויים בקוד.">תסביר את ה-diff</button>
-    <button data-q="מה השלב הבא ולמה?">מה הלאה?</button>
+    <button data-str="explainSimply" data-chip="explainChip"></button>
+    <button data-str="risks" data-chip="risksChip"></button>
+    <button data-str="diff" data-chip="diffChip"></button>
+    <button data-str="next" data-chip="nextChip"></button>
   </div>
   <div class="row">
-    <textarea id="input" rows="2" placeholder="שאלה בעברית… (Enter לשליחה, Shift+Enter לשורה חדשה)"></textarea>
-    <button id="send">שלח</button>
+    <textarea id="input" rows="2" dir="ltr" data-str-label="question" data-str-placeholder="placeholder"></textarea>
+    <button id="send" data-str="send"></button>
   </div>
 </footer>
 <script>
@@ -110,6 +123,34 @@ const $ = id => document.getElementById(id)
 const post = (path, body) => fetch(path, {
   method: 'POST', headers: { 'content-type': 'application/json', 'x-sidechat-token': TOKEN }, body: JSON.stringify(body),
 })
+
+// ---- every string the window shows (SPEC: Window; English only in v1)
+const STR = {
+  language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code',
+  style: 'Style', asWritten: 'As written', explainSimply: 'Explain simply',
+  mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', requiresSmart: 'Requires Smart', noFast: 'On-device translation is not available yet',
+  scope: 'Context scope', scopeLast: 'Latest turn', scopeFull: 'Whole session',
+  scopeLastTitle: "The latest turn and the session's first request", scopeFullTitle: 'The full session transcript',
+  askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
+  claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)',
+  question: 'Question', placeholder: 'Ask about the session… (Enter to send, Shift+Enter for a new line)', send: 'Ask',
+  empty: 'Ask a question about the session, or turn on Auto-mirror.',
+  user: 'You', answer: 'Answer', mirror: 'Mirror', divider: 'New session',
+  error: 'Error', claudeTokens: 'Claude tokens', cancel: 'Cancel', cancelled: 'Cancelled',
+  mirrorTag: 'MIRROR', youToClaude: 'You → Claude', claude: 'Claude', toolStep: 'tool step', toolSteps: 'tool steps',
+  answered: 'answered in terminal', waiting: 'waiting: answer in the terminal',
+  translate: 'Translate', translating: 'Translating…', retry: 'Retry', retryWithSmart: 'Retry with Smart',
+  showOriginal: 'Show Original', showTranslation: 'Show Translation', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed',
+  explainChip: 'Explain simply what happened in the latest turn.',
+  risks: 'Risks?', risksChip: 'What are the risks of this change?',
+  diff: 'Explain the diff', diffChip: 'Explain the diff and the code changes.',
+  next: 'What next?', nextChip: 'What is the next step, and why?',
+  down: 'The server is not reachable. Run /sidechat again.', closed: 'The connection to the server closed. Run /sidechat again.',
+}
+for (const el of document.querySelectorAll('[data-str]')) el.textContent = STR[el.dataset.str]
+for (const el of document.querySelectorAll('[data-str-title]')) el.title = STR[el.dataset.strTitle]
+for (const el of document.querySelectorAll('[data-str-label]')) el.setAttribute('aria-label', STR[el.dataset.strLabel])
+for (const el of document.querySelectorAll('[data-str-placeholder]')) el.setAttribute('placeholder', STR[el.dataset.strPlaceholder])
 
 // ---- tiny markdown: fences, inline code, bold, italics, links, headings, lists
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
@@ -120,7 +161,7 @@ function inline(s) {
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
     .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-  return out.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${spans[i]}</code>`)
+  return out.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code dir="ltr">${spans[i]}</code>`)
 }
 const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim())
 function md(src) {
@@ -134,7 +175,7 @@ function md(src) {
       closeList()
       const body = []
       while (++i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i])
-      out.push(`<pre><code>${esc(body.join('\n'))}</code></pre>`)
+      out.push(`<pre dir="ltr"><code dir="ltr">${esc(body.join('\n'))}</code></pre>`)
       continue
     }
     if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] ?? '')) {
@@ -164,14 +205,12 @@ function md(src) {
 }
 
 // ---- rendering
-const TAGS = { user: 'אתה', answer: 'תשובה', divider: 'סשן חדש' }
 function foot(meta) {
   if (!meta) return ''
   const free = meta.claudeQuota === 0
-  const badge = free ? '<span class="badge zero">Claude tokens: 0</span>'
-    : `<span class="badge cost">Claude tokens: ${meta.claudeQuota ?? '?'}</span>`
+  const badge = `<span class="badge ${free ? 'zero' : 'cost'}">${STR.claudeTokens}: ${meta.claudeQuota ?? '?'}</span>`
   const t = meta.tokens ? Object.entries(meta.tokens).filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`).join(' · ') : ''
-  return `<div class="foot">${badge}${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
+  return `<div class="foot" dir="ltr">${badge}${meta.isCancelled ? `${STR.cancelled} · ` : ''}${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
 }
 
 // ---- the timeline: mirror rows and Ask items in one order (the server's `seq`)
@@ -183,59 +222,63 @@ const view = {
   open: new Set(), // tool groups the reader opened
   original: new Set(), // translated rows showing their English
 }
-// The target language is Hebrew until the language setting lands.
-const TARGET = { lang: 'he', dir: 'rtl' }
 const TRANSLATABLE = new Set(['prompt', 'reply', 'ask'])
-const target = html => `<div lang="${TARGET.lang}" dir="${TARGET.dir}">${html}</div>`
-const english = html => `<div lang="en" dir="ltr">${html}</div>`
+const dirOf = it => (it.dir === 'rtl' ? 'rtl' : 'ltr')
+const langAttr = it => (it.lang ? ` lang="${esc(it.lang)}"` : '')
 const oneLine = s => { const t = String(s).replace(/\s+/g, ' ').trim(); return t.length > 160 ? `${t.slice(0, 159)}…` : t }
 const button = (attr, value, label) => `<button type="button" ${attr}="${esc(value)}">${esc(label)}</button>`
+const isTranslated = b => b.translation !== undefined && b.via !== 'pass-through'
 // Fast output gets a Smart retry; Smart output a plain one. Both spend only when clicked.
-const retry = b => b.translation !== undefined && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? 'Retry with Smart' : 'Retry') : ''
-const translating = b => b.isTranslating ? '<span class="working">Translating…</span>' : ''
+const retry = b => isTranslated(b) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
+const translating = b => b.isTranslating ? `<span class="working">${STR.translating}</span>` : ''
+const failed = b => b.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(b.error)}</div>` : ''
 
-// Every mirror message has Copy; a translated one also has Show Original, which needs no call.
-function message(id, englishHtml, translatedHtml, extra = '') {
-  const isTranslated = translatedHtml !== undefined && !view.original.has(id)
-  const toggle = translatedHtml === undefined ? ''
-    : `<button type="button" data-original="${esc(id)}" aria-pressed="${!isTranslated}">${isTranslated ? 'Show Original' : 'Show Translation'}</button>`
-  return `<div class="body">${isTranslated ? translatedHtml : englishHtml}</div><div class="actions" dir="ltr">${toggle}<button type="button" data-copy>Copy</button>${extra}</div>`
+// Every mirror message has Copy; a translated one ({ html, lang, dir }) also has Show Original, which needs no call.
+function message(id, englishHtml, translated, extra = '') {
+  const isShown = translated !== undefined && !view.original.has(id)
+  const toggle = translated === undefined ? ''
+    : `<button type="button" data-original="${esc(id)}" aria-pressed="${!isShown}">${isShown ? STR.showOriginal : STR.showTranslation}</button>`
+  const body = isShown ? `<div class="body" dir="${dirOf(translated)}"${langAttr(translated)}>${translated.html}</div>`
+    : `<div class="body" dir="ltr" lang="en">${englishHtml}</div>`
+  return `${body}<div class="actions" dir="ltr">${toggle}<button type="button" data-copy>${STR.copy}</button>${extra}</div>`
 }
+const who = label => `<div class="who" dir="ltr">${STR.mirrorTag} · ${label}</div>`
 
 // The blocks a turn's Translate would send: translatable, untranslated and not already on their way.
 const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind) && x.translation === undefined && !x.isTranslating)
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
-const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, 'Translate') : '')
+const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, STR.translate) : '')
 const actions = b => retry(b) + translating(b) + turnAction(b)
+const textOf = b => (isTranslated(b) ? { html: md(b.translation), lang: b.lang, dir: b.dir } : undefined)
 
-function promptHtml(b) {
-  const t = b.translation
-  return `<div class="who" dir="ltr">MIRROR · You → Claude</div>${message(b.key, english(md(b.text)), t === undefined ? undefined : target(md(t)), actions(b))}`
-}
-function replyHtml(b) {
-  const t = b.translation
-  return `<div class="who" dir="ltr">MIRROR · Claude</div>${message(b.key, english(md(b.text)), t === undefined ? undefined : target(md(t)), actions(b))}${t !== undefined && !b.isTranslating ? foot(b.meta) : ''}`
-}
+const promptHtml = b => `${who(STR.youToClaude)}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}`
+const replyHtml = b => `${who(STR.claude)}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}${isTranslated(b) && !b.isTranslating ? foot(b.meta) : ''}`
 // Read-only: you answer in the terminal. The prose follows the translation; option labels stay English.
 function cardHtml(b, isAnswered) {
   const draw = tr => b.questions.map((q, i) => {
     const t = tr?.[i]
-    const prose = html => (t ? target(html) : english(html))
-    return `${prose(`${q.header ? `<p class="small">${inline(t?.header ?? q.header)}</p>` : ''}<p><strong>${inline(t?.question ?? q.question)}</strong></p>`)}
-      <ul>${q.options.map((o, j) => `<li><strong dir="ltr" lang="en">${esc(o.label)}</strong>${o.description ? prose(`<p>${inline(t?.options[j] ?? o.description)}</p>`) : ''}</li>`).join('')}</ul>`
+    return `${q.header ? `<p class="small">${inline(t?.header ?? q.header)}</p>` : ''}<p><strong>${inline(t?.question ?? q.question)}</strong></p>
+      <ul>${q.options.map((o, j) => `<li><strong dir="ltr" lang="en">${esc(o.label)}</strong>${o.description ? `<p>${inline(t?.options[j] ?? o.description)}</p>` : ''}</li>`).join('')}</ul>`
   }).join('')
-  const state = isAnswered ? '<span class="tag answered">✓ answered in terminal</span>' : '<span class="tag waiting">waiting: answer in the terminal</span>'
-  return `<header class="who" dir="ltr"><span>MIRROR · AskUserQuestion</span> ${state}</header>${message(b.key, draw(undefined), b.translation === undefined ? undefined : draw(b.translation), actions(b))}`
+  const state = isAnswered ? `<span class="tag answered">✓ ${STR.answered}</span>` : `<span class="tag waiting">${STR.waiting}</span>`
+  const translated = isTranslated(b) ? { html: draw(b.translation), lang: b.lang, dir: b.dir } : undefined
+  return `<header class="who" dir="ltr"><span>${STR.mirrorTag} · AskUserQuestion</span> ${state}</header>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
 }
 function toolsHtml(group) {
   const last = group.steps.at(-1).text
   const n = group.steps.length
-  return `<details class="tools" dir="ltr" data-group="${esc(group.id)}"${view.open.has(group.id) ? ' open' : ''}><summary>${n} tool step${n > 1 ? 's' : ''} · ${esc(last)}</summary>
-    <ul>${group.steps.map(s => `<li><code>${esc(s.text)}</code>${s.isError ? ' <span class="warn">error</span>' : ''}</li>`).join('')}</ul></details>`
+  return `<details class="tools" dir="ltr" data-group="${esc(group.id)}"${view.open.has(group.id) ? ' open' : ''}><summary>${n} ${n > 1 ? STR.toolSteps : STR.toolStep} · ${esc(last)}</summary>
+    <ul>${group.steps.map(s => `<li><code>${esc(s.text)}</code>${s.isError ? ` <span class="warn">${STR.error}</span>` : ''}</li>`).join('')}</ul></details>`
 }
-const askHtml = m => `<div class="tag">${TAGS[m.kind]}</div><div class="${m.done ? '' : 'typing'}">${md(m.text)}</div>${m.done ? foot(m.meta) : ''}`
+// Direction and language go on the content only; labels, errors and footers stay LTR.
+const askHtml = m => {
+  const body = m.kind === 'divider' ? '' : `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
+  return `<div class="tag">${STR[m.kind]}</div>${body}${failed(m)}${m.done ? foot(m.meta) : ''}`
+}
+// A language the server doesn't know: the input follows what was last written in it.
+const followDirection = (it, text) => { if (!it.lang && !it.error && text && !target.dir) setInputDirection(it.dir) }
 
-// What the timeline shows, in order: { id, kind, cls, html() }. Consecutive tool steps share one collapsed row.
+// What the timeline shows, in order: { id, kind, cls, html(), cancel? }. Consecutive tool steps share one collapsed row.
 function rows() {
   const out = []
   let group
@@ -250,7 +293,7 @@ function rows() {
   }
   view.history.forEach((h, i) => {
     if (h.kind === 'tool') step(`h${i}`, { text: oneLine(h.text) })
-    else add({ id: `h${i}`, kind: h.kind, cls: 'mirror-row old', html: () => `<div class="who" dir="ltr">MIRROR · ${h.kind === 'prompt' ? 'You → Claude' : 'Claude'}</div>${message(`h${i}`, english(md(String(h.text))))}` })
+    else add({ id: `h${i}`, kind: h.kind, cls: 'mirror-row old', html: () => `${who(h.kind === 'prompt' ? STR.youToClaude : STR.claude)}${message(`h${i}`, md(String(h.text)))}` })
   })
   group = undefined
 
@@ -265,7 +308,10 @@ function rows() {
   }
   const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values()].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
   for (const x of items) {
-    if (x.key === undefined) { add({ id: `c${x.id}`, kind: x.kind, cls: `msg ${x.kind}`, html: () => askHtml(x) }); continue }
+    if (x.key === undefined) {
+      add({ id: x.id, kind: x.kind, cls: `msg ${x.kind}`, html: () => askHtml(x), cancel: x.kind === 'answer' && !x.done ? x.id : undefined })
+      continue
+    }
     const cls = `mirror-row ${x.kind === 'ask' ? 'card' : x.kind}${x.isEarlier ? ' old' : ''}`
     if (x.kind === 'tool') step(x.key, { text: oneLine(`${x.tool} ${x.input}`), isError: results.get(x.toolUseId)?.isError })
     else if (x.kind === 'prompt') add({ id: x.key, kind: x.kind, cls, html: () => promptHtml(x) })
@@ -282,22 +328,29 @@ function paint() {
   const log = $('log')
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60
   const list = rows()
-  const ids = new Set(list.map(r => `r-${r.id}`))
+  const ids = new Set(list.map(r => `m-${r.id}`))
   for (const el of [...log.children]) if (!ids.has(el.id)) { drawn.delete(el.id); el.remove() }
   let prev
   for (const r of list) {
-    const id = `r-${r.id}`
+    const id = `m-${r.id}`
     let el = document.getElementById(id)
     if (!el) { el = document.createElement('div'); el.id = id }
     el.className = r.cls
     el.dataset.kind = r.kind
     const html = r.html()
-    if (drawn.get(id) !== html) { el.innerHTML = html; drawn.set(id, html) }
+    if (drawn.get(id) !== html) {
+      // A running answer's Cancel button is kept across streamed chunks, so a click never lands on a replaced one.
+      const cancel = el.querySelector('.cancel')
+      el.innerHTML = html
+      drawn.set(id, html)
+      if (r.cancel) el.append(cancel ?? Object.assign(document.createElement('button'), { className: 'cancel', textContent: STR.cancel }))
+    }
+    if (r.cancel) el.querySelector('.cancel').dataset.cancel = r.cancel
     const at = prev ? prev.nextSibling : log.firstChild
     if (at !== el) log.insertBefore(el, at)
     prev = el
   }
-  if (!list.length) log.innerHTML = '<div class="empty">שאל שאלה על הסשן, או הפעל תרגום אוטומטי.</div>'
+  if (!list.length) log.innerHTML = `<div class="empty">${STR.empty}</div>`
   if (atBottom) log.scrollTop = log.scrollHeight
 }
 
@@ -312,8 +365,8 @@ $('log').addEventListener('click', e => {
     view.original.has(id) ? view.original.delete(id) : view.original.add(id)
     paint()
   } else if (b.dataset.copy !== undefined) {
-    const done = label => { b.textContent = label; setTimeout(() => { b.textContent = 'Copy' }, 1500) }
-    navigator.clipboard.writeText(b.closest('[data-kind]').querySelector('.body').textContent).then(() => done('Copied'), () => done('Copy failed'))
+    const done = label => { b.textContent = label; setTimeout(() => { b.textContent = STR.copy }, 1500) }
+    navigator.clipboard.writeText(b.closest('[data-kind]').querySelector('.body').textContent).then(() => done(STR.copied), () => done(STR.copyFailed))
   }
 })
 // `toggle` does not bubble, so it is caught on the way down.
@@ -326,6 +379,32 @@ $('log').addEventListener('toggle', e => {
 const setTitle = t => { document.title = t; $('title').textContent = t }
 
 let settings = {}
+let target = {}
+const setInputDirection = dir => $('input').setAttribute('dir', dir === 'rtl' ? 'rtl' : 'ltr')
+let languages = []
+let shownLanguage // so a change to another setting leaves the picker as the user has it
+// The picker lists native names; a language that isn't listed is typed.
+function showPreferences(s) {
+  settings = s.settings
+  target = s.target
+  const isNewLanguage = settings.language !== shownLanguage
+  if (isNewLanguage) {
+    shownLanguage = settings.language
+    const isListed = languages.some(l => l.code === settings.language)
+    $('language').value = isListed ? settings.language : ''
+    $('language-other').value = isListed ? '' : settings.language
+    $('language-other').hidden = isListed
+  }
+  if (target.code) $('input').setAttribute('lang', target.code)
+  else $('input').removeAttribute('lang')
+  if (target.dir || isNewLanguage) setInputDirection(target.dir)
+  showStyle()
+}
+// Explain simply always uses Smart; Fast itself arrives with the on-device helper.
+function showStyle() {
+  $('style').value = settings.style
+  $('fast').title = settings.style === 'explain-simply' ? STR.requiresSmart : STR.noFast
+}
 const save = patch => { Object.assign(settings, patch); post('/settings', patch) }
 let engines = []
 function fillEngines() {
@@ -333,7 +412,7 @@ function fillEngines() {
     const groups = {}
     for (const e of engines) {
       if (key === 'smartEngine' && e.id === 'claude-fork') continue // the fork never mirrors
-      ;(groups[e.usesClaudeQuota ? 'Claude (uses Claude quota)' : 'Your API (no Claude quota)'] ??= []).push(e)
+      ;(groups[e.usesClaudeQuota ? STR.claudeGroup : STR.apiGroup] ??= []).push(e)
     }
     sel.innerHTML = Object.entries(groups).map(([g, es]) =>
       `<optgroup label="${esc(g)}">${es.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
@@ -357,17 +436,29 @@ $('scope-full').onclick = () => setScope('full', true)
 $('ask-engine').onchange = e => { save({ askEngine: e.target.value }); showScope() }
 $('auto').onchange = e => save({ autoTranslate: e.target.checked })
 $('smart-engine').onchange = e => save({ smartEngine: e.target.value })
+$('language').onchange = e => {
+  $('language-other').hidden = !!e.target.value
+  if (e.target.value) save({ language: e.target.value })
+  else $('language-other').focus()
+}
+$('language-other').onchange = e => { if (e.target.value.trim()) save({ language: e.target.value.trim() }) }
+$('style').onchange = e => { save({ style: e.target.value }); showStyle() }
 $('new-chat').onclick = () => post('/reset', {})
-const ask = async q => {
+const ask = async (q, isEnglish) => {
   if (!q.trim()) return false
-  try { return (await post('/ask', { question: q.trim(), scope })).ok } catch { return false }
+  try { return (await post('/ask', { question: q.trim(), scope, isEnglish })).ok } catch { return false }
 }
 $('send').onclick = async () => {
   const q = $('input').value
-  if (await ask(q)) { if ($('input').value === q) $('input').value = '' } else banner('השרת לא זמין. הרץ ‎/sidechat‎ שוב.')
+  if (await ask(q)) { if ($('input').value === q) $('input').value = '' } else banner(STR.down)
 }
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('send').click() } }
-document.querySelectorAll('.chips button').forEach(b => { b.onclick = () => ask(b.dataset.q) })
+// Cancel ends the running answer; the next queued question starts at once.
+$('log').addEventListener('click', e => {
+  const b = e.target.closest('[data-cancel]')
+  if (b) { b.disabled = true; post('/cancel', { id: b.dataset.cancel }) }
+})
+document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(STR[b.dataset.chip], true) })
 
 // ---- status
 function banner(text) { $('banner').textContent = text || ''; $('banner').classList.toggle('show', !!text) }
@@ -376,7 +467,10 @@ function banner(text) { $('banner').textContent = text || ''; $('banner').classL
 const events = new EventSource('/events?t=' + TOKEN)
 events.addEventListener('snapshot', e => {
   const s = JSON.parse(e.data)
-  settings = s.settings
+  languages = s.languages
+  shownLanguage = undefined
+  $('language').innerHTML = [...languages.map(l => `<option value="${esc(l.code)}" lang="${esc(l.code)}">${esc(l.native)}</option>`), `<option value="">${STR.otherLanguage}</option>`].join('')
+  showPreferences(s)
   $('auto').checked = !!settings.autoTranslate
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
   engines = s.engines
@@ -387,10 +481,11 @@ events.addEventListener('snapshot', e => {
   view.history = s.mirror.history
   paint()
 })
-events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner('החיבור לשרת נסגר. הרץ ‎/sidechat‎ שוב.') }
-events.onopen = () => { if ($('banner').textContent.startsWith('החיבור')) banner('') }
-events.addEventListener('msg', e => { const m = JSON.parse(e.data); view.chat.set(m.id, m); paint() })
-events.addEventListener('block', e => { const b = JSON.parse(e.data); view.blocks.set(b.key, b); paint() })
+events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner(STR.closed) }
+events.onopen = () => { if ($('banner').textContent === STR.closed) banner('') }
+events.addEventListener('settings', e => showPreferences(JSON.parse(e.data)))
+events.addEventListener('msg', e => { const m = JSON.parse(e.data); view.chat.set(m.id, m); if (m.kind === 'answer') followDirection(m, m.text); paint() })
+events.addEventListener('block', e => { const b = JSON.parse(e.data); view.blocks.set(b.key, b); followDirection(b, b.translation); paint() })
 events.addEventListener('title', e => setTitle(JSON.parse(e.data)))
 </script>
 </body>

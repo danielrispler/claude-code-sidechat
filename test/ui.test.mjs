@@ -1,37 +1,142 @@
-// Seam 3: the window's page in a headless DOM. Its script runs against a fake
-// event stream and a fetch that records every POST; tests feed it SSE events
-// and assert on what a reader would see.
+// Headless DOM tests of the window (SPEC: seam 3): ui.html's own script runs
+// against happy-dom, fed the server's SSE events.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { parseHTML } from 'linkedom'
+import { Window } from 'happy-dom'
 
-const PAGE = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
+const UI = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
 
-function openWindow() {
-  const { window, document } = parseHTML(PAGE.replace('__TITLE__', 'sidechat'))
+function openUi(snapshot) {
+  const window = new Window({ url: 'http://127.0.0.1:1/?t=abc' })
+  const { document } = window
+  document.write(UI.replace(/<script>[\s\S]*<\/script>/, ''))
   const posts = []
-  const streams = []
+  let events
   class FakeEventSource {
     static CLOSED = 2
-    listeners = {}
-    constructor() { streams.push(this) }
-    addEventListener(type, f) { (this.listeners[type] ??= []).push(f) }
+    constructor() { events = this; this.on = {} }
+    addEventListener(name, fn) { this.on[name] = fn }
   }
-  const fetch = async (path, init) => { posts.push({ path, body: JSON.parse(init.body) }); return { ok: true } }
-  const navigator = { clipboard: { writeText: async () => {} } }
-  const script = document.querySelector('script').textContent
-  new Function('window', 'document', 'location', 'navigator', 'EventSource', 'fetch', script)(
-    window, document, { search: '?t=tok' }, navigator, FakeEventSource, fetch)
-  const emit = (type, data) => { for (const f of streams[0].listeners[type] ?? []) f({ data: JSON.stringify(data) }) }
-  const log = document.getElementById('log')
-  const rows = () => [...log.children].map(el => el.dataset.kind)
-  const click = el => el.dispatchEvent(new window.Event('click', { bubbles: true }))
-  return { window, document, posts, emit, log, rows, click }
+  const fetch = async (path, init) => { posts.push([path, JSON.parse(init.body)]); return { ok: true } }
+  new Function('document', 'location', 'fetch', 'EventSource', UI.match(/<script>([\s\S]*)<\/script>/)[1])(document, window.location, fetch, FakeEventSource)
+  const emit = (name, data) => events.on[name]({ data: JSON.stringify(data) })
+  emit('snapshot', {
+    chat: [], mirror: { blocks: [], history: [] }, engines: [],
+    settings: { language: 'en', style: 'as-written', scope: 'last' },
+    target: { code: 'en', name: 'English', dir: 'ltr' },
+    languages: [{ code: 'en', native: 'English' }, { code: 'he', native: 'עברית' }, { code: 'es', native: 'Español' }],
+    ...snapshot,
+  })
+  const $ = selector => document.querySelector(selector)
+  const change = (selector, value) => { const el = $(selector); el.value = value; el.dispatchEvent(new window.Event('change')) }
+  return { window, document, emit, posts, $, change }
 }
 
-const snapshot = ({ blocks = [], chat = [], history = [], title = 'sidechat · repo · main' } = {}) =>
-  ({ chat, mirror: { blocks, history }, engines: [], settings: { askEngine: 'claude-fork', smartEngine: 'claude-haiku' }, title })
+const CODE = 'Run:\n```\nnpm test\n```'
+const SAMPLES = [
+  { lang: 'he', dir: 'rtl', question: 'API: מה קרה?', answer: `server.mjs תוקן ב-\`openai.mjs\`.\n\n- Fix ראשון\n\n${CODE}`, english: 'Fixed `openai.mjs`.' },
+  { lang: 'es', dir: 'ltr', question: '¿Qué pasó?', answer: `Se arregló \`openai.mjs\`.\n\n${CODE}`, english: 'Fixed `openai.mjs`.' },
+]
+
+for (const sample of SAMPLES) {
+  test(`${sample.lang}: target-language content is ${sample.dir}, code and English stay LTR`, () => {
+    const { lang, dir } = sample
+    const ui = openUi({ settings: { language: lang, style: 'as-written' }, target: { code: lang, dir } })
+    ui.emit('msg', { id: 'q', kind: 'user', text: sample.question, done: true, lang, dir })
+    ui.emit('msg', { id: 'a', kind: 'answer', text: sample.answer, done: true, lang, dir, meta: { engine: 'X', latencyMs: 1, claudeQuota: 0 } })
+    ui.emit('block', { key: 'b', kind: 'reply', text: sample.english, translation: sample.answer, lang, dir })
+    for (const id of ['m-q', 'm-a', 'm-b']) {
+      const body = ui.document.getElementById(id).querySelector('.body')
+      assert.equal(body.getAttribute('dir'), dir, id)
+      assert.equal(body.getAttribute('lang'), lang, id)
+    }
+    const code = [...ui.document.querySelectorAll('#log code, #log pre')]
+    assert.ok(code.length >= 6)
+    for (const el of code) assert.equal(el.getAttribute('dir'), 'ltr', el.outerHTML)
+    assert.equal(ui.$('#m-a .foot').getAttribute('dir'), 'ltr')
+    for (const el of ui.document.querySelectorAll('#log .tag')) assert.equal(el.closest('[dir="rtl"]'), null, 'labels are English')
+    assert.equal(ui.$('#input').getAttribute('dir'), dir)
+    assert.equal(ui.document.documentElement.getAttribute('dir'), 'ltr')
+  })
+}
+
+test('a failed translation shows the English text and the error, left to right', () => {
+  const ui = openUi({ target: { code: 'he', dir: 'rtl' } })
+  ui.emit('block', { key: 'b', kind: 'reply', text: 'Fixed it.', error: 'rate limited', lang: 'he', dir: 'rtl' })
+  const body = ui.$('#m-b .body')
+  assert.equal(body.getAttribute('dir'), 'ltr')
+  assert.match(body.textContent, /Fixed it\./)
+  assert.equal(ui.$('#m-b .error').getAttribute('dir'), 'ltr')
+  assert.match(ui.$('#m-b .error').textContent, /rate limited/)
+})
+
+test('the language is picked from native names or typed', () => {
+  const ui = openUi()
+  const options = [...ui.document.querySelectorAll('#language option')].map(o => o.textContent)
+  assert.deepEqual(options.slice(0, 3), ['English', 'עברית', 'Español'])
+  ui.change('#language', 'he')
+  assert.deepEqual(ui.posts.at(-1), ['/settings', { language: 'he' }])
+  assert.equal(ui.$('#language-other').hidden, true)
+  ui.change('#language', '')
+  assert.equal(ui.$('#language-other').hidden, false)
+  ui.change('#language-other', 'Klingon')
+  assert.deepEqual(ui.posts.at(-1), ['/settings', { language: 'Klingon' }])
+  // The server answers with what it made of it; the input box follows.
+  ui.emit('settings', { settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' } })
+  assert.equal(ui.$('#language').value, 'he')
+  assert.equal(ui.$('#input').getAttribute('dir'), 'rtl')
+})
+
+test('for an unrecognized language the input keeps the direction of the last text written in it', () => {
+  const ui = openUi({ target: { name: 'Klingon' } })
+  ui.emit('msg', { id: 'a', kind: 'answer', text: 'שלום', done: true, dir: 'rtl' })
+  ui.emit('msg', { id: 'd', kind: 'divider', text: 'new session', done: true })
+  ui.emit('block', { key: 'b', kind: 'reply', text: 'Hi', translation: 'Hola', lang: 'es', dir: 'ltr' })
+  assert.equal(ui.$('#input').getAttribute('dir'), 'rtl')
+})
+
+test('a new unrecognized language drops the old direction, and another setting leaves a half-typed language alone', () => {
+  const ui = openUi({ settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' } })
+  ui.emit('settings', { settings: { language: 'zh-TW', style: 'as-written' }, target: { name: 'zh-TW' } })
+  assert.equal(ui.$('#input').getAttribute('dir'), 'ltr')
+  ui.change('#language', 'he')
+  ui.emit('settings', { settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' } })
+  ui.change('#language', '')
+  ui.emit('settings', { settings: { language: 'he', style: 'explain-simply' }, target: { code: 'he', dir: 'rtl' } })
+  assert.equal(ui.$('#language-other').hidden, false)
+  assert.equal(ui.$('#language').value, '')
+})
+
+test('explain simply disables Fast with "Requires Smart"', () => {
+  const ui = openUi()
+  assert.notEqual(ui.$('#fast').title, 'Requires Smart')
+  ui.change('#style', 'explain-simply')
+  assert.deepEqual(ui.posts.at(-1), ['/settings', { style: 'explain-simply' }])
+  assert.equal(ui.$('#fast').disabled, true)
+  assert.equal(ui.$('#fast').title, 'Requires Smart')
+  assert.equal(ui.$('#smart').getAttribute('aria-pressed'), 'true')
+})
+
+// ---- the mirror timeline (#10): a Hebrew target, each test feeding its own snapshot
+function openWindow() {
+  const ui = openUi()
+  const log = ui.$('#log')
+  return {
+    ...ui,
+    log,
+    get posts() { return ui.posts.map(([path, body]) => ({ path, body })) },
+    rows: () => [...log.children].map(el => el.dataset.kind),
+    click: el => el.dispatchEvent(new ui.window.Event('click', { bubbles: true })),
+  }
+}
+
+const snapshot = ({ blocks = [], chat = [], history = [], title = 'sidechat · repo · main' } = {}) => ({
+  chat, mirror: { blocks, history }, engines: [], title,
+  settings: { language: 'he', style: 'as-written', scope: 'last' }, target: { code: 'he', dir: 'rtl' },
+  languages: [{ code: 'en', native: 'English' }, { code: 'he', native: 'עברית' }],
+})
+const HE = { lang: 'he', dir: 'rtl' }
 let n = 0
 const block = (kind, fields) => ({ kind, key: `s:${kind}${++n}:0:h`, uuid: `${kind}${n}`, index: 0, seq: n, isEarlier: false, ...fields })
 const prompt = text => block('prompt', { text })
@@ -59,7 +164,7 @@ test('a turn reads in order: divider, reply, collapsed tool steps, a side questi
   assert.equal(steps.hasAttribute('open'), false, 'tool steps start collapsed')
   assert.match(steps.querySelector('summary').textContent, /^2 tool steps · Bash \{"command":"node --test"\}$/)
   assert.equal(steps.querySelectorAll('li').length, 2)
-  assert.match(steps.querySelectorAll('li')[1].textContent, /error/)
+  assert.match(steps.querySelectorAll('li')[1].textContent, /Error/)
   assert.match(w.log.querySelector('[data-kind="ask"]').textContent, /waiting: answer in the terminal/)
 
   w.emit('block', result('tu3'))
@@ -69,7 +174,7 @@ test('a turn reads in order: divider, reply, collapsed tool steps, a side questi
 test('the card shows translated prose with English option labels, and Show Original needs no call', () => {
   const w = openWindow()
   const translation = [{ header: 'אחסון', question: 'איפה לשמור את הסשן?', options: ['שרתים לא דורסים זה את זה.', 'פשוט יותר.'] }]
-  const c = card('tu1', QUESTIONS, { translation, via: 'smart' })
+  const c = card('tu1', QUESTIONS, { translation, via: 'smart', ...HE })
   w.emit('snapshot', snapshot({ blocks: [prompt('pick'), c] }))
   const el = w.log.querySelector('[data-kind="ask"]')
   assert.match(el.textContent, /איפה לשמור את הסשן\?/)
@@ -77,7 +182,8 @@ test('the card shows translated prose with English option labels, and Show Origi
   const labels = [...el.querySelectorAll('li > strong')]
   assert.deepEqual(labels.map(l => l.textContent), ['Per-port cookie', 'localStorage'])
   assert.ok(labels.every(l => l.getAttribute('dir') === 'ltr'), 'option labels stay English, left to right')
-  assert.equal(el.querySelector('[lang="he"]').getAttribute('dir'), 'rtl')
+  assert.equal(el.querySelector('.body').getAttribute('dir'), 'rtl', 'the translated prose reads right to left')
+  assert.equal(el.querySelector('.body').getAttribute('lang'), 'he')
 
   w.click(el.querySelector('[data-original]'))
   const shown = w.log.querySelector('[data-kind="ask"]')

@@ -3,6 +3,7 @@
 //   any model     streams Hebrew split inside a character, with reasoning fields first
 //   strict-model  answers 400 while the request asks for stream_options
 //   no-usage      never reports usage
+//   slow-model    streams one piece, then holds the stream open until the client goes
 // A JSON array of strings (a card's prose) comes back as the same array, each string marked `ע:`.
 import { createServer } from 'node:http'
 
@@ -23,13 +24,16 @@ export function startFakeOpenAI() {
     req.on('end', async () => {
       if (req.method !== 'POST' || !req.url.endsWith('/chat/completions')) { res.writeHead(404).end(); return }
       const json = JSON.parse(body)
-      requests.push({ url: req.url, authorization: req.headers.authorization, body: json })
+      const record = { url: req.url, authorization: req.headers.authorization, body: json, isAborted: false }
+      requests.push(record)
+      res.on('close', () => { record.isAborted = !res.writableFinished })
       if (json.model === 'strict-model' && json.stream_options) {
         res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":{"message":"unknown field stream_options"}}')
         return
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const frame = o => `data: ${JSON.stringify(o)}\n\n`
+      if (json.model === 'slow-model') { res.write(frame({ choices: [{ delta: { content: 'PARTIAL' } }] })); return }
       res.write(frame({ choices: [{ delta: { role: 'assistant', reasoning_content: 'SECRET-THOUGHT', reasoning: 'SECRET-REASONING' } }] }))
       const bytes = Buffer.from(frame({ choices: [{ delta: { content: answerTo(json.messages.at(-1)?.content) } }] }))
       // Split inside the first Hebrew letter (2 bytes in UTF-8).

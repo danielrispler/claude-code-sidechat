@@ -1,9 +1,11 @@
 {
-  "name": "claude-code-sidechat",
+  "name": "sidechat",
   "private": true,
   "type": "module",
-  "description": "Dev dependencies for the tests only; the plugin itself needs none.",
+  "scripts": {
+    "test": "node --test test/server.test.mjs test/outside-review.test.mjs test/ui.test.mjs"
+  },
   "devDependencies": {
-    "linkedom": "0.18.12"
+    "happy-dom": "^21.0.4"
   }
 }
