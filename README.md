@@ -36,7 +36,9 @@ Presets: `openai`, `gemini`, `openrouter`, `ollama` (localhost, no key). Instead
 ## Tests
 
 ```bash
+npm ci                             # the DOM test's one dev dependency
 node --test test/server.test.mjs   # server: HTTP + SSE seam
+node --test test/ui.test.mjs       # window: headless DOM seam
 claude plugin test .               # mod
 claude plugin validate .
 ```

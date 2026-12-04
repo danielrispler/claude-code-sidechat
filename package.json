@@ -1,0 +1,9 @@
+{
+  "name": "claude-code-sidechat",
+  "private": true,
+  "type": "module",
+  "description": "Dev dependencies for the tests only; the plugin itself needs none.",
+  "devDependencies": {
+    "linkedom": "0.18.12"
+  }
+}
