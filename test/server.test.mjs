@@ -7,7 +7,7 @@ import http from 'node:http'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { startFakeOpenAI } from './fake-openai.mjs'
-import { configDir, launchCommands, macosVersion, writePrivateFile } from '../server/platform.mjs'
+import { cacheDir, configDir, launchCommands, macosVersion, writePrivateFile } from '../server/platform.mjs'
 
 const api = await startFakeOpenAI()
 test.after(() => api.close())
@@ -62,7 +62,7 @@ async function snapshotOf(s) {
   const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
   const { value } = await reader.read()
   await reader.cancel()
-  return JSON.parse(new TextDecoder().decode(value).split('data: ')[1])
+  return JSON.parse(new TextDecoder().decode(value).split('\n\n')[0].split('data: ')[1])
 }
 
 async function watch(s) {
@@ -591,8 +591,11 @@ const helperPids = log => stubLog(log).filter(l => l.startsWith('start')).map(l 
 test('the Apple helper restarts after a crash, stops when idle and dies with the server', async () => {
   const { log, env } = appleEnv({ STUB_APPLE_MODE: 'crash-first', SIDECHAT_APPLE_IDLE_MS: '1500' })
   const s = await start({ settings: { autoTranslate: true }, env })
-  const win = await openWindow(s)
+  let win
   try {
+    await new Promise(r => setTimeout(r, 500))
+    assert.equal(helperPids(log).length, 0, 'nothing is built or started before a window opens')
+    win = await openWindow(s)
     await settledFast(s)
     // The first helper dies under the request; a new one takes it over.
     const block = await fastBlock(s, win, 'Hello there.')
@@ -609,7 +612,7 @@ test('the Apple helper restarts after a crash, stops when idle and dies with the
     assert.ok(isAlive(third))
     await post(s, '/shutdown')
     assert.ok(await waitFor(() => !isAlive(third)), 'the helper dies with the server')
-  } finally { await win.close(); s.parent.kill('SIGKILL') }
+  } finally { await win?.close(); s.parent.kill('SIGKILL') }
 })
 
 // The real helper: built with swiftc and run on this Mac. Eligible Macs only.
@@ -641,4 +644,11 @@ test('while Fast is disabled the Fast mirror leaves blocks in English and never 
     assert.equal(api.requests.length, before, 'no paid call')
     assert.ok(!s.lines.some(l => l.type === 'haiku' || l.type === 'fork'), 'no Claude call')
   } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('the platform adapter puts the helper cache where each OS keeps caches', () => {
+  assert.equal(cacheDir({ platform: 'darwin', env: {}, home: '/Users/u' }), '/Users/u/Library/Caches/sidechat')
+  assert.equal(cacheDir({ platform: 'linux', env: {}, home: '/home/u' }), '/home/u/.cache/sidechat')
+  assert.equal(cacheDir({ platform: 'linux', env: { XDG_CACHE_HOME: '/x' }, home: '/home/u' }), '/x/sidechat')
+  assert.equal(cacheDir({ platform: 'win32', env: { LOCALAPPDATA: 'C:\\L' }, home: 'C:\\U' }), 'C:\\L\\sidechat\\cache')
 })

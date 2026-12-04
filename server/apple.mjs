@@ -13,11 +13,10 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { macosVersion } from './platform.mjs'
+import { cacheDir, macosVersion } from './platform.mjs'
 
 // TranslationSession(installedSource:target:), the headless session, is
 // `@available(macOS 26.0)` in the macOS 27.2 SDK's Translation.swiftinterface.
@@ -25,6 +24,7 @@ export const MIN_MACOS = '26.0'
 const SOURCE = join(dirname(fileURLToPath(import.meta.url)), 'apple', 'SidechatApple.swift')
 const IDLE_MS = 5 * 60_000
 const BUILD_TIMEOUT_MS = 300_000
+const REQUEST_TIMEOUT_MS = 120_000
 const SMART = 'Use Smart for the mirror instead.'
 
 const run = (cmd, args, timeout) =>
@@ -54,7 +54,7 @@ export function createApple({ start, log, env = process.env }) {
 
   // Compiles the helper into the cache, named by the hash of its source, so an edit rebuilds it.
   async function build() {
-    const dir = join(homedir(), 'Library', 'Caches', 'sidechat')
+    const dir = cacheDir()
     const hash = createHash('sha256').update(readFileSync(SOURCE)).digest('hex').slice(0, 12)
     const path = join(dir, `sidechat-apple-${hash}`)
     if (existsSync(path)) return path
@@ -74,6 +74,11 @@ export function createApple({ start, log, env = process.env }) {
   function spawnHelper([cmd, ...args]) {
     const proc = start(cmd, args, { stdio: ['pipe', 'pipe', 'ignore'] })
     proc.stdin.on('error', () => {}) // a crash shows on `exit`
+    // A helper that can't start may never emit `exit`.
+    proc.on('error', err => {
+      if (child === proc) child = null
+      for (const [id, waiter] of pending) if (waiter.proc === proc) { pending.delete(id); waiter.reject(err) }
+    })
     createInterface({ input: proc.stdout }).on('line', line => {
       let reply
       try { reply = JSON.parse(line) } catch { return }
@@ -100,13 +105,22 @@ export function createApple({ start, log, env = process.env }) {
     const id = nextId++
     try {
       return await new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject, proc })
+        // A hung helper is stopped, so the next request starts a fresh one.
+        const timer = setTimeout(() => {
+          pending.delete(id)
+          reject(new Error('the Apple helper timed out'))
+          if (child === proc) child = null
+          proc.kill()
+        }, REQUEST_TIMEOUT_MS)
+        const settle = fn => v => { clearTimeout(timer); fn(v) }
+        pending.set(id, { resolve: settle(resolve), reject: settle(reject), proc })
         proc.stdin.write(`${JSON.stringify({ ...req, id })}\n`)
       })
     } catch (err) {
       if (err.crashed && !isRetry) { log(`${err.message}; starting it again`); return request(req, true) }
       throw err
     } finally {
+      clearTimeout(idleTimer)
       if (!pending.size) idleTimer = setTimeout(stop, idleMs).unref()
     }
   }
@@ -124,7 +138,7 @@ export function createApple({ start, log, env = process.env }) {
     async check(from, to) {
       const version = env.SIDECHAT_MACOS_VERSION ?? (await macosVersion())
       if (!version || version === 'none') return disabled(`Fast needs macOS ${MIN_MACOS} or later, and this computer isn't a Mac.`, SMART)
-      if (!atLeast(version, MIN_MACOS)) return disabled(`Fast needs macOS ${MIN_MACOS} or later; this Mac runs ${version}.`, `Update macOS, or ${SMART[0].toLowerCase()}${SMART.slice(1)}`)
+      if (!atLeast(version, MIN_MACOS)) return disabled(`Fast needs macOS ${MIN_MACOS} or later; this Mac runs ${version}.`, 'Update macOS, or use Smart for the mirror instead.')
       const tools = env.SIDECHAT_XCODE_SELECT ?? (await run('xcode-select', ['-p'], 10_000).then(() => 'ok', () => 'missing'))
       if (tools !== 'ok') return disabled('Fast needs the Xcode Command Line Tools to build its on-device translator.', 'Run `xcode-select --install`, then reopen sidechat.')
       let status

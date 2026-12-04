@@ -18,6 +18,13 @@ export function configDir({ platform = process.platform, env = process.env, home
 
 export const tempDir = () => tmpdir()
 
+// Where built helpers are cached across sessions.
+export function cacheDir({ platform = process.platform, env = process.env, home = homedir() } = {}) {
+  if (platform === 'win32') return win32.join(env.LOCALAPPDATA || win32.join(home, 'AppData', 'Local'), 'sidechat', 'cache')
+  if (platform === 'linux') return posix.join(env.XDG_CACHE_HOME || posix.join(home, '.cache'), 'sidechat')
+  return posix.join(home, 'Library', 'Caches', 'sidechat')
+}
+
 // The macOS version (`26.0`), or null on any other OS.
 export function macosVersion({ platform = process.platform } = {}) {
   if (platform !== 'darwin') return Promise.resolve(null)

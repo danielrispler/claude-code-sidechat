@@ -110,6 +110,7 @@ let askQueue = Promise.resolve()
 let mirrorQueue = Promise.resolve()
 // Whether Fast can run here: 'checking', 'ready', or 'disabled' with a reason and a fix.
 let fast = { state: 'checking' }
+let fastCheck // the check in flight, if any
 
 // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
 const savePrefs = () => {
@@ -287,7 +288,7 @@ function translate(block) {
   mirrorQueue = mirrorQueue.then(async () => {
     if (!isCurrent()) return
     // Fast never falls back to another engine: while it can't run, blocks stay English.
-    if (isFast) { if (fast.state === 'ready') await translateFast(block, isCurrent); return }
+    if (isFast) { await fastCheck; if (fast.state === 'ready' && isCurrent()) await translateFast(block, isCurrent); return }
     const emit = m => {
       if (!isCurrent()) return
       block.translation = m.text
@@ -368,6 +369,7 @@ const server = createServer(async (req, res) => {
   if (req.method === 'GET' && url.pathname === '/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
     clients.add(res)
+    checkFast()
     res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`)
     req.on('close', () => clients.delete(res))
     return
@@ -456,10 +458,18 @@ server.listen(0, '127.0.0.1', () => {
   process.stdout.write(`${JSON.stringify({ type: 'ready', url: `http://127.0.0.1:${port}`, token: TOKEN })}\n`)
 })
 const apple = createApple({ start: startHelper, log })
-apple.check(SOURCE_LANG, TARGET_LANG).then(result => {
-  fast = result
-  log(`fast: ${JSON.stringify(fast)}`)
-  send('fast', fast)
-})
+// Checked on first use, when a window opens (the mirror runs only then), and
+// again on each new window while Fast is disabled: a pack may have been downloaded since.
+function checkFast() {
+  if (fastCheck || fast.state === 'ready') return
+  // A re-check shows the last result until its own lands.
+  fastCheck = apple.check(SOURCE_LANG, TARGET_LANG).then(result => {
+    fastCheck = undefined
+    if (JSON.stringify(result) === JSON.stringify(fast)) return
+    fast = result
+    log(`fast: ${JSON.stringify(fast)}`)
+    send('fast', fast)
+  })
+}
 // Tests stand a stub in for the helpers (Apple, CLI engines, Investigate) until those land.
 if (process.env.SIDECHAT_STUB_HELPER) startHelper(process.execPath, [process.env.SIDECHAT_STUB_HELPER], { stdio: 'ignore' })
