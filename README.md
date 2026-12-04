@@ -43,4 +43,4 @@ claude plugin validate .
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The Apple helper and its Markdown masking are ported from claude-code-fanyi (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

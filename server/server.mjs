@@ -8,6 +8,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { createServer } from 'node:http'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createApple } from './apple.mjs'
+import { splitMarkdown } from './markdown.mjs'
 import { chatCompletion, PRESETS } from './openai.mjs'
 import { configDir, killTree, launch, launchCommands, spawnHelper, tempDir } from './platform.mjs'
 
@@ -28,6 +30,9 @@ const CALL_TIMEOUT_MS = 120_000
 const DEFAULT_CAP = 600_000 // characters of session context; the newest part is kept
 const HISTORY_TURNS = 6
 const PING_MS = 2000
+// The mirror's languages until the language picker lands: English to Hebrew.
+const SOURCE_LANG = 'en'
+const TARGET_LANG = 'he'
 
 const TUTOR = [
   'You are a tutor explaining a Claude Code working session to its developer, a native Hebrew speaker.',
@@ -89,19 +94,22 @@ const VALID = {
   scope: v => v === 'last' || v === 'full',
   askEngine: v => Object.hasOwn(profiles, v),
   smartEngine: v => Object.hasOwn(profiles, v) && profiles[v].type !== 'claude-fork',
+  mirrorMode: v => v === 'fast' || v === 'smart',
 }
 // Known keys with valid values only, from the saved file or the window.
 const applySettings = patch => {
   if (!patch || typeof patch !== 'object') return
   for (const [key, valid] of Object.entries(VALID)) if (key in patch && valid(patch[key])) settings[key] = patch[key]
 }
-let settings = { autoTranslate: false, scope: 'last', askEngine: 'claude-fork', smartEngine: 'claude-haiku' }
+let settings = { autoTranslate: false, scope: 'last', askEngine: 'claude-fork', smartEngine: 'claude-haiku', mirrorMode: 'fast' }
 applySettings(stored)
 const clients = new Set()
 const helpers = new Set() // child processes the server owns; each dies with it, tree and all
 const pendingModel = new Map() // id -> resolve, for Claude calls run by the mod
 let askQueue = Promise.resolve()
 let mirrorQueue = Promise.resolve()
+// Whether Fast can run here: 'checking', 'ready', or 'disabled' with a reason and a fix.
+let fast = { state: 'checking' }
 
 // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
 const savePrefs = () => {
@@ -144,7 +152,7 @@ const upsert = msg => {
   else chat.push(msg)
   send('msg', msg)
 }
-const snapshot = () => ({ chat, mirror, engines, settings })
+const snapshot = () => ({ chat, mirror, engines, settings, fast })
 // Prunes dead connections, so a closed window stops auto-translate.
 setInterval(() => send('ping', {}), 15_000).unref()
 
@@ -272,11 +280,14 @@ function receiveMirror({ session, blocks, history, isOpening }) {
 
 function translate(block) {
   if (!settings.autoTranslate) return
+  const isFast = settings.mirrorMode === 'fast'
   const id = settings.smartEngine
   // A block whose session's mirror was reset is never translated, nor shown.
   const isCurrent = () => mirror.blocks.includes(block)
   mirrorQueue = mirrorQueue.then(async () => {
     if (!isCurrent()) return
+    // Fast never falls back to another engine: while it can't run, blocks stay English.
+    if (isFast) { if (fast.state === 'ready') await translateFast(block, isCurrent); return }
     const emit = m => {
       if (!isCurrent()) return
       block.translation = m.text
@@ -286,6 +297,30 @@ function translate(block) {
     }
     await answerInto({ text: '', done: false }, id, onChunk => chatWith(id, { system: MIRROR, messages: [{ role: 'user', content: block.text }], onChunk }), emit)
   }).catch(err => log(`mirror failed: ${err}`))
+}
+
+// Masks code, URLs and paths, translates the prose on device, and puts the masks
+// back. A lost mask or a helper failure leaves the block in English, offering
+// "Retry with Smart"; nothing is spent either way.
+async function translateFast(block, isCurrent) {
+  const started = Date.now()
+  block.isTranslating = true
+  showBlock(block)
+  const { segments, rebuild } = splitMarkdown(block.text)
+  let text = null
+  let reason = 'A masked span (code, a URL or a path) did not come back from translation.'
+  try {
+    text = rebuild(await apple.translate(segments, SOURCE_LANG, TARGET_LANG))
+  } catch (err) {
+    reason = `Apple translation failed: ${err.message}`
+    log(`fast failed: ${err}`)
+  }
+  if (!isCurrent()) return
+  if (text === null) block.fallback = { reason, retry: 'smart' }
+  else block.translation = text
+  block.isTranslating = false
+  block.meta = { engine: 'Apple (on device)', latencyMs: Date.now() - started, claudeQuota: 0 }
+  showBlock(block)
 }
 
 // A new session id from the mod (a /clear or a resume): the transcript and
@@ -419,6 +454,12 @@ setInterval(() => process.stdout.write(`${JSON.stringify({ type: 'ping' })}\n`),
 server.listen(0, '127.0.0.1', () => {
   port = server.address().port
   process.stdout.write(`${JSON.stringify({ type: 'ready', url: `http://127.0.0.1:${port}`, token: TOKEN })}\n`)
+})
+const apple = createApple({ start: startHelper, log })
+apple.check(SOURCE_LANG, TARGET_LANG).then(result => {
+  fast = result
+  log(`fast: ${JSON.stringify(fast)}`)
+  send('fast', fast)
 })
 // Tests stand a stub in for the helpers (Apple, CLI engines, Investigate) until those land.
 if (process.env.SIDECHAT_STUB_HELPER) startHelper(process.execPath, [process.env.SIDECHAT_STUB_HELPER], { stdio: 'ignore' })

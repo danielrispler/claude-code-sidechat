@@ -1,0 +1,85 @@
+// Splits Markdown into the plain-text pieces a machine translator should see, and
+// puts the translated pieces back. Code blocks, inline code, link targets, URLs,
+// file paths, list markers, headings, quotes and table pipes never reach the
+// translator, so it can't mangle them. Ported from claude-code-fanyi's
+// mcp/markdown.mjs (MIT; see THIRD_PARTY_NOTICES.md), with file paths masked and
+// a validator added: a masked span that doesn't come back exactly once fails the
+// whole block.
+
+const FENCE = /^\s*(```|~~~)/
+// Leading list markers, task boxes, heading hashes and quote marks, repeated (a quoted list)
+const PREFIX = /^(?:\s*(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|>\s?))*/
+// Inline code, a link's target, a bare URL, a path that starts with / ~/ ./ ../,
+// or a relative path ending in a file name with an extension (`src/server.mjs`).
+const PROTECTED = new RegExp([
+  /`[^`\n]+`/.source,
+  /\]\([^)\s]+\)/.source,
+  /https?:\/\/[^\s)>\]]+/.source,
+  /(?<![\w/.~-])(?:~|\.{1,2})?\/[\w.@-]+(?:\/[\w.@-]+)*/.source,
+  /(?<![\w/.~-])[\w@-][\w.@-]*(?:\/[\w.@-]+)*\/[\w@-]+\.[A-Za-z]\w*/.source,
+].join('|'), 'g')
+const HAS_LETTER = /\p{L}/u
+// Placeholders survive Apple Translation unchanged in every form fanyi tried; ⟦ ⟧ never occur in prose.
+const placeholder = i => `⟦${i}⟧`
+const PLACEHOLDER = /⟦\s*(\d+)\s*⟧/g
+
+// Every masked span exactly once, and nothing else that looks like one.
+const keepsMask = (out, kept) => {
+  const seen = [...out.matchAll(PLACEHOLDER)].map(m => Number(m[1])).sort((a, b) => a - b)
+  return seen.length === kept.length && seen.every((n, i) => n === i)
+}
+
+// `segments` go to the translator; `rebuild(translated)` returns the Markdown, or
+// null when a translated segment lost, doubled or invented a masked span.
+export function splitMarkdown(text) {
+  const segments = []
+  // Each output line is a list of literal strings and segment references
+  const lines = []
+  let inFence = false
+
+  // Adds a piece of prose as a segment, its protected spans swapped for placeholders
+  const prose = s => {
+    const kept = []
+    const masked = s.replace(PROTECTED, m => {
+      kept.push(m)
+      return placeholder(kept.length - 1)
+    })
+    if (!HAS_LETTER.test(masked.replace(PLACEHOLDER, ''))) return { literal: s }
+    // Keep the surrounding spaces outside the segment; translators trim them
+    const [, lead, body, trail] = masked.match(/^(\s*)([\s\S]*?)(\s*)$/)
+    segments.push(body)
+    return { segment: segments.length - 1, lead, trail, kept }
+  }
+
+  for (const line of text.split('\n')) {
+    if (FENCE.test(line)) {
+      inFence = !inFence
+      lines.push([{ literal: line }])
+      continue
+    }
+    if (inFence) {
+      lines.push([{ literal: line }])
+      continue
+    }
+    // A table row: each cell is translated on its own, the pipes kept
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      const cells = line.split('|')
+      lines.push(cells.flatMap((cell, i) => (i ? [{ literal: '|' }, prose(cell)] : [prose(cell)])))
+      continue
+    }
+    const prefix = line.match(PREFIX)[0]
+    lines.push([{ literal: prefix }, prose(line.slice(prefix.length))])
+  }
+
+  const rebuild = translated => {
+    const parts = lines.flat().filter(p => !('literal' in p))
+    if (parts.some(p => typeof translated[p.segment] !== 'string' || !keepsMask(translated[p.segment], p.kept))) return null
+    return lines
+      .map(line => line
+        .map(p => ('literal' in p ? p.literal : p.lead + translated[p.segment].replace(PLACEHOLDER, (_, i) => p.kept[Number(i)]).trim() + p.trail))
+        .join(''))
+      .join('\n')
+  }
+
+  return { segments, rebuild }
+}

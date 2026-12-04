@@ -66,6 +66,7 @@
   </span>
   <label>מודל <select id="ask-engine"></select></label>
   <label><input type="checkbox" id="auto"> תרגום אוטומטי</label>
+  <select id="mirror-mode" aria-label="Mirror mode"><option value="fast">Fast</option><option value="smart">Smart</option></select>
   <label>מנוע <select id="smart-engine"></select></label>
   <button id="new-chat">שיחה חדשה</button>
 </header>
@@ -195,6 +196,14 @@ $('scope-full').onclick = () => setScope('full', true)
 $('ask-engine').onchange = e => { save({ askEngine: e.target.value }); showScope() }
 $('auto').onchange = e => save({ autoTranslate: e.target.checked })
 $('smart-engine').onchange = e => save({ smartEngine: e.target.value })
+$('mirror-mode').onchange = e => save({ mirrorMode: e.target.value })
+// Fast is disabled, with its reason and fix as the tooltip, while it can't run here.
+function showFast(fast) {
+  const option = $('mirror-mode').querySelector('[value=fast]')
+  option.disabled = fast.state !== 'ready'
+  option.title = fast.state === 'disabled' ? `${fast.reason} ${fast.fix}` : fast.state === 'checking' ? 'Checking on-device translation…' : ''
+  $('mirror-mode').title = option.title
+}
 $('new-chat').onclick = () => post('/reset', {})
 const ask = async q => {
   if (!q.trim()) return false
@@ -216,6 +225,8 @@ events.addEventListener('snapshot', e => {
   const s = JSON.parse(e.data)
   settings = s.settings
   $('auto').checked = !!settings.autoTranslate
+  $('mirror-mode').value = settings.mirrorMode
+  showFast(s.fast)
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
   engines = s.engines
   fillEngines()
@@ -227,6 +238,7 @@ events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner('�
 events.onopen = () => { if ($('banner').textContent.startsWith('החיבור')) banner('') }
 events.addEventListener('msg', e => draw(JSON.parse(e.data)))
 events.addEventListener('block', e => drawBlock(JSON.parse(e.data)))
+events.addEventListener('fast', e => showFast(JSON.parse(e.data)))
 </script>
 </body>
 </html>

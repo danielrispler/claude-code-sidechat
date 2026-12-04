@@ -7,7 +7,7 @@ import http from 'node:http'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { startFakeOpenAI } from './fake-openai.mjs'
-import { configDir, launchCommands, writePrivateFile } from '../server/platform.mjs'
+import { configDir, launchCommands, macosVersion, writePrivateFile } from '../server/platform.mjs'
 
 const api = await startFakeOpenAI()
 test.after(() => api.close())
@@ -32,7 +32,9 @@ function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, 
     writeFileSync(join(config, 'keys.json'), JSON.stringify({ test: 'test-key', strict: 'test-key', quiet: 'test-key', tiny: 'test-key' }))
   }
   const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER, '--session', 'test-session'], {
-    env: { ...process.env, SIDECHAT_TMP: tmp, SIDECHAT_CONFIG: config, ...env },
+    // Not a Mac unless a test says so, so no test builds the real Apple helper.
+    // An `undefined` in `env` removes that variable.
+    env: Object.fromEntries(Object.entries({ ...process.env, SIDECHAT_TMP: tmp, SIDECHAT_CONFIG: config, SIDECHAT_MACOS_VERSION: 'none', ...env }).filter(([, v]) => v !== undefined)),
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   return new Promise(resolve => {
@@ -270,7 +272,7 @@ const prompt = (uuid, text) => ({ kind: 'prompt', uuid, index: 0, text })
 const reply = (uuid, text) => ({ kind: 'reply', uuid, index: 0, text })
 
 test('auto-mirror translates each live reply block once; the opening load and a re-sent buffer never translate again, and a reload keeps translations', async () => {
-  const s = await start({ settings: { smartEngine: 'test' } })
+  const s = await start({ settings: { smartEngine: 'test', mirrorMode: 'smart' } })
   try {
     const win = await openWindow(s)
     await post(s, '/settings', { autoTranslate: true })
@@ -498,4 +500,145 @@ test('a helper that exits takes its grandchildren with it, while the server runs
     assert.ok(await waitFor(() => !isAlive(s.tree.grandchild)), 'the grandchild of an exited helper is killed')
     assert.ok(isAlive(s.pid), 'the server keeps running')
   } finally { s.parent.kill('SIGKILL'); try { process.kill(s.tree.grandchild, 'SIGKILL') } catch {} }
+})
+
+// ---- Fast: the Apple helper ------------------------------------------------
+const STUB_APPLE = join(here, 'stub-apple.mjs')
+// An eligible Mac whose helper is the stub; `log` collects the stub's starts and requests.
+const appleEnv = (extra = {}) => {
+  const log = join(mkdtempSync(join(tmpdir(), 'sidechat-apple-')), 'apple.log')
+  return { log, env: { SIDECHAT_MACOS_VERSION: '26.0', SIDECHAT_XCODE_SELECT: 'ok', SIDECHAT_APPLE_HELPER: STUB_APPLE, STUB_APPLE_LOG: log, ...extra } }
+}
+const stubLog = log => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [])
+// Fast as the window sees it, once the eligibility check has settled.
+async function settledFast(s) {
+  let fast
+  await waitFor(async () => (fast = (await snapshotOf(s)).fast).state !== 'checking')
+  return fast
+}
+
+test('each Fast eligibility failure disables Fast with its own reason and fix, checked in order', async () => {
+  const cases = [
+    { env: { SIDECHAT_MACOS_VERSION: 'none' }, reason: /macOS 26/, fix: /Smart/, helperStarts: 0 },
+    { env: { SIDECHAT_MACOS_VERSION: '15.4' }, reason: /macOS 26\.0 or later.*15\.4/, fix: /Update macOS/, helperStarts: 0 },
+    // A Mac without the tools: the helper is never built or started, so no install dialog.
+    { env: { SIDECHAT_XCODE_SELECT: 'missing' }, reason: /Command Line Tools/, fix: /xcode-select --install/, helperStarts: 0 },
+    { env: { STUB_APPLE_STATUS: 'supported' }, reason: /pack isn't downloaded/, fix: /System Settings/, helperStarts: 1 },
+    { env: { STUB_APPLE_STATUS: 'unsupported' }, reason: /doesn't support/, fix: /Smart/, helperStarts: 1 },
+  ]
+  for (const c of cases) {
+    const { log, env } = appleEnv(c.env)
+    const s = await start({ env })
+    try {
+      const fast = await settledFast(s)
+      assert.equal(fast.state, 'disabled', JSON.stringify(c.env))
+      assert.match(fast.reason, c.reason)
+      assert.match(fast.fix, c.fix)
+      assert.equal(stubLog(log).filter(l => l.startsWith('start')).length, c.helperStarts, `helper starts for ${JSON.stringify(c.env)}`)
+    } finally { s.parent.kill('SIGKILL') }
+  }
+  const { env } = appleEnv()
+  const s = await start({ env })
+  try { assert.deepEqual(await settledFast(s), { state: 'ready' }) } finally { s.parent.kill('SIGKILL') }
+})
+
+// A live reply block on the Fast mirror, as the open window sees it once it settles.
+async function fastBlock(s, win, text, uuid = 'r1', ms = 6000) {
+  await post(s, '/mirror', { session: 'test-session', blocks: [reply(uuid, text)] })
+  let block
+  await waitFor(() => (block = win.frames().filter(f => f.event === 'block' && f.data.uuid === uuid && !f.data.isTranslating && (f.data.translation !== undefined || f.data.fallback)).at(-1)?.data), ms)
+  return block
+}
+const REPLY = 'Fixed in `server.mjs` and src/apple.mjs, see https://example.com/a and ~/notes.\n\n```js\nconst x = 1\n```'
+
+test('Fast translates prose on device, keeping code, inline code, URLs and paths intact, at no cost', async () => {
+  const { log, env } = appleEnv()
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(s)
+    const before = api.requests.length
+    const block = await fastBlock(s, win, REPLY)
+    assert.equal(block.translation, 'FIXED IN `server.mjs` AND src/apple.mjs, SEE https://example.com/a AND ~/notes.\n\n```js\nconst x = 1\n```')
+    assert.equal(block.meta.claudeQuota, 0)
+    assert.match(block.meta.engine, /Apple/)
+    assert.equal(api.requests.length, before, 'no paid call')
+    assert.ok(!s.lines.some(l => l.type === 'haiku' || l.type === 'fork'), 'no Claude call')
+    assert.ok(stubLog(log).includes('translate en>he'))
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('a masked span lost by Fast shows the block in English with Retry with Smart, spending nothing', async () => {
+  const { env } = appleEnv({ STUB_APPLE_MODE: 'drop-mask' })
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(s)
+    const before = api.requests.length
+    const block = await fastBlock(s, win, REPLY)
+    assert.equal(block.translation, undefined, 'no corrupted translation is shown')
+    assert.equal(block.text, REPLY, 'the English stays')
+    assert.equal(block.fallback.retry, 'smart')
+    assert.match(block.fallback.reason, /masked/)
+    assert.equal(block.meta.claudeQuota, 0)
+    assert.equal(api.requests.length, before, 'no paid call')
+    assert.ok(!s.lines.some(l => l.type === 'haiku' || l.type === 'fork'), 'no fallback to a Claude model')
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+const helperPids = log => stubLog(log).filter(l => l.startsWith('start')).map(l => Number(l.split(' ')[1]))
+
+test('the Apple helper restarts after a crash, stops when idle and dies with the server', async () => {
+  const { log, env } = appleEnv({ STUB_APPLE_MODE: 'crash-first', SIDECHAT_APPLE_IDLE_MS: '1500' })
+  const s = await start({ settings: { autoTranslate: true }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(s)
+    // The first helper dies under the request; a new one takes it over.
+    const block = await fastBlock(s, win, 'Hello there.')
+    assert.equal(block.translation, 'HELLO THERE.')
+    const [first, second] = helperPids(log)
+    assert.ok(second, 'a second helper started')
+    assert.ok(!isAlive(first))
+    // One process serves the next block too.
+    assert.equal((await fastBlock(s, win, 'Again.', 'r2')).translation, 'AGAIN.')
+    assert.equal(helperPids(log).length, 2, 'the helper is long-lived')
+    assert.ok(await waitFor(() => !isAlive(second), 6000), 'an idle helper stops')
+    assert.equal((await fastBlock(s, win, 'Later.', 'r3')).translation, 'LATER.', 'and starts again on the next use')
+    const third = helperPids(log)[2]
+    assert.ok(isAlive(third))
+    await post(s, '/shutdown')
+    assert.ok(await waitFor(() => !isAlive(third)), 'the helper dies with the server')
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+// The real helper: built with swiftc and run on this Mac. Eligible Macs only.
+const realMac = process.platform === 'darwin' && Number((await macosVersion())?.split('.')[0]) >= 26
+test('smoke: the real Apple helper compiles and translates a sentence', { skip: !realMac && 'needs macOS 26 or later', timeout: 360_000 }, async t => {
+  const s = await start({ settings: { autoTranslate: true }, env: { SIDECHAT_MACOS_VERSION: undefined } })
+  const win = await openWindow(s)
+  try {
+    let fast
+    await waitFor(async () => (fast = (await snapshotOf(s)).fast).state !== 'checking', 330_000)
+    if (fast.state !== 'ready') { t.skip(`Fast is disabled here: ${fast.reason}`); return }
+    const block = await fastBlock(s, win, 'The tests pass now, and `server.mjs` is unchanged.', 'r1', 60_000)
+    assert.match(block.translation, /[֐-׿]/, 'Hebrew came back')
+    assert.match(block.translation, /`server\.mjs`/)
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('while Fast is disabled the Fast mirror leaves blocks in English and never falls back to another engine', async () => {
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true } })
+  const win = await openWindow(s)
+  try {
+    assert.equal((await settledFast(s)).state, 'disabled')
+    assert.equal(win.snapshot().settings.mirrorMode, 'fast', 'Fast is the default mirror')
+    const before = api.requests.length
+    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Hello.')] })
+    await new Promise(r => setTimeout(r, 500))
+    const blocks = win.frames().filter(f => f.event === 'block').map(f => f.data)
+    assert.ok(blocks.length && blocks.every(b => b.translation === undefined && !b.isTranslating))
+    assert.equal(api.requests.length, before, 'no paid call')
+    assert.ok(!s.lines.some(l => l.type === 'haiku' || l.type === 'fork'), 'no Claude call')
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
