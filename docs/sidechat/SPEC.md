@@ -1,6 +1,6 @@
-# margin: a side window for reading and questioning a live Claude Code session in your own language
+# sidechat: a side window for reading and questioning a live Claude Code session in your own language
 
-Status: v1 spec, revision 3 (2026-12-04): the 15 findings of the first independent review and the 12 of the second are applied. margin is a standalone plugin in its own repo, which grows from the `he-sidecar` prototype (dsh PR #44). Background: [landscape-research.md](research/landscape-research.md), [research.md](research/research.md), [translation-research.md](research/translation-research.md). Terms: [GLOSSARY.md](GLOSSARY.md).
+Status: v1 spec, revision 3 (2026-12-04): the 15 findings of the first independent review and the 12 of the second are applied. The plugin is `sidechat`, in its own repo `claude-code-sidechat`, and grows from the `he-sidecar` prototype (dsh PR #44). Background: [landscape-research.md](research/landscape-research.md), [research.md](research/research.md), [translation-research.md](research/translation-research.md). Terms: [GLOSSARY.md](GLOSSARY.md).
 
 ## Problem Statement
 
@@ -14,7 +14,7 @@ Nothing combines a live mirror, proper RTL, follow-up Q&A that stays out of the 
 
 ## Solution
 
-`/margin` opens a side window in the browser for the current session, on macOS, Linux or Windows. The window has two first-class jobs:
+`/sidechat` opens a side window in the browser for the current session, on macOS, Linux or Windows. The window has two first-class jobs:
 
 - **Mirror**: every turn, rendered in the developer's target language and style, in the order it happened: the prompt, Claude's reply, tool steps and AskUserQuestion prompts.
 - **Ask**: a side chat in the target language about the session, answered with the session's live context, that never enters the main session. When the answer needs files Claude hasn't read, **Investigate in repo** runs a read-only, restricted copy of the session.
@@ -24,11 +24,11 @@ It works out of the box with no extra key: Apple on-device translation on suppor
 ## User Stories
 
 Setup and window
-1. As a developer, I want to run `/margin` and get a side window for this session, so that I can read and ask without leaving Claude Code.
-2. As a developer on macOS, Linux or Windows, I want the window to open as an app-style window when Chrome or Edge is installed and in my default browser otherwise, so that margin works on any machine.
+1. As a developer, I want to run `/sidechat` and get a side window for this session, so that I can read and ask without leaving Claude Code.
+2. As a developer on macOS, Linux or Windows, I want the window to open as an app-style window when Chrome or Edge is installed and in my default browser otherwise, so that sidechat works on any machine.
 3. As a developer running several sessions, I want each window's title to show the repo and current branch, so that I can tell the windows apart.
-4. As a developer, I want `/margin new` to start a fresh Ask thread while keeping the mirror, so that an old line of questioning doesn't steer new answers and I don't lose what I've read.
-5. As a developer, I want margin to need no API key on first run, so that I can try it in under a minute.
+4. As a developer, I want `/sidechat new` to start a fresh Ask thread while keeping the mirror, so that an old line of questioning doesn't steer new answers and I don't lose what I've read.
+5. As a developer, I want sidechat to need no API key on first run, so that I can try it in under a minute.
 6. As a developer, I want the window and every helper process to shut down with its session, so that nothing keeps running after I quit.
 7. As a developer, I want my choices (language, style, engines) remembered across sessions, so that every new window starts the way I like it.
 
@@ -51,13 +51,13 @@ Mirror
 21. As a developer, I want a Fast / Smart toggle in the header, and switching to Smart to re-translate the latest turn, so that one click fixes mangled jargon.
 22. As a developer whose Mac, OS or language doesn't support on-device translation, I want Fast disabled with the exact reason and how to fix it, so that I'm never shown a toggle that secretly does something else.
 23. As a developer, I want a block whose translation broke code or formatting shown in English with a retry button ("Retry with Smart" after Fast, "Retry" after Smart), so that I never get corrupted code and never spend quota unasked.
-24. As a developer opening margin mid-session, I want earlier turns listed in English with a per-turn "Translate" action, and only new turns translated automatically, so that opening the window doesn't trigger a burst of translation calls.
+24. As a developer opening sidechat mid-session, I want earlier turns listed in English with a per-turn "Translate" action, and only new turns translated automatically, so that opening the window doesn't trigger a burst of translation calls.
 25. As a developer, I want auto-mirror on by default only when it costs nothing, and an explicit opt-in when it would spend Claude quota or a paid key, so that the mirror never burns quota silently.
 
 Ask
 26. As a developer, I want to ask a question in my language and get an answer based on the live session, so that I understand what Claude is doing.
 27. As a developer, I want my questions and answers never to enter the main session's context, so that Claude's work is unaffected.
-28. As a developer asking before the first turn has finished, I want a working answer anyway, so that margin doesn't fail at the start of a session.
+28. As a developer asking before the first turn has finished, I want a working answer anyway, so that sidechat doesn't fail at the start of a session.
 29. As a developer, I want each answer's footer to show the engine, latency, tokens (when the provider reports them) and whether Claude quota was used, so that I know what each answer cost.
 30. As a developer, I want a Cancel button on a running answer, so that a slow or wrong question doesn't block the next one.
 31. As a developer, I want an "Investigate in repo" button that lets the answer read files, so that I can ask about code Claude hasn't opened yet.
@@ -70,7 +70,7 @@ Engines and quota
 36. As a developer, I want to plug in any OpenAI-compatible endpoint (OpenAI, Gemini, OpenRouter, a local Ollama with no key), so that I can use the model and billing I already have.
 37. As a developer, I want to use a local CLI I already use (`agy`, `gemini-cli`, `codex`…) for questions, so that I can ask on a quota other than Claude's.
 38. As a developer enabling a CLI engine, I want a clear notice that it runs with that CLI's own permissions and only for questions I type, so that I know what I'm opting into.
-39. As a developer, I want a warning when margin's Claude usage approaches the mod token budget, and a clear message with a one-click engine switch if it's hit, so that I can keep going.
+39. As a developer, I want a warning when sidechat's Claude usage approaches the mod token budget, and a clear message with a one-click engine switch if it's hit, so that I can keep going.
 40. As a developer, I want to choose the Ask engine and the Smart mirror engine separately, so that I can use a cheap engine for translation and a strong one for answers.
 41. As a developer adding a Gemini key, I want a warning that free-tier keys may let Google use the content, so that I don't send private code for training by accident.
 
@@ -79,13 +79,13 @@ Engines and quota
 ### Shape and lifecycle
 
 - **Two processes**, as in the prototype:
-  - The **mod** registers the `/margin` command, feeds the server session events, and runs Claude calls.
+  - The **mod** registers the `/sidechat` command, feeds the server session events, and runs Claude calls.
   - The **local node server** serves the window, streams over SSE, and runs non-Claude engines and helper processes.
 
   One server and one window per session in v1. Command output is display-only, so it never enters a request.
-- **One command**: `/margin` with an argument hint of `[new]`. `new` resets the Ask thread.
+- **One command**: `/sidechat` with an argument hint of `[new]`. `new` resets the Ask thread.
   - When no window is connected, the bare command asks the server for a fresh launch code and opens a window.
-  - When a window is already connected, it opens nothing and prints a display-only note: "margin window is already open: <url>". It never opens a duplicate window, and it never runs silently.
+  - When a window is already connected, it opens nothing and prints a display-only note: "sidechat window is already open: <url>". It never opens a duplicate window, and it never runs silently.
 - **The server receives the session id and working directory at startup.** The mod pushes updated values if the session id changes (for example after `/clear`). On a change, the server:
   - resets its transcript buffer and mirror turns
   - inserts a "new session" divider in the Ask thread
@@ -107,7 +107,7 @@ One small module owns every OS-specific choice, and nothing else in the code bra
 | App window | Chrome via `open -na … --app` (run only when no window is connected) | `google-chrome` / `chromium` with `--app` | `chrome.exe` or `msedge.exe` launched directly from their known install paths with `--app`, without `cmd` |
 | Fallback | `open <url>` | `xdg-open <url>` | `cmd /c start "" <url>` (`start` is built into `cmd.exe`; the empty title is required, and the launch URL never contains `&`) |
 | Process-tree kill | own process group, `SIGTERM` to the group, then `SIGKILL` after a short grace | same as macOS | `taskkill /PID <pid> /T /F` |
-| Config dir | `~/.config/margin` | `$XDG_CONFIG_HOME/margin` or `~/.config/margin` | `%APPDATA%\margin` |
+| Config dir | `~/.config/sidechat` | `$XDG_CONFIG_HOME/sidechat` or `~/.config/sidechat` | `%APPDATA%\sidechat` |
 | Temp and scratch dirs | `os.tmpdir()` | `os.tmpdir()` | `os.tmpdir()` |
 | Key file protection | mode 0600 | mode 0600 | user profile ACL (documented caveat: no chmod) |
 
@@ -120,7 +120,7 @@ The server keeps two separate stores:
 - **Mirror turns**: each turn holds a prompt divider, then items in chronological order: reply blocks, tool-step groups and AskUserQuestion cards.
 - **Ask thread**: each item is a question or an answer; Investigate exchanges are Ask items with an `investigate` marker.
 
-`/margin new` clears only the Ask thread.
+`/sidechat new` clears only the Ask thread.
 
 **Settings**: `language` (a code or free text), `style` (`as-written` | `explain-simply`), `mirrorMode` (`fast` | `smart`), `smartEngine`, `askEngine`, `autoMirror`, plus engine profiles. They are saved in `settings.json` in the config dir.
 
@@ -175,7 +175,7 @@ Two interfaces, because a chat model and a translator are different things.
 - an optional label
 
 The rules:
-- **How it runs**: the server spawns it with direct arguments (no shell) from an empty scratch directory inside the margin temp dir, never the repo, with a timeout.
+- **How it runs**: the server spawns it with direct arguments (no shell) from an empty scratch directory inside the sidechat temp dir, never the repo, with a timeout.
 - **What it receives**: the system instruction, context and question as one combined prompt, with NUL bytes stripped.
 - **Argument length cap**: a `{prompt}` passed as an argument must fit the OS limit, measured in bytes and minus headroom for the rest of the command line. The limits:
   - Windows caps the whole command line at 32,767 characters (`CreateProcessW` docs).
@@ -220,7 +220,7 @@ The rules:
   - Tool uses and their results become a collapsed step group between the blocks around them.
 - **AskUserQuestion**: read from the assistant's tool use named `AskUserQuestion` in the same stream, not from UI redraw events. The card is marked answered when the matching tool result arrives. It is read-only: you answer in the terminal.
 - **Mod-side buffer**: the mod keeps the filtered append-event stream from session start, whether or not a server is running. Each item carries the message id, block index and content that the append events provide. The prototype's session message list has no message ids or block indices, so it can't be used to match blocks.
-- **Opening mid-session**: when `/margin` opens, the mod sends its buffer. Those turns render untranslated, with a per-turn "Translate" action. Auto-mirror translates only turns that arrive after the window opened. If the mod was loaded after the session started (so its buffer misses the early turns), those turns come from the session message list as untranslated, read-only history, with no dedup keys.
+- **Opening mid-session**: when `/sidechat` opens, the mod sends its buffer. Those turns render untranslated, with a per-turn "Translate" action. Auto-mirror translates only turns that arrive after the window opened. If the mod was loaded after the session started (so its buffer misses the early turns), those turns come from the session message list as untranslated, read-only history, with no dedup keys.
 - **Deduplication**: every buffered block is keyed by session, message id, block index and a hash of its content. The opening load and live events never translate the same block twice. A reload or a re-sent buffer merges without overwriting blocks already translated.
 - **Cache lifetime**: translations are cached in the server's memory by block key and settings. They survive window reloads and are gone when the server exits. Nothing from the transcript is written to disk.
 - **Auto-mirror default**: on when the active mirror path is free (Apple, or English pass-through), and off otherwise. Turning it on when it would spend Claude quota or a paid key shows that cost on the toggle. The mirror runs only while a window is open.
@@ -253,13 +253,13 @@ The rules:
 
 ### Budget
 
-- The mod adds up the Claude tokens margin spends from each mod call's reported usage.
+- The mod adds up the Claude tokens sidechat spends from each mod call's reported usage.
 - It warns in the header at 80% of the mod budget. When a call fails on the budget, it shows a message with a one-click engine switch.
 - The 2M figure, and whether cache reads count toward it, come from aside's measurement on 2.1.270 (landscape §3.2) and are re-checked in the spike. If they differ, only the constants change.
 
 ### Window, direction and security
 
-- **Title**: `margin · <repo> · <branch>`. The branch is read with `git rev-parse --abbrev-ref HEAD` at startup and after each finished turn. On a detached HEAD it shows the short commit hash, and outside a git repo the branch part is left out.
+- **Title**: `sidechat · <repo> · <branch>`. The branch is read with `git rev-parse --abbrev-ref HEAD` at startup and after each finished turn. On a detached HEAD it shows the short commit hash, and outside a git repo the branch part is left out.
 - **Direction**:
   - The target language is normalized from codes or names, native or English, to a code.
   - RTL applies to `he` (and `iw`), `ar`, `fa`, `ur`, `yi`, `ps`, `sd`, `dv` and `ckb`.
@@ -270,8 +270,8 @@ The rules:
 - **Interface language**: English in v1, with every string in one table.
 - **Auth: two separate channels.**
   - **Mod to server**: a per-server secret that the server prints on its stdout at startup, read only by the mod and never given to a browser. The mod sends it as a header on every call (transcript, session events, model results, reset, shutdown, launch codes). These calls need no cookie or `Origin`.
-  - **Browser to server**: every `/margin` that opens a window first asks the server, over the mod channel, to mint a fresh launch code: single-use, expiring within a minute, and invalid once exchanged. The window loads `/?code=<code>`. The server answers with a 200 that sets the cookie, and the page then cleans its own address with `history.replaceState`. That avoids redirect-time cookie handling differences between browsers.
-  - **The cookie**: named per port (`margin_<port>`), because cookies are shared across all ports of a host (RFC 6265 §1), so concurrent sessions on `127.0.0.1` never overwrite each other. It is HttpOnly, SameSite=Lax, a session cookie, and never `Secure` (the server is plain-HTTP loopback).
+  - **Browser to server**: every `/sidechat` that opens a window first asks the server, over the mod channel, to mint a fresh launch code: single-use, expiring within a minute, and invalid once exchanged. The window loads `/?code=<code>`. The server answers with a 200 that sets the cookie, and the page then cleans its own address with `history.replaceState`. That avoids redirect-time cookie handling differences between browsers.
+  - **The cookie**: named per port (`sidechat_<port>`), because cookies are shared across all ports of a host (RFC 6265 §1), so concurrent sessions on `127.0.0.1` never overwrite each other. It is HttpOnly, SameSite=Lax, a session cookie, and never `Secure` (the server is plain-HTTP loopback).
   - **Browser requests**: SSE authenticates by cookie. POSTs need the cookie plus a matching `Origin`, falling back to `Sec-Fetch-Site: same-origin` when `Origin` is absent. The `Host` check stays.
   - **What this does and doesn't hide**: the launch code may remain visible in the browser's process arguments or history, but it is inert after one use or a minute. Nothing reusable is ever in a URL.
   - The page is served with a strict Content-Security-Policy, and all rendered markdown is sanitized.
@@ -285,7 +285,7 @@ The rules:
 
 ## Testing Decisions
 
-**What makes a good test**: it drives margin through an outer interface and asserts on what a user would see (SSE events, saved settings, files on disk, process lifecycle, DOM output), never on internal functions.
+**What makes a good test**: it drives sidechat through an outer interface and asserts on what a user would see (SSE events, saved settings, files on disk, process lifecycle, DOM output), never on internal functions.
 
 **Seam 1, primary: the server's HTTP + SSE interface.** This extends the prototype's server tests. Engines are replaced at their boundary:
 - a fake OpenAI-compatible server
@@ -300,7 +300,7 @@ Cases:
   - Fast disabled with the right reason per eligibility failure
   - a lost masked span or changed code block shows English with Retry
   - translation cache hit on reload; no double translation between the opening load and live events
-  - `/margin new` keeps the mirror
+  - `/sidechat new` keeps the mirror
   - auto-mirror default follows cost
   - nothing-to-fork falls back to Haiku
 - OpenAI-compatible:
@@ -324,7 +324,7 @@ Cases:
 - Process trees: a stub child that spawns a grandchild leaves no survivor after a cancel, a cap, `/shutdown` or the parent's pipe closing.
 - Security:
   - browser requests without a cookie, a wrong `Origin` or a foreign `Host` are refused, and mod requests without the mod secret are refused
-  - every launch code works once and expires; a second `/margin` mints a new one
+  - every launch code works once and expires; a second `/sidechat` mints a new one
   - two servers running at once keep separate cookies, and reopening a window works for each
   - keys never appear in snapshots or logs
   - the key file is protected
@@ -335,7 +335,7 @@ Cases:
 
 **Seam 2: the mod via `claude plugin test`.** It checks that:
 - command output is display-only
-- `/margin` and `/margin new` are parsed, and `/margin` with a window already connected prints the "already open" note without launching anything
+- `/sidechat` and `/sidechat new` are parsed, and `/sidechat` with a window already connected prints the "already open" note without launching anything
 - append-event filtering drops subagent, thinking, attachment and hook rows
 - AskUserQuestion is forwarded and marked answered
 - the nothing-to-fork fallback works
@@ -374,4 +374,4 @@ Cases:
   - the minimum macOS for headless Apple translation
   - Apple quality on real dev text (the 20-turn check)
   - Gemini's OpenAI-compatible endpoint and model ids, confirmed at the first live run
-- **Repo**: margin lives in its own repo with its own marketplace file and CI. The dsh repo removes the `he-sidecar` plugin and links margin from its README. The research notes move with the spec into the margin repo.
+- **Repo**: the plugin lives in its own repo, `claude-code-sidechat`, with its own marketplace file and CI. The dsh repo removes the `he-sidecar` plugin and links sidechat from its README. The research notes move with the spec into the sidechat repo.

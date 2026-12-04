@@ -1,6 +1,6 @@
-# margin glossary
+# sidechat glossary
 
-**Main session**: the Claude Code session the developer is working in. margin only reads it and never adds to its context.
+**Main session**: the Claude Code session the developer is working in. sidechat only reads it and never adds to its context.
 
 **Mirror**: the window's running view of the main session, rendered in the target language and style.
 
