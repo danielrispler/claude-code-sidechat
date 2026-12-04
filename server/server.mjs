@@ -154,25 +154,21 @@ const snapshot = () => ({ chat, mirror, engines, settings, usage })
 setInterval(() => send('ping', {}), 15_000).unref()
 
 // ---- engines -------------------------------------------------------------
-const claudeQuotaOf = u => u ? ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].reduce((sum, k) => sum + (u[k] ?? 0), 0) : undefined
+const USAGE_KEYS = { in: 'input_tokens', out: 'output_tokens', cached: 'cache_read_input_tokens', written: 'cache_creation_input_tokens' }
+const tokensOf = u => u ? Object.fromEntries(Object.entries(USAGE_KEYS).map(([k, key]) => [k, u[key] ?? 0])) : undefined
+const claudeQuotaOf = u => u ? Object.values(tokensOf(u)).reduce((a, b) => a + b, 0) : undefined
 
 // Asks the mod to run a Claude call; it answers on POST /model-result.
 // Resolves { text, tokens?, claudeQuota? }; rejects with the mod's `reason`.
 // The mod can't abort its call, so an aborted `signal` only settles it here, at once.
-const runClaude = (kind, prompt, system, signal) =>
+const runClaude = (kind, { prompt, system, signal }) =>
   new Promise((resolve, reject) => {
     const id = randomUUID()
     const finish = r => {
       if (!pendingModel.delete(id)) return
       signal?.removeEventListener('abort', cancel)
       if (!r.ok) { reject(Object.assign(new Error(r.reason ?? r.error ?? 'failed'), { reason: r.reason })); return }
-      const u = r.usage
-      const n = k => u?.[k] ?? 0
-      resolve({
-        text: r.text,
-        tokens: u ? { in: n('input_tokens'), out: n('output_tokens'), cached: n('cache_read_input_tokens'), written: n('cache_creation_input_tokens') } : undefined,
-        claudeQuota: claudeQuotaOf(u),
-      })
+      resolve({ text: r.text, tokens: tokensOf(r.usage), claudeQuota: claudeQuotaOf(r.usage) })
     }
     const cancel = () => finish({ ok: false, error: 'cancelled' })
     if (signal?.aborted) { reject(new Error('cancelled')); return }
@@ -187,10 +183,7 @@ const runClaude = (kind, prompt, system, signal) =>
 function receiveModelResult(r) {
   if (!unreported.delete(r.id)) return
   const spent = claudeQuotaOf(r.ok ? r.usage : undefined)
-  if (spent) {
-    usage = { claudeQuota: usage.claudeQuota + spent }
-    send('usage', usage)
-  }
+  if (spent) usage = { claudeQuota: usage.claudeQuota + spent }
   pendingModel.get(r.id)?.(r)
 }
 
@@ -210,16 +203,16 @@ async function chatWith(id, { system, messages: list, onChunk, signal }) {
     r = { ...(await chatCompletion({ ...p, key, system, messages: list, onChunk, signal, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
   } else if (p.type === 'claude-fork') {
     // No system instruction: one would break the fork's cache, so it leads the prompt.
-    r = await runClaude('fork', [system, asPrompt(list)].filter(Boolean).join('\n\n'), undefined, signal)
+    r = await runClaude('fork', { prompt: [system, asPrompt(list)].filter(Boolean).join('\n\n'), signal })
   } else {
-    r = await runClaude('haiku', asPrompt(list), system, signal)
+    r = await runClaude('haiku', { prompt: asPrompt(list), system, signal })
   }
   return { text: r.text, footer: { engine: p.label, latencyMs: Date.now() - started, tokens: r.tokens, claudeQuota: r.claudeQuota } }
 }
 
 // Fills `msg` from `run`, streaming when the engine streams; `emit` shows each change.
 // A cancelled answer keeps what streamed before Cancel.
-async function answerInto(msg, id, run, emit = upsert, signal) {
+async function answerInto(msg, id, run, { emit = upsert, signal } = {}) {
   const started = Date.now()
   try {
     const r = await run(piece => { msg.text += piece; emit({ ...msg }) })
@@ -273,7 +266,7 @@ async function ask({ question, scope, engine: id }) {
         // Before the session's first turn there is nothing to fork: Haiku reads the transcript instead.
         return chatWith('claude-haiku', { ...askRequest('claude-haiku', 'full', sideChat), onChunk, signal })
       }
-    }, upsert, signal)
+    }, { signal })
   } finally { running = undefined }
 }
 
@@ -315,7 +308,7 @@ function translate(block) {
       block.meta = m.meta
       showBlock(block)
     }
-    await answerInto({ text: '', done: false }, id, onChunk => chatWith(id, { system: MIRROR, messages: [{ role: 'user', content: block.text }], onChunk }), emit)
+    await answerInto({ text: '', done: false }, id, onChunk => chatWith(id, { system: MIRROR, messages: [{ role: 'user', content: block.text }], onChunk }), { emit })
   }).catch(err => log(`mirror failed: ${err}`))
 }
 

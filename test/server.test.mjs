@@ -54,8 +54,6 @@ function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, 
 }
 const post = (s, p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
 
-// Opens the window's event stream; `until(kind)` resolves the first finished
-// chat message of that kind, with the raw stream text seen so far.
 // The first event a new window gets: the server's snapshot.
 async function snapshotOf(s) {
   const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
@@ -64,6 +62,9 @@ async function snapshotOf(s) {
   return JSON.parse(new TextDecoder().decode(value).split('data: ')[1])
 }
 
+// Opens the window's event stream; `find(check)` resolves the first chat message
+// matching `check`, and `until(kind)` the first finished one of that kind, each
+// with the raw stream text seen so far.
 async function watch(s) {
   const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
   const decoder = new TextDecoder()
@@ -412,7 +413,7 @@ test('Cancel resolves a mod call at once; its late text is dropped and its usage
     assert.equal(msg.meta.isCancelled, true)
     const { msg: second } = await w.find(m => m.kind === 'answer' && m.done && m.id !== running.id, 'second answer')
     assert.equal(second.text, 'claude haiku answer')
-    assert.ok(Date.now() - started < 1400, 'the next question ran before the cancelled call came back')
+    assert.ok(Date.now() - started < 2500, 'the next question ran before the cancelled call came back')
     // The fake mod reports 107 Claude tokens per call: both calls count, the cancelled one too.
     assert.ok(await waitFor(async () => (await snapshotOf(s)).usage.claudeQuota === 214), 'the late usage is counted')
     const after = await snapshotOf(s)

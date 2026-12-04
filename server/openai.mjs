@@ -9,8 +9,8 @@ export const PRESETS = {
 }
 
 // Streams one answer, calling onChunk with each piece of text; aborting `signal`
-// ends the request at once. Resolves
-// { text, tokens? }; tokens stay undefined when the provider reports no usage.
+// ends the request at once. Resolves { text, tokens? }; tokens stay undefined
+// when the provider reports no usage.
 export async function chatCompletion({ baseUrl, model, key, system, messages, onChunk, signal, timeoutMs }) {
   if (!baseUrl) throw new Error('the profile has no base URL')
   if (!model) throw new Error('the profile has no model id')

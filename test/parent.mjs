@@ -22,7 +22,7 @@ child.stdout.on('data', d => {
   }
 })
 const answer = async m => {
-  if (m.prompt?.endsWith('SLOW')) await new Promise(r => setTimeout(r, 1500))
+  if (m.prompt?.endsWith('SLOW')) await new Promise(r => setTimeout(r, 3000))
   const result = m.type === 'fork' && process.env.SIDECHAT_FAKE_FORK === 'nothing-to-fork'
     ? { id: m.id, ok: false, reason: 'nothing-to-fork' }
     : { id: m.id, ok: true, text: `claude ${m.type} answer`, usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 } }
