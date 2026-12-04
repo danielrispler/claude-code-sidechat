@@ -1,4 +1,4 @@
-import type { ApiContentBlock, EngineInterface, Register, SessionAppendDoor, SessionAppendMessage } from 'claude-code'
+import type { ApiContentBlock, EngineInterface, Register, SessionAppendDoor, SessionAppendMessage, SessionMessage } from 'claude-code'
 
 // The mod starts a local node server (server/server.mjs) the first time /sidechat
 // runs, feeds it the session after each main turn, and runs the Claude-side
@@ -50,19 +50,23 @@ async function post($: EngineInterface, path: string, body: unknown) {
   })
 }
 
-async function pushTranscript($: EngineInterface, isTurnEnd: boolean) {
+// A row the person typed: user text, not a tool result.
+const isPrompt = (m: SessionMessage) => m.role === 'user' && m.text.trim() !== '' && !m.toolResults?.length
+
+async function pushTranscript($: EngineInterface) {
   if (!server) return
+  const session = await $.session.id()
   const messages = await $.session.messages()
   if ('deny' in messages) return
   const out: Msg[] = messages.map(m => ({
     role: m.role,
     text: m.text,
-    isPrompt: m.role === 'user' && m.text.trim() !== '' && !(m.toolResults?.length),
+    isPrompt: isPrompt(m),
     tools: m.toolUses.map(
       t => `tool ${t.tool} ${clip(JSON.stringify(t.input))}${t.text ? `\nresult${t.isError ? ' (error)' : ''}: ${clip(t.text)}` : ''}`,
     ),
   }))
-  await post($, '/transcript', { messages: out, isTurnEnd })
+  await post($, '/transcript', { session, messages: out })
 }
 
 const textOf = (blocks: ApiContentBlock[]) =>
@@ -94,8 +98,9 @@ function toBlocks(door: SessionAppendDoor, message: SessionAppendMessage, uuid: 
 }
 
 // Starts the buffer over when the session id changed (a /clear or a resume).
-async function currentSession($: EngineInterface) {
-  const id = await $.session.id()
+// `asked` is the id read when the row was appended, not when its turn in the queue came.
+async function currentSession(asked: Promise<string>) {
+  const id = await asked
   if (id !== bufferSession) {
     bufferSession = id
     buffer = []
@@ -105,8 +110,9 @@ async function currentSession($: EngineInterface) {
 }
 
 function record($: EngineInterface, uuid: string, blocks: Block[]) {
+  const asked = $.session.id()
   mirrorQueue = mirrorQueue.then(async () => {
-    const session = await currentSession($)
+    const session = await currentSession(asked)
     seen.add(uuid)
     if (!blocks.length) return
     buffer.push(...blocks)
@@ -122,7 +128,7 @@ async function earlierTurns($: EngineInterface): Promise<HistoryBlock[]> {
   const first = rows.findIndex(r => r.uuid !== undefined && seen.has(r.uuid))
   const early = first >= 0 ? rows.slice(0, first) : seen.size ? [] : rows
   return early.flatMap((m): HistoryBlock[] => {
-    if (m.role === 'user') return m.text.trim() && !m.toolResults?.length ? [{ kind: 'prompt', text: m.text }] : []
+    if (m.role === 'user') return isPrompt(m) ? [{ kind: 'prompt', text: m.text }] : []
     return [
       ...(m.text.trim() ? [{ kind: 'reply' as const, text: m.text }] : []),
       ...m.toolUses.map(t => ({ kind: 'tool' as const, text: `${t.tool} ${clip(JSON.stringify(t.input))}` })),
@@ -132,8 +138,9 @@ async function earlierTurns($: EngineInterface): Promise<HistoryBlock[]> {
 
 // The opening load: the whole buffer plus any earlier history, in order with live pushes.
 function sendOpening($: EngineInterface) {
+  const asked = $.session.id()
   mirrorQueue = mirrorQueue.then(async () => {
-    const session = await currentSession($)
+    const session = await currentSession(asked)
     await post($, '/mirror', { session, blocks: buffer, history: await earlierTurns($), isOpening: true })
   }).catch(err => $.ui.log(`sidechat: mirror load failed: ${err}`, { to: 'debug' }))
   return mirrorQueue
@@ -210,7 +217,7 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId === undefined) {
-      await pushTranscript($, true).catch(err => $.ui.log(`sidechat: transcript push failed: ${err}`, { to: 'debug' }))
+      await pushTranscript($).catch(err => $.ui.log(`sidechat: transcript push failed: ${err}`, { to: 'debug' }))
     }
     return done
   })
@@ -222,7 +229,7 @@ export const register: Register = on => {
     }
     const ready = await startServer($, await $.session.cwd())
     if (!ready) return shown('sidechat: the server did not start (is `node` on PATH?).')
-    await pushTranscript($, false)
+    await pushTranscript($)
     await sendOpening($)
     const url = `${ready.url}/?t=${ready.token}`
     const opened = await $.process.run(

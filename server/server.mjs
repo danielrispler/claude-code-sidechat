@@ -14,7 +14,7 @@ const arg = name => {
   const i = process.argv.indexOf(`--${name}`)
   return i > 0 ? process.argv[i + 1] : undefined
 }
-let SESSION = arg('session') ?? 'dev'
+let sessionId = arg('session') ?? 'dev'
 const PROJECT = (arg('cwd') ?? process.cwd()).split('/').filter(Boolean).at(-1) ?? ''
 const UI = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8')
 const TOKEN = randomBytes(16).toString('hex')
@@ -56,12 +56,10 @@ let chat = [] // the Ask thread: { id, kind: 'user'|'answer'|'divider', text, me
 // Mirror turns, kept apart from the Ask thread. `blocks` come from the mod's
 // buffer (POST /mirror), each keyed by session, row uuid, block index and a
 // hash of its content; `history` is earlier turns the buffer missed:
-// untranslated, read-only, with no keys.
+// untranslated, read-only, with no keys. A block's translation lives on the
+// block, in memory only: it survives window reloads and goes with the server.
 let mirror = { blocks: [], history: [] }
 let blockKeys = new Set()
-// Translations by block key and engine, in memory only: they survive window
-// reloads and go with the server.
-let translations = new Map()
 let settings = { autoTranslate: false, autoEngine: AUTO_DEFAULT, qaModel: QA_DEFAULT, scope: 'last' }
 try { settings = { ...settings, ...JSON.parse(readFileSync(PREFS, 'utf8')) } } catch {}
 let models = [] // [{ id, label, group }]
@@ -252,7 +250,7 @@ async function ask({ question, scope, model }) {
 // ---- mirror ----------------------------------------------------------------
 const blockKey = b => {
   const { uuid, index, ...content } = b
-  return `${SESSION}:${uuid}:${index}:${createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 16)}`
+  return `${sessionId}:${uuid}:${index}:${createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 16)}`
 }
 const showBlock = b => send('block', b)
 
@@ -260,7 +258,7 @@ const showBlock = b => send('block', b)
 // buffer never overwrites a translation or translates twice. Blocks of the
 // opening load, or that land while no window is open, stay untranslated.
 function receiveMirror({ session, blocks, history, isOpening }) {
-  if (typeof session === 'string' && session !== SESSION) newSession(session)
+  followSession(session)
   if (Array.isArray(history) && history.length) mirror.history = history
   for (const b of Array.isArray(blocks) ? blocks : []) {
     const key = blockKey(b)
@@ -276,15 +274,13 @@ function receiveMirror({ session, blocks, history, isOpening }) {
 function translate(block) {
   if (!settings.autoTranslate) return
   const engine = settings.autoEngine || AUTO_DEFAULT
-  const cacheKey = `${block.key}|${engine}`
-  const cached = translations.get(cacheKey)
-  if (cached) { block.translation = cached; showBlock(block); return }
   mirrorQueue = mirrorQueue.then(async () => {
     const emit = m => {
+      // A translation that outlives its session's mirror is dropped.
+      if (!mirror.blocks.includes(block)) return
       block.translation = m.text
       block.isTranslating = !m.done
       block.meta = m.meta
-      if (m.done && !m.isError) translations.set(cacheKey, m.text)
       showBlock(block)
     }
     const msg = { text: '', done: false }
@@ -293,15 +289,15 @@ function translate(block) {
   }).catch(err => log(`mirror failed: ${err}`))
 }
 
-// A new session id (a /clear or a resume): the transcript and mirror start
-// over, and the Ask thread gets a divider.
-function newSession(session) {
-  log(`session changed: ${SESSION} -> ${session}`)
-  SESSION = session
+// A new session id from the mod (a /clear or a resume): the transcript and
+// mirror start over, and the Ask thread gets a divider.
+function followSession(session) {
+  if (typeof session !== 'string' || session === sessionId) return
+  log(`session changed: ${sessionId} -> ${session}`)
+  sessionId = session
   messages = []
   mirror = { blocks: [], history: [] }
   blockKeys = new Set()
-  translations = new Map()
   chat.push({ id: randomUUID(), kind: 'divider', text: 'new session', done: true })
   send('snapshot', snapshot())
 }
@@ -329,7 +325,7 @@ const server = createServer(async (req, res) => {
   if (token !== TOKEN) { res.writeHead(403).end('forbidden'); return }
 
   if (req.method === 'GET' && url.pathname === '/') {
-    const title = escapeHtml(`${PROJECT} · ${SESSION.slice(0, 8)}`)
+    const title = escapeHtml(`${PROJECT} · ${sessionId.slice(0, 8)}`)
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
     res.end(UI.replace('__TITLE__', () => title))
     return
@@ -346,8 +342,9 @@ const server = createServer(async (req, res) => {
   const body = await readJson(req)
   switch (url.pathname) {
     case '/transcript':
+      followSession(body.session)
       if (Array.isArray(body.messages)) messages = body.messages
-      log(`transcript: ${messages.length} messages, isTurnEnd=${body.isTurnEnd}`)
+      log(`transcript: ${messages.length} messages`)
       break
     case '/mirror':
       receiveMirror(body)

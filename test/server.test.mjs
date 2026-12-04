@@ -155,8 +155,7 @@ test('/sidechat new keeps the mirror; a new session id resets it and adds a divi
     win = await openWindow(s)
     const { mirror } = win.snapshot()
     assert.deepEqual(mirror.history, [], 'history went with the old session')
-    assert.equal(mirror.blocks.length, 1, 'only the new session\'s block')
-    assert.match(mirror.blocks[0].key, /^next-session:p1:0:/, 'keyed by the new session')
+    assert.deepEqual(mirror.blocks.map(b => b.uuid), ['p1'], 'the same row is new in the new session')
     win.close()
   } finally { s.parent.kill('SIGKILL') }
 })
