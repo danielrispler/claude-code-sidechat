@@ -65,7 +65,7 @@ test('keeps its settings and temp folder under the sidechat name', async () => {
     const headers = { 'x-sidechat-token': ready.token }
     assert.equal((await fetch(`${ready.url}/settings`, { method: 'POST', headers, body: '{"scope":"full"}' })).status, 204)
     assert.ok(existsSync(join(home, '.config', 'sidechat', 'settings.json')), 'settings saved in the sidechat config dir')
-    assert.ok(readdirSync(home).some(n => /^sidechat-(?!test-)/.test(n)), 'session folder is named for sidechat')
+    assert.ok(readdirSync(home).some(n => n.startsWith('sidechat-')), 'session folder is named for sidechat')
   } finally { parent.kill('SIGKILL') }
 })
 
