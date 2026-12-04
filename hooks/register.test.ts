@@ -29,3 +29,30 @@ test('/sidechat [new] is the one command, and its answers never reach the main s
   expect(opened.isTextDisplayOnly).toBe(true)
   expect(spawns).toBe(1)
 })
+
+test('a fork with nothing to fork reports that reason to the server, so Ask can fall back', async ($, on) => {
+  const posted: { url: string; body: unknown }[] = []
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.messages', () => ({ value: [] }))
+  on('clock.sleep', () => new Promise(() => undefined))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
+  on('http.fetch', (_, e) => {
+    posted.push({ url: e.url, body: JSON.parse(String(e.init?.body ?? '{}')) })
+    return { value: { status: 204, ok: true, headers: {}, text: '' } }
+  })
+  on('model.fork', () => ({ value: { isAnswered: false, reason: 'nothing-to-fork' } }))
+  on('process.spawn', async function* () {
+    yield { stream: 'stdout', text: '{"type":"ready","url":"http://127.0.0.1:1","token":"t"}\n' }
+    yield { stream: 'stdout', text: '{"type":"fork","id":"call-1","prompt":"why?"}\n' }
+    await new Promise(() => undefined)
+    return { value: { code: 0, signal: null } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'sidechat', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  for (let i = 0; i < 50 && !posted.some(p => p.url.endsWith('/model-result')); i++) await new Promise(r => setTimeout(r, 10))
+  const result = posted.find(p => p.url.endsWith('/model-result'))
+  expect(result?.body).toEqual({ id: 'call-1', ok: false, reason: 'nothing-to-fork', error: 'nothing-to-fork' })
+})

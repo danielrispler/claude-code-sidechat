@@ -1,30 +1,46 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import http from 'node:http'
 import test from 'node:test'
-import { startFakeGemini } from './fake-gemini.mjs'
+import { startFakeOpenAI } from './fake-openai.mjs'
 
-const gemini = await startFakeGemini()
-test.after(() => gemini.close())
+const api = await startFakeOpenAI()
+test.after(() => api.close())
 
 const here = new URL('.', import.meta.url).pathname
 const SERVER = join(here, '..', 'server', 'server.mjs')
 
-function start(tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-'))) {
+// Engine profiles as the developer writes them in the config file.
+const PROFILES = {
+  test: { type: 'openai-compatible', label: 'Test API', baseUrl: api.url, model: 'test-model' },
+  local: { type: 'openai-compatible', baseUrl: api.url, model: 'local-model' },
+  strict: { type: 'openai-compatible', baseUrl: api.url, model: 'strict-model' },
+  quiet: { type: 'openai-compatible', baseUrl: api.url, model: 'no-usage' },
+  tiny: { type: 'openai-compatible', baseUrl: api.url, model: 'tiny-model', contextCap: 300 },
+}
+
+function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, env } = {}) {
+  const config = join(tmp, 'config')
+  if (settings) {
+    mkdirSync(config, { recursive: true })
+    writeFileSync(join(config, 'settings.json'), JSON.stringify({ profiles: PROFILES, ...settings }))
+    writeFileSync(join(config, 'keys.json'), JSON.stringify({ test: 'test-key', strict: 'test-key', quiet: 'test-key', tiny: 'test-key' }))
+  }
   const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER, '--session', 'test-session'], {
-    env: { ...process.env, SIDECHAT_GEMINI_URL: gemini.url, GEMINI_API_KEY: 'test-key', SIDECHAT_TMP: tmp, SIDECHAT_CONFIG: join(tmp, 'config') },
+    env: { ...process.env, SIDECHAT_TMP: tmp, SIDECHAT_CONFIG: config, ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   return new Promise(resolve => {
-    const got = { parent, tmp }
+    const got = { parent, tmp, lines: [] }
     let buf = ''
     parent.stdout.on('data', d => {
       buf += d
       for (const line of buf.split('\n').slice(0, -1)) {
         const m = JSON.parse(line)
+        got.lines.push(m)
         if (m.type === 'pid') got.pid = m.pid
         if (m.type === 'ready') Object.assign(got, m)
       }
@@ -32,6 +48,30 @@ function start(tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-'))) {
       if (got.pid && got.url) resolve(got)
     })
   })
+}
+const post = (s, p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
+
+// Opens the window's event stream; `until(kind)` resolves the first finished
+// chat message of that kind, with the raw stream text seen so far.
+async function watch(s) {
+  const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
+  const decoder = new TextDecoder()
+  let raw = ''
+  const until = async kind => {
+    const end = Date.now() + 6000
+    while (Date.now() < end) {
+      for (const frame of raw.split('\n\n')) {
+        if (!frame.startsWith('event: msg\n')) continue
+        const m = JSON.parse(frame.slice(frame.indexOf('data: ') + 6))
+        if (m.kind === kind && m.done) return { msg: m, raw }
+      }
+      const { value, done } = await reader.read()
+      if (done) break
+      raw += decoder.decode(value, { stream: true })
+    }
+    throw new Error(`no finished ${kind} message; stream so far:\n${raw}`)
+  }
+  return { until, close: () => reader.cancel() }
 }
 const isAlive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 const waitFor = async (check, ms = 6000) => {
@@ -69,35 +109,144 @@ test('keeps its settings and temp folder under the sidechat name', async () => {
   } finally { parent.kill('SIGKILL') }
 })
 
-test('streams a Gemini answer over SSE, Hebrew intact across chunks, with a zero-Claude-token footer', async () => {
-  const s = await start()
+const SESSION = [
+  { role: 'user', text: 'OLDEST-PART fix the bug', isPrompt: true, tools: [] },
+  { role: 'assistant', text: 'x'.repeat(1000), isPrompt: false, tools: [] },
+  { role: 'user', text: 'now add tests', isPrompt: true, tools: [] },
+  { role: 'assistant', text: 'NEWEST-PART done', isPrompt: false, tools: [] },
+]
+
+test('asks an OpenAI-compatible engine: streamed, Hebrew intact across chunks, reasoning dropped, zero Claude quota', async () => {
+  const s = await start({ settings: { askEngine: 'test' } })
+  const w = await watch(s)
   try {
-    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
-    await post('/transcript', { messages: [{ role: 'user', text: 'fix the bug', isPrompt: true, tools: [] }, { role: 'assistant', text: 'done', isPrompt: false, tools: [] }] })
-    const res = await fetch(`${s.url}/events?t=${s.token}`)
-    const reader = res.body.getReader()
-    await post('/ask', { question: 'מה קרה?', scope: 'last', model: 'gemini:gemini-test' })
-    let text = ''
-    const found = await waitFor(async () => {
-      const { value } = await reader.read()
-      text += new TextDecoder().decode(value)
-      return /"done":true[^\n]*"claudeTokens":0/.test(text)
-    })
-    assert.ok(found, 'a finished answer arrives')
-    assert.match(text, /שלום `code`/)
-    assert.doesNotMatch(text, /\uFFFD/, 'no broken Hebrew characters')
-    await reader.cancel()
-  } finally { s.parent.kill('SIGKILL') }
+    await post(s, '/transcript', { messages: SESSION })
+    await post(s, '/ask', { question: 'מה קרה?', scope: 'last' })
+    const { msg, raw } = await w.until('answer')
+    assert.equal(msg.text, 'שלום `code`')
+    assert.doesNotMatch(raw, /�/, 'no broken Hebrew characters')
+    assert.doesNotMatch(raw, /SECRET-THOUGHT|SECRET-REASONING/, 'reasoning never reaches the window')
+    assert.equal(msg.meta.engine, 'Test API')
+    assert.equal(msg.meta.claudeQuota, 0)
+    assert.equal(typeof msg.meta.latencyMs, 'number')
+    assert.deepEqual(msg.meta.tokens, { in: 10, out: 3 })
+    const req = api.requests.at(-1)
+    assert.equal(req.url, '/v1/chat/completions')
+    assert.equal(req.authorization, 'Bearer test-key')
+    assert.equal(req.body.model, 'test-model')
+    assert.equal(req.body.stream, true)
+    assert.deepEqual(req.body.stream_options, { include_usage: true })
+    assert.equal(req.body.messages[0].role, 'system')
+    assert.equal(req.body.messages.at(-1).content, 'מה קרה?')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('a profile with no key sends no key', async () => {
+  const s = await start({ settings: { askEngine: 'local' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'hi' })
+    await w.until('answer')
+    assert.equal(api.requests.at(-1).body.model, 'local-model')
+    assert.equal(api.requests.at(-1).authorization, undefined)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('a 400 on stream_options triggers one retry without it', async () => {
+  const s = await start({ settings: { askEngine: 'strict' } })
+  const w = await watch(s)
+  try {
+    const before = api.requests.length
+    await post(s, '/ask', { question: 'hi' })
+    const { msg } = await w.until('answer')
+    assert.equal(msg.text, 'שלום `code`')
+    const sent = api.requests.slice(before)
+    assert.equal(sent.length, 2)
+    assert.ok(sent[0].body.stream_options)
+    assert.equal(sent[1].body.stream_options, undefined)
+    assert.equal(msg.meta.tokens, undefined, 'no usage was reported')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('missing usage leaves tokens empty', async () => {
+  const s = await start({ settings: { askEngine: 'quiet' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'hi' })
+    const { msg } = await w.until('answer')
+    assert.equal(msg.text, 'שלום `code`')
+    assert.equal(msg.meta.tokens, undefined)
+    assert.equal(msg.meta.claudeQuota, 0)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('the whole-session scope is cut to the engine cap, keeping the newest part', async () => {
+  const s = await start({ settings: { askEngine: 'tiny' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/transcript', { messages: SESSION })
+    await post(s, '/ask', { question: 'hi', scope: 'full' })
+    await w.until('answer')
+    const sent = JSON.stringify(api.requests.at(-1).body.messages)
+    assert.match(sent, /NEWEST-PART/)
+    assert.doesNotMatch(sent, /OLDEST-PART/)
+    assert.doesNotMatch(sent, /x{300}/, 'the context fits the cap')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('asks claude-haiku through the mod, with the session context and a Claude-quota footer', async () => {
+  const s = await start({ settings: { askEngine: 'claude-haiku' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/transcript', { messages: SESSION })
+    await post(s, '/ask', { question: 'what happened?', scope: 'last' })
+    const { msg } = await w.until('answer')
+    assert.equal(msg.text, 'claude haiku answer')
+    assert.equal(msg.meta.engine, 'Claude Haiku')
+    assert.equal(msg.meta.claudeQuota, 107)
+    const call = s.lines.find(l => l.type === 'haiku')
+    assert.match(call.system, /NEWEST-PART/, 'the session context goes in the system instruction')
+    assert.equal(call.prompt, 'what happened?')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('asks claude-fork with no system instruction and no transcript, the side chat in its prompt', async () => {
+  const s = await start({ settings: { askEngine: 'claude-fork' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/transcript', { messages: SESSION })
+    await post(s, '/ask', { question: 'first?' })
+    await w.until('answer')
+    await post(s, '/ask', { question: 'second?' })
+    await waitFor(() => s.lines.filter(l => l.type === 'fork').length === 2)
+    const call = s.lines.filter(l => l.type === 'fork').at(-1)
+    assert.equal(call.system, undefined)
+    assert.match(call.prompt, /tutor/i, 'the instruction goes in the prompt')
+    assert.match(call.prompt, /first\?[\s\S]*claude fork answer[\s\S]*second\?/)
+    assert.doesNotMatch(call.prompt, /NEWEST-PART/, 'the fork already holds the session')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('nothing to fork falls back to claude-haiku with the transcript', async () => {
+  const s = await start({ settings: { askEngine: 'claude-fork' }, env: { SIDECHAT_FAKE_FORK: 'nothing-to-fork' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/transcript', { messages: SESSION })
+    await post(s, '/ask', { question: 'what happened?' })
+    const { msg } = await w.until('answer')
+    assert.equal(msg.text, 'claude haiku answer')
+    assert.equal(msg.meta.engine, 'Claude Haiku')
+    const call = s.lines.find(l => l.type === 'haiku')
+    assert.match(call.system, /OLDEST-PART[\s\S]*NEWEST-PART/, 'the whole session')
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
 test('auto-translate translates the reply text, not the tool calls, while a window is open', async () => {
-  const s = await start()
+  const s = await start({ settings: { smartEngine: 'test' } })
+  const w = await watch(s)
   try {
-    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
-    const res = await fetch(`${s.url}/events?t=${s.token}`)
-    const reader = res.body.getReader()
-    await post('/settings', { autoTranslate: true, autoEngine: 'gemini:gemini-test' })
-    await post('/transcript', {
+    await post(s, '/settings', { autoTranslate: true })
+    await post(s, '/transcript', {
       isTurnEnd: true,
       messages: [
         { role: 'user', text: 'fix the bug', isPrompt: true, tools: [] },
@@ -105,36 +254,52 @@ test('auto-translate translates the reply text, not the tool calls, while a wind
         { role: 'assistant', text: 'The bug is fixed in `server.mjs`.', isPrompt: false, tools: [] },
       ],
     })
-    let text = ''
-    assert.ok(await waitFor(async () => {
-      const { value } = await reader.read()
-      text += new TextDecoder().decode(value)
-      return /"kind":"mirror"[^\n]*"done":true/.test(text)
-    }), 'a finished translation arrives')
-    const prompt = JSON.stringify(gemini.requests.at(-1).contents)
+    const { msg, raw } = await w.until('mirror')
+    assert.equal(msg.text, 'שלום `code`')
+    assert.doesNotMatch(raw, /�/)
+    const prompt = JSON.stringify(api.requests.at(-1).body.messages)
     assert.match(prompt, /The bug is fixed in `server\.mjs`\./)
-    assert.doesNotMatch(text, /\uFFFD/)
     assert.doesNotMatch(prompt, /git status/)
     assert.doesNotMatch(prompt, /fix the bug/)
-    await reader.cancel()
-  } finally { s.parent.kill('SIGKILL') }
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
 test('UI choices survive a new server (the next session)', async () => {
-  const first = await start()
-  await fetch(`${first.url}/settings`, { method: 'POST', headers: { 'x-sidechat-token': first.token }, body: JSON.stringify({ autoTranslate: true, qaModel: 'gemini:gemini-test', scope: 'full' }) })
+  const first = await start({ settings: {} })
+  await post(first, '/settings', { autoTranslate: true, askEngine: 'test', smartEngine: 'local', scope: 'full' })
   first.parent.kill('SIGKILL')
-  const second = await start(first.tmp)
+  const second = await start({ tmp: first.tmp })
   try {
-    const res = await fetch(`${second.url}/events?t=${second.token}`)
-    const reader = res.body.getReader()
+    const reader = (await fetch(`${second.url}/events?t=${second.token}`)).body.getReader()
     const { value } = await reader.read()
     const snapshot = JSON.parse(new TextDecoder().decode(value).split('data: ')[1])
     assert.equal(snapshot.settings.autoTranslate, true)
-    assert.equal(snapshot.settings.qaModel, 'gemini:gemini-test')
+    assert.equal(snapshot.settings.askEngine, 'test')
+    assert.equal(snapshot.settings.smartEngine, 'local')
     assert.equal(snapshot.settings.scope, 'full')
+    assert.ok(snapshot.engines.some(e => e.id === 'test'), 'config-file profiles are kept')
     await reader.cancel()
   } finally { second.parent.kill('SIGKILL') }
+})
+
+test('engine choices must name an existing profile, and the fork never mirrors', async () => {
+  const s = await start({ settings: {} })
+  try {
+    const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
+    const { value } = await reader.read()
+    const snapshot = JSON.parse(new TextDecoder().decode(value).split('data: ')[1])
+    assert.equal(snapshot.settings.askEngine, 'claude-fork', 'default Ask')
+    assert.equal(snapshot.settings.smartEngine, 'claude-haiku', 'default Smart')
+    assert.equal(snapshot.engines.find(e => e.id === 'claude-fork').hasScope, false, 'the fork hides the scope control')
+    assert.equal(snapshot.engines.find(e => e.id === 'test').hasScope, true)
+    await reader.cancel()
+    await post(s, '/settings', { askEngine: 'nope', smartEngine: 'claude-fork' })
+    const again = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
+    const next = JSON.parse(new TextDecoder().decode((await again.read()).value).split('data: ')[1])
+    assert.equal(next.settings.askEngine, 'claude-fork')
+    assert.equal(next.settings.smartEngine, 'claude-haiku')
+    await again.cancel()
+  } finally { s.parent.kill('SIGKILL') }
 })
 
 test('exits and removes its folder when the parent dies', async () => {
@@ -148,13 +313,12 @@ test('exits and removes its folder when the parent dies', async () => {
 })
 
 test('two quick questions run one after the other', async () => {
-  const s = await start()
+  const s = await start({ settings: { askEngine: 'test' } })
   try {
-    const post = (p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
-    const before = gemini.requests.length
-    await Promise.all([post('/ask', { question: 'one', model: 'gemini:gemini-test' }), post('/ask', { question: 'two', model: 'gemini:gemini-test' })])
-    assert.ok(await waitFor(() => gemini.requests.length === before + 2))
-    const second = JSON.stringify(gemini.requests.at(-1).contents)
+    const before = api.requests.length
+    await Promise.all([post(s, '/ask', { question: 'one' }), post(s, '/ask', { question: 'two' })])
+    assert.ok(await waitFor(() => api.requests.length === before + 2))
+    const second = JSON.stringify(api.requests.at(-1).body.messages)
     assert.match(second, /שלום `code`/, 'the second question saw the first answer in its history')
   } finally { s.parent.kill('SIGKILL') }
 })
