@@ -96,6 +96,18 @@ test('for an unrecognized language the input keeps the direction of the last tex
   assert.equal(ui.$('#input').getAttribute('dir'), 'rtl')
 })
 
+test('a new unrecognized language drops the old direction, and another setting leaves a half-typed language alone', () => {
+  const ui = openUi({ settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' } })
+  ui.emit('settings', { settings: { language: 'zh-TW', style: 'as-written' }, target: { name: 'zh-TW' } })
+  assert.equal(ui.$('#input').getAttribute('dir'), 'ltr')
+  ui.change('#language', 'he')
+  ui.emit('settings', { settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' } })
+  ui.change('#language', '')
+  ui.emit('settings', { settings: { language: 'he', style: 'explain-simply' }, target: { code: 'he', dir: 'rtl' } })
+  assert.equal(ui.$('#language-other').hidden, false)
+  assert.equal(ui.$('#language').value, '')
+})
+
 test('explain simply disables Fast with "Requires Smart"', () => {
   const ui = openUi()
   assert.notEqual(ui.$('#fast').title, 'Requires Smart')

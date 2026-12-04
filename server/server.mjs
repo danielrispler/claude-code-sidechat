@@ -212,7 +212,7 @@ const sideTurns = () =>
   chat
     .filter(m => (m.kind === 'user' || m.kind === 'answer') && m.done)
     .slice(-HISTORY_TURNS * 2)
-    .map(m => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.text || `Error: ${m.error}` }))
+    .map(m => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.text || (m.error ? `Error: ${m.error}` : '') }))
 
 // ---- actions -------------------------------------------------------------
 // What engine `id` is asked: the side chat, after the session context it needs.

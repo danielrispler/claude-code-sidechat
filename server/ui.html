@@ -36,7 +36,7 @@
   .msg ul, .msg ol { padding-inline-start: 20px; }
   .error { color: var(--warn); }
   select:disabled, button:disabled { opacity: .5; cursor: default; }
-  input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; width: 130px; }
+  #language-other { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; width: 130px; }
   code { font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; background: var(--code);
     padding: 1px 4px; border-radius: 4px; direction: ltr; unicode-bidi: isolate; }
   pre { direction: ltr; text-align: left; background: var(--code); padding: 8px 10px;
@@ -213,17 +213,22 @@ let settings = {}
 let target = {}
 const setInputDirection = dir => $('input').setAttribute('dir', dir === 'rtl' ? 'rtl' : 'ltr')
 let languages = []
+let shownLanguage // so a change to another setting leaves the picker as the user has it
 // The picker lists native names; a language that isn't listed is typed.
 function showPreferences(s) {
   settings = s.settings
   target = s.target
-  const isListed = languages.some(l => l.code === settings.language)
-  $('language').value = isListed ? settings.language : ''
-  $('language-other').value = isListed ? '' : settings.language
-  $('language-other').hidden = isListed
+  const isNewLanguage = settings.language !== shownLanguage
+  if (isNewLanguage) {
+    shownLanguage = settings.language
+    const isListed = languages.some(l => l.code === settings.language)
+    $('language').value = isListed ? settings.language : ''
+    $('language-other').value = isListed ? '' : settings.language
+    $('language-other').hidden = isListed
+  }
   if (target.code) $('input').setAttribute('lang', target.code)
   else $('input').removeAttribute('lang')
-  if (target.dir) setInputDirection(target.dir)
+  if (target.dir || isNewLanguage) setInputDirection(target.dir)
   showStyle()
 }
 // Explain simply always uses Smart; Fast itself arrives with the on-device helper.
@@ -289,6 +294,7 @@ const events = new EventSource('/events?t=' + TOKEN)
 events.addEventListener('snapshot', e => {
   const s = JSON.parse(e.data)
   languages = s.languages
+  shownLanguage = undefined
   $('language').innerHTML = [...languages.map(l => `<option value="${esc(l.code)}" lang="${esc(l.code)}">${esc(l.native)}</option>`), `<option value="">${STR.otherLanguage}</option>`].join('')
   showPreferences(s)
   $('auto').checked = !!settings.autoTranslate
