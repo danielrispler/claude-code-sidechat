@@ -22,6 +22,7 @@ const PROFILES = {
   strict: { type: 'openai-compatible', baseUrl: api.url, model: 'strict-model' },
   quiet: { type: 'openai-compatible', baseUrl: api.url, model: 'no-usage' },
   tiny: { type: 'openai-compatible', baseUrl: api.url, model: 'tiny-model', contextCap: 300 },
+  broken: { type: 'openai-compatible', baseUrl: api.url }, // no model id: every call fails
 }
 
 function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, env, cwd } = {}) {
@@ -357,6 +358,20 @@ test('Translate and Retry spend only when clicked, and a block already translate
     await quiet()
     assert.equal(api.requests.length, before + 3)
     assert.equal((await snapshotOf(s)).mirror.blocks.find(b => b.uuid === 'r2').translation, undefined, 'untouched turns stay English')
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a failed translation leaves the block in English, so Translate can run again', async () => {
+  const s = await start({ settings: { smartEngine: 'broken' } })
+  try {
+    const win = await openWindow(s)
+    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Looking.')] })
+    const key = keyOf(await snapshotOf(s), 'r1')
+    await post(s, '/translate', { keys: [key] })
+    assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.key === key && f.data.isTranslating === false)))
+    const block = (await snapshotOf(s)).mirror.blocks[0]
+    assert.equal(block.translation, undefined, 'no error text stands in for a translation')
     win.close()
   } finally { s.parent.kill('SIGKILL') }
 })

@@ -103,8 +103,31 @@ test('Translate and Retry post only when clicked; the retry label follows the mo
   w.click(retries[1])
   assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { keys: [fast.key], retry: true } })
 
-  w.emit('block', { ...r, isTranslating: true })
+  for (const x of [p, r, c]) w.emit('block', { ...x, isTranslating: true })
   assert.equal(w.log.querySelector('[data-translate]'), null, 'no second Translate while the turn is translating')
+  assert.match(w.log.querySelector('[data-kind="prompt"]').textContent, /Translating…/)
+})
+
+test('a turn the buffer joined mid-way gets its Translate on its first reply', () => {
+  const w = openWindow()
+  const t = tool('tu1', 'Read', '{}')
+  const r = reply('Halfway.', { isEarlier: true })
+  const c = card('tu2', QUESTIONS, { isEarlier: true })
+  w.emit('snapshot', snapshot({ history: [{ kind: 'prompt', text: 'old ask' }], blocks: [t, r, c, prompt('next')] }))
+  const buttons = [...w.log.querySelectorAll('[data-translate]')]
+  assert.equal(buttons.length, 2, 'one per turn')
+  assert.equal(buttons[0].closest('[data-kind]').dataset.kind, 'reply')
+  w.click(buttons[0])
+  assert.deepEqual(w.posts.at(-1).body, { keys: [r.key, c.key] })
+})
+
+test('the card\'s chrome and every action row read left to right', () => {
+  const w = openWindow()
+  w.emit('snapshot', snapshot({ blocks: [prompt('pick'), card('tu1', QUESTIONS), tool('tu2', 'Bash', 'ls')] }))
+  const el = w.log.querySelector('[data-kind="ask"]')
+  assert.match(el.className, /\bcard\b/)
+  assert.equal(el.querySelector('header').getAttribute('dir'), 'ltr')
+  assert.ok([...w.log.querySelectorAll('.actions, details.tools')].every(x => x.getAttribute('dir') === 'ltr'))
 })
 
 test('earlier turns are English and read-only', () => {

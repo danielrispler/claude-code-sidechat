@@ -164,7 +164,7 @@ function md(src) {
 }
 
 // ---- rendering
-const TAGS = { user: 'אתה', answer: 'תשובה', mirror: 'תרגום אוטומטי', divider: 'סשן חדש' }
+const TAGS = { user: 'אתה', answer: 'תשובה', divider: 'סשן חדש' }
 function foot(meta) {
   if (!meta) return ''
   const free = meta.claudeQuota === 0
@@ -179,7 +179,7 @@ const view = {
   chat: new Map(), // id -> Ask item
   blocks: new Map(), // key -> mirror block
   history: [], // earlier turns the mod's buffer missed: English, read-only
-  turns: new Map(), // prompt key -> the blocks of its turn, for Translate
+  turns: new Map(), // key of a turn's first translatable block (its prompt, when buffered) -> the turn's blocks, for Translate
   open: new Set(), // tool groups the reader opened
   original: new Set(), // translated rows showing their English
 }
@@ -199,20 +199,22 @@ function message(id, englishHtml, translatedHtml, extra = '') {
   const isTranslated = translatedHtml !== undefined && !view.original.has(id)
   const toggle = translatedHtml === undefined ? ''
     : `<button type="button" data-original="${esc(id)}" aria-pressed="${!isTranslated}">${isTranslated ? 'Show Original' : 'Show Translation'}</button>`
-  return `<div class="body">${isTranslated ? translatedHtml : englishHtml}</div><div class="actions">${toggle}<button type="button" data-copy>Copy</button>${extra}</div>`
+  return `<div class="body">${isTranslated ? translatedHtml : englishHtml}</div><div class="actions" dir="ltr">${toggle}<button type="button" data-copy>Copy</button>${extra}</div>`
 }
 
+// The blocks a turn's Translate would send: translatable, untranslated and not already on their way.
+const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind) && x.translation === undefined && !x.isTranslating)
+// Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
+const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, 'Translate') : '')
+const actions = b => retry(b) + translating(b) + turnAction(b)
+
 function promptHtml(b) {
-  const turn = view.turns.get(b.key) ?? [b]
-  const isBusy = turn.some(x => x.isTranslating)
-  const isUntranslated = turn.some(x => TRANSLATABLE.has(x.kind) && x.translation === undefined)
-  const action = isBusy ? '<span class="working">Translating…</span>' : isUntranslated ? button('data-translate', b.key, 'Translate') : ''
   const t = b.translation
-  return `<div class="who" dir="ltr">MIRROR · You → Claude</div>${message(b.key, english(md(b.text)), t === undefined ? undefined : target(md(t)), retry(b) + action)}`
+  return `<div class="who" dir="ltr">MIRROR · You → Claude</div>${message(b.key, english(md(b.text)), t === undefined ? undefined : target(md(t)), actions(b))}`
 }
 function replyHtml(b) {
   const t = b.translation
-  return `<div class="who" dir="ltr">MIRROR · Claude</div>${message(b.key, english(md(b.text)), t === undefined ? undefined : target(md(t)), retry(b) + translating(b))}${t !== undefined && !b.isTranslating ? foot(b.meta) : ''}`
+  return `<div class="who" dir="ltr">MIRROR · Claude</div>${message(b.key, english(md(b.text)), t === undefined ? undefined : target(md(t)), actions(b))}${t !== undefined && !b.isTranslating ? foot(b.meta) : ''}`
 }
 // Read-only: you answer in the terminal. The prose follows the translation; option labels stay English.
 function cardHtml(b, isAnswered) {
@@ -223,12 +225,12 @@ function cardHtml(b, isAnswered) {
       <ul>${q.options.map((o, j) => `<li><strong dir="ltr" lang="en">${esc(o.label)}</strong>${o.description ? prose(`<p>${inline(t?.options[j] ?? o.description)}</p>`) : ''}</li>`).join('')}</ul>`
   }).join('')
   const state = isAnswered ? '<span class="tag answered">✓ answered in terminal</span>' : '<span class="tag waiting">waiting: answer in the terminal</span>'
-  return `<header class="who"><span>MIRROR · AskUserQuestion</span> ${state}</header>${message(b.key, draw(undefined), b.translation === undefined ? undefined : draw(b.translation), retry(b) + translating(b))}`
+  return `<header class="who" dir="ltr"><span>MIRROR · AskUserQuestion</span> ${state}</header>${message(b.key, draw(undefined), b.translation === undefined ? undefined : draw(b.translation), actions(b))}`
 }
 function toolsHtml(group) {
   const last = group.steps.at(-1).text
   const n = group.steps.length
-  return `<details class="tools" data-group="${esc(group.id)}"${view.open.has(group.id) ? ' open' : ''}><summary>${n} tool step${n > 1 ? 's' : ''} · ${esc(last)}</summary>
+  return `<details class="tools" dir="ltr" data-group="${esc(group.id)}"${view.open.has(group.id) ? ' open' : ''}><summary>${n} tool step${n > 1 ? 's' : ''} · ${esc(last)}</summary>
     <ul>${group.steps.map(s => `<li><code>${esc(s.text)}</code>${s.isError ? ' <span class="warn">error</span>' : ''}</li>`).join('')}</ul></details>`
 }
 const askHtml = m => `<div class="tag">${TAGS[m.kind]}</div><div class="${m.done ? '' : 'typing'}">${md(m.text)}</div>${m.done ? foot(m.meta) : ''}`
@@ -255,15 +257,16 @@ function rows() {
   const blocks = [...view.blocks.values()].sort((a, b) => a.seq - b.seq)
   const results = new Map(blocks.filter(b => b.kind === 'tool-result').map(b => [b.toolUseId, b]))
   view.turns = new Map()
-  let turn = []
+  let turn
   for (const b of blocks) {
-    if (b.kind === 'prompt') view.turns.set(b.key, turn = [])
-    turn.push(b)
+    if (b.kind === 'prompt') turn = undefined
+    if (!turn && TRANSLATABLE.has(b.kind)) view.turns.set(b.key, turn = [])
+    turn?.push(b)
   }
   const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values()].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
   for (const x of items) {
     if (x.key === undefined) { add({ id: `c${x.id}`, kind: x.kind, cls: `msg ${x.kind}`, html: () => askHtml(x) }); continue }
-    const cls = `row mirror ${x.kind}${x.isEarlier ? ' old' : ''}`
+    const cls = `row mirror ${x.kind === 'ask' ? 'card' : x.kind}${x.isEarlier ? ' old' : ''}`
     if (x.kind === 'tool') step(x.key, { text: oneLine(`${x.tool} ${x.input}`), isError: results.get(x.toolUseId)?.isError })
     else if (x.kind === 'prompt') add({ id: x.key, kind: x.kind, cls, html: () => promptHtml(x) })
     else if (x.kind === 'reply') add({ id: x.key, kind: x.kind, cls, html: () => replyHtml(x) })
@@ -302,8 +305,7 @@ $('log').addEventListener('click', e => {
   const b = e.target.closest('button')
   if (!b) return
   if (b.dataset.translate !== undefined) {
-    const keys = (view.turns.get(b.dataset.translate) ?? []).filter(x => TRANSLATABLE.has(x.kind) && x.translation === undefined).map(x => x.key)
-    post('/translate', { keys })
+    post('/translate', { keys: untranslated(b.dataset.translate).map(x => x.key) })
   } else if (b.dataset.retry !== undefined) post('/translate', { keys: [b.dataset.retry], retry: true })
   else if (b.dataset.original !== undefined) {
     const id = b.dataset.original

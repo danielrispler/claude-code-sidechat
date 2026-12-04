@@ -214,6 +214,7 @@ async function answerInto(msg, id, run, emit = upsert) {
     msg.meta = r.footer
   } catch (err) {
     msg.text += `${msg.text ? '\n\n' : ''}שגיאה: ${err.message ?? err}`
+    msg.failed = true
     msg.meta = { engine: profiles[id].label, latencyMs: Date.now() - started, claudeQuota: profiles[id].type === 'openai-compatible' ? 0 : undefined }
     log(`${id} failed: ${err}`)
   }
@@ -321,8 +322,11 @@ function translate(block) {
   mirrorQueue = mirrorQueue.then(async () => {
     if (!isCurrent()) return
     if (block.kind === 'ask') { await translateCard(block, id, isCurrent); return }
+    // A failed call keeps what the block showed before (English, the first time), so Translate or Retry can run again.
+    const before = { translation: block.translation, meta: block.meta, via: block.via }
     const emit = m => {
       if (!isCurrent()) return
+      if (m.failed) { Object.assign(block, before, { isTranslating: false }); showBlock(block); return }
       block.translation = m.text
       block.isTranslating = !m.done
       block.meta = m.meta
