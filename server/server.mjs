@@ -84,6 +84,7 @@ const VALID = {
 }
 // Known keys with valid values only, from the saved file or the window.
 const applySettings = patch => {
+  if (!patch || typeof patch !== 'object') return
   for (const [key, valid] of Object.entries(VALID)) if (key in patch && valid(patch[key])) settings[key] = patch[key]
 }
 let settings = { autoTranslate: false, scope: 'last', askEngine: 'claude-fork', smartEngine: 'claude-haiku' }
@@ -94,9 +95,11 @@ let askQueue = Promise.resolve()
 let mirrorBusy = false
 let mirrorQueued = false
 
-// Keeps the rest of the file (the developer's profiles) as written.
+// Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
 const savePrefs = () => {
-  try { mkdirSync(CONFIG_DIR, { recursive: true }); writeFileSync(PREFS, JSON.stringify({ ...stored, ...settings }, null, 2)) } catch (err) { log(`prefs not saved: ${err}`) }
+  const current = readJsonFile(PREFS)
+  const rest = current && typeof current === 'object' ? current : {}
+  try { mkdirSync(CONFIG_DIR, { recursive: true }); writeFileSync(PREFS, JSON.stringify({ ...rest, ...settings }, null, 2)) } catch (err) { log(`prefs not saved: ${err}`) }
 }
 
 // ---- transcript views ------------------------------------------------------
@@ -225,12 +228,11 @@ const askRequest = (id, scope, sideChat) =>
         ],
       }
 
-async function ask({ question, scope }) {
+async function ask({ question, scope, engine: id }) {
   const sideChat = [...sideTurns(), { role: 'user', content: question }]
   upsert({ id: randomUUID(), kind: 'user', text: question, done: true })
   const msg = { id: randomUUID(), kind: 'answer', text: '', done: false }
   upsert(msg)
-  const id = settings.askEngine
   await answerInto(msg, id, async onChunk => {
     try {
       return await chatWith(id, { ...askRequest(id, scope, sideChat), onChunk })
@@ -270,7 +272,8 @@ const readJson = req =>
       body += c
       if (body.length > 20_000_000) req.destroy()
     })
-    req.on('end', () => { try { resolve(JSON.parse(body || '{}')) } catch { resolve({}) } })
+    // Always an object: `null` or a bare value from a caller reads as an empty body.
+    req.on('end', () => { try { const v = JSON.parse(body || '{}'); resolve(v && typeof v === 'object' ? v : {}) } catch { resolve({}) } })
   })
 
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
@@ -307,7 +310,8 @@ const server = createServer(async (req, res) => {
       break
     case '/ask':
       if (typeof body.question === 'string' && body.question.trim()) {
-        const q = { question: body.question.trim(), scope: body.scope }
+        // The engine chosen when it was asked, even if the choice changes while it waits.
+        const q = { question: body.question.trim(), scope: body.scope, engine: settings.askEngine }
         askQueue = askQueue.then(() => ask(q)).catch(err => log(`ask failed: ${err}`))
       }
       break

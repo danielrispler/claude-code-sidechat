@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import http from 'node:http'
@@ -321,6 +321,37 @@ test('two quick questions run one after the other', async () => {
     assert.ok(await waitFor(() => api.requests.length === before + 2))
     const second = JSON.stringify(api.requests.at(-1).body.messages)
     assert.match(second, /שלום `code`/, 'the second question saw the first answer in its history')
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a queued question keeps the engine chosen when it was asked', async () => {
+  const s = await start({ settings: { askEngine: 'test' } })
+  try {
+    const before = api.requests.length
+    await Promise.all([post(s, '/ask', { question: 'one' }), post(s, '/ask', { question: 'two' })])
+    await post(s, '/settings', { askEngine: 'claude-haiku' })
+    assert.ok(await waitFor(() => api.requests.length === before + 2), 'both questions went to the engine chosen when they were asked')
+    assert.ok(!s.lines.some(l => l.type === 'haiku'))
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a settings body that is not an object changes nothing and the server stays up', async () => {
+  const s = await start({ settings: {} })
+  try {
+    assert.equal((await post(s, '/settings', null)).status, 204)
+    assert.equal((await snapshotOf(s)).settings.askEngine, 'claude-fork')
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('saving a setting keeps profiles added to the file after the server started', async () => {
+  const s = await start({ settings: {} })
+  try {
+    const file = join(s.tmp, 'config', 'settings.json')
+    writeFileSync(file, JSON.stringify({ profiles: { ...PROFILES, later: { type: 'openai-compatible', baseUrl: api.url, model: 'm' } } }))
+    await post(s, '/settings', { scope: 'full' })
+    const saved = JSON.parse(readFileSync(file, 'utf8'))
+    assert.ok(saved.profiles.later, 'the new profile survives')
+    assert.equal(saved.scope, 'full')
   } finally { s.parent.kill('SIGKILL') }
 })
 
