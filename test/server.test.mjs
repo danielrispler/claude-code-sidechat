@@ -53,6 +53,14 @@ const post = (s, p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-
 
 // Opens the window's event stream; `until(kind)` resolves the first finished
 // chat message of that kind, with the raw stream text seen so far.
+// The first event a new window gets: the server's snapshot.
+async function snapshotOf(s) {
+  const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
+  const { value } = await reader.read()
+  await reader.cancel()
+  return JSON.parse(new TextDecoder().decode(value).split('data: ')[1])
+}
+
 async function watch(s) {
   const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
   const decoder = new TextDecoder()
@@ -191,6 +199,7 @@ test('the whole-session scope is cut to the engine cap, keeping the newest part'
     assert.match(sent, /NEWEST-PART/)
     assert.doesNotMatch(sent, /OLDEST-PART/)
     assert.doesNotMatch(sent, /x{300}/, 'the context fits the cap')
+    assert.match(sent, /older part cut/)
   } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
@@ -205,8 +214,8 @@ test('asks claude-haiku through the mod, with the session context and a Claude-q
     assert.equal(msg.meta.engine, 'Claude Haiku')
     assert.equal(msg.meta.claudeQuota, 107)
     const call = s.lines.find(l => l.type === 'haiku')
-    assert.match(call.system, /NEWEST-PART/, 'the session context goes in the system instruction')
-    assert.equal(call.prompt, 'what happened?')
+    assert.ok(call.system, 'haiku gets a system instruction')
+    assert.match(call.prompt, /NEWEST-PART[\s\S]*what happened\?/, 'the session context, then the question')
   } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
@@ -237,7 +246,7 @@ test('nothing to fork falls back to claude-haiku with the transcript', async () 
     assert.equal(msg.text, 'claude haiku answer')
     assert.equal(msg.meta.engine, 'Claude Haiku')
     const call = s.lines.find(l => l.type === 'haiku')
-    assert.match(call.system, /OLDEST-PART[\s\S]*NEWEST-PART/, 'the whole session')
+    assert.match(call.prompt, /OLDEST-PART[\s\S]*NEWEST-PART/, 'the whole session, in the messages')
   } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
@@ -270,35 +279,27 @@ test('UI choices survive a new server (the next session)', async () => {
   first.parent.kill('SIGKILL')
   const second = await start({ tmp: first.tmp })
   try {
-    const reader = (await fetch(`${second.url}/events?t=${second.token}`)).body.getReader()
-    const { value } = await reader.read()
-    const snapshot = JSON.parse(new TextDecoder().decode(value).split('data: ')[1])
+    const snapshot = await snapshotOf(second)
     assert.equal(snapshot.settings.autoTranslate, true)
     assert.equal(snapshot.settings.askEngine, 'test')
     assert.equal(snapshot.settings.smartEngine, 'local')
     assert.equal(snapshot.settings.scope, 'full')
     assert.ok(snapshot.engines.some(e => e.id === 'test'), 'config-file profiles are kept')
-    await reader.cancel()
   } finally { second.parent.kill('SIGKILL') }
 })
 
 test('engine choices must name an existing profile, and the fork never mirrors', async () => {
   const s = await start({ settings: {} })
   try {
-    const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
-    const { value } = await reader.read()
-    const snapshot = JSON.parse(new TextDecoder().decode(value).split('data: ')[1])
+    const snapshot = await snapshotOf(s)
     assert.equal(snapshot.settings.askEngine, 'claude-fork', 'default Ask')
     assert.equal(snapshot.settings.smartEngine, 'claude-haiku', 'default Smart')
     assert.equal(snapshot.engines.find(e => e.id === 'claude-fork').hasScope, false, 'the fork hides the scope control')
     assert.equal(snapshot.engines.find(e => e.id === 'test').hasScope, true)
-    await reader.cancel()
     await post(s, '/settings', { askEngine: 'nope', smartEngine: 'claude-fork' })
-    const again = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
-    const next = JSON.parse(new TextDecoder().decode((await again.read()).value).split('data: ')[1])
+    const next = await snapshotOf(s)
     assert.equal(next.settings.askEngine, 'claude-fork')
     assert.equal(next.settings.smartEngine, 'claude-haiku')
-    await again.cancel()
   } finally { s.parent.kill('SIGKILL') }
 })
 

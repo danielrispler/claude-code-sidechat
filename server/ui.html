@@ -168,7 +168,7 @@ function fillEngines() {
   for (const [sel, key] of [[$('ask-engine'), 'askEngine'], [$('smart-engine'), 'smartEngine']]) {
     const groups = {}
     for (const e of engines) {
-      if (key === 'smartEngine' && !e.hasScope) continue // the fork never mirrors
+      if (key === 'smartEngine' && e.id === 'claude-fork') continue // the fork never mirrors
       ;(groups[e.usesClaudeQuota ? 'Claude (uses Claude quota)' : 'Your API (no Claude quota)'] ??= []).push(e)
     }
     sel.innerHTML = Object.entries(groups).map(([g, es]) =>

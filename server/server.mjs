@@ -62,7 +62,7 @@ const profiles = {
         contextCap: cap(p.contextCap),
       }]),
   ),
-  'claude-haiku': { type: 'claude-haiku', label: 'Claude Haiku', contextCap: 400_000 },
+  'claude-haiku': { type: 'claude-haiku', label: 'Claude Haiku', contextCap: DEFAULT_CAP },
   // The fork already holds the whole session, so it takes no context and has no cap.
   'claude-fork': { type: 'claude-fork', label: 'Claude Fork (exact session)' },
 }
@@ -117,7 +117,8 @@ const lastReply = () => {
 }
 const capped = (text, max) => {
   const mark = '[older part cut]\n'
-  return text.length > max ? `${mark}${text.slice(-(max - mark.length))}` : text
+  if (text.length <= max) return text
+  return max > mark.length ? `${mark}${text.slice(-(max - mark.length))}` : text.slice(-max)
 }
 const context = (scope, max) =>
   scope === 'full'
@@ -150,7 +151,7 @@ const runClaude = (kind, prompt, system) =>
     const id = randomUUID()
     const finish = r => {
       if (!pendingModel.delete(id)) return
-      if (!r.ok) { reject(Object.assign(new Error(r.error ?? r.reason ?? 'failed'), { reason: r.reason })); return }
+      if (!r.ok) { reject(Object.assign(new Error(r.reason ?? r.error ?? 'failed'), { reason: r.reason })); return }
       const u = r.usage
       const n = k => u?.[k] ?? 0
       resolve({
@@ -195,7 +196,7 @@ async function answerInto(msg, id, run) {
     msg.meta = r.footer
   } catch (err) {
     msg.text += `${msg.text ? '\n\n' : ''}שגיאה: ${err.message ?? err}`
-    msg.meta = { engine: profiles[id].label, latencyMs: Date.now() - started }
+    msg.meta = { engine: profiles[id].label, latencyMs: Date.now() - started, claudeQuota: profiles[id].type === 'openai-compatible' ? 0 : undefined }
     log(`${id} failed: ${err}`)
   }
   msg.done = true
@@ -210,24 +211,33 @@ const sideTurns = () =>
     .map(m => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.text }))
 
 // ---- actions -------------------------------------------------------------
-const tutor = (id, scope) =>
+// What engine `id` is asked: the side chat, after the session context it needs.
+// The fork already holds the session; its instruction asks for haste instead.
+const askRequest = (id, scope, sideChat) =>
   profiles[id].type === 'claude-fork'
-    ? `${TUTOR} You have no tools; answer straight away.`
-    : `${TUTOR}\n\nSession context (${scope === 'full' ? 'full session' : 'latest turn'}):\n${context(scope, profiles[id].contextCap)}`
+    ? { system: `${TUTOR} You have no tools; answer straight away.`, messages: sideChat }
+    : {
+        system: TUTOR,
+        messages: [
+          { role: 'user', content: `Session context (${scope === 'full' ? 'full session' : 'latest turn'}):\n${context(scope, profiles[id].contextCap)}` },
+          { role: 'assistant', content: 'הבנתי. מה השאלה?' },
+          ...sideChat,
+        ],
+      }
 
 async function ask({ question, scope }) {
-  const list = [...sideTurns(), { role: 'user', content: question }]
+  const sideChat = [...sideTurns(), { role: 'user', content: question }]
   upsert({ id: randomUUID(), kind: 'user', text: question, done: true })
   const msg = { id: randomUUID(), kind: 'answer', text: '', done: false }
   upsert(msg)
   const id = settings.askEngine
   await answerInto(msg, id, async onChunk => {
     try {
-      return await chatWith(id, { system: tutor(id, scope), messages: list, onChunk })
+      return await chatWith(id, { ...askRequest(id, scope, sideChat), onChunk })
     } catch (err) {
       if (err.reason !== 'nothing-to-fork') throw err
       // Before the session's first turn there is nothing to fork: Haiku reads the transcript instead.
-      return chatWith('claude-haiku', { system: tutor('claude-haiku', 'full'), messages: list, onChunk })
+      return chatWith('claude-haiku', { ...askRequest('claude-haiku', 'full', sideChat), onChunk })
     }
   })
 }

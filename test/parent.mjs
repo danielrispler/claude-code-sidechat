@@ -20,7 +20,7 @@ child.stdout.on('data', d => {
 })
 const answer = m => {
   const result = m.type === 'fork' && process.env.SIDECHAT_FAKE_FORK === 'nothing-to-fork'
-    ? { id: m.id, ok: false, reason: 'nothing-to-fork', error: 'nothing-to-fork' }
+    ? { id: m.id, ok: false, reason: 'nothing-to-fork' }
     : { id: m.id, ok: true, text: `claude ${m.type} answer`, usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 } }
   return fetch(`${server.url}/model-result`, { method: 'POST', headers: { 'x-sidechat-token': server.token }, body: JSON.stringify(result) })
 }

@@ -54,5 +54,5 @@ test('a fork with nothing to fork reports that reason to the server, so Ask can 
   await $.command.run({ command: 'sidechat', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
   for (let i = 0; i < 50 && !posted.some(p => p.url.endsWith('/model-result')); i++) await new Promise(r => setTimeout(r, 10))
   const result = posted.find(p => p.url.endsWith('/model-result'))
-  expect(result?.body).toEqual({ id: 'call-1', ok: false, reason: 'nothing-to-fork', error: 'nothing-to-fork' })
+  expect(result?.body).toEqual({ id: 'call-1', ok: false, reason: 'nothing-to-fork' })
 })
