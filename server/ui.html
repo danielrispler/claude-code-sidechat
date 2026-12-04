@@ -44,6 +44,7 @@
   .badge { display: inline-block; padding: 0 6px; border-radius: 10px; margin-inline-end: 6px; }
   .badge.zero { background: #1e3a28; color: var(--ok); }
   .badge.cost { background: #3d2a17; color: var(--warn); }
+  .cancel { margin-top: 6px; font-size: 12px; padding: 1px 8px; }
   .typing::after { content: "▍"; animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8px 12px; }
@@ -160,7 +161,8 @@ function draw(m) {
   const atBottom = $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 60
   if (!el) { el = document.createElement('div'); el.id = 'm-' + m.id; $('log').append(el) }
   el.className = `msg ${m.kind}`
-  el.innerHTML = `<div class="tag">${TAGS[m.kind]}</div><div class="${m.done ? '' : 'typing'}">${md(m.text)}</div>${m.done ? foot(m.meta) : ''}`
+  const cancel = m.kind === 'answer' && !m.done ? `<button class="cancel" data-cancel="${esc(m.id)}">בטל</button>` : ''
+  el.innerHTML = `<div class="tag">${TAGS[m.kind]}</div><div class="${m.done ? '' : 'typing'}">${md(m.text)}</div>${m.done ? foot(m.meta) : cancel}`
   if (atBottom) $('log').scrollTop = $('log').scrollHeight
 }
 let settings = {}
@@ -205,6 +207,11 @@ $('send').onclick = async () => {
   if (await ask(q)) { if ($('input').value === q) $('input').value = '' } else banner('השרת לא זמין. הרץ ‎/sidechat‎ שוב.')
 }
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('send').click() } }
+// Cancel ends the running answer; the next queued question starts at once.
+$('log').addEventListener('click', e => {
+  const b = e.target.closest('[data-cancel]')
+  if (b) { b.disabled = true; post('/cancel', { id: b.dataset.cancel }) }
+})
 document.querySelectorAll('.chips button').forEach(b => { b.onclick = () => ask(b.dataset.q) })
 
 // ---- status

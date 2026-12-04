@@ -100,7 +100,12 @@ applySettings(stored)
 const clients = new Set()
 const helpers = new Set() // child processes the server owns; each dies with it, tree and all
 const pendingModel = new Map() // id -> resolve, for Claude calls run by the mod
+// Every mod call whose result hasn't come back, settled or not: a cancelled or
+// timed-out call's late result still spends Claude quota, and is counted.
+const unreported = new Set()
+let usage = { claudeQuota: 0 } // Claude tokens sidechat's mod calls spent while this server ran
 let askQueue = Promise.resolve()
+let running // the answer being written: { id, controller }; Cancel aborts its controller
 let mirrorQueue = Promise.resolve()
 
 // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
@@ -144,65 +149,87 @@ const upsert = msg => {
   else chat.push(msg)
   send('msg', msg)
 }
-const snapshot = () => ({ chat, mirror, engines, settings })
+const snapshot = () => ({ chat, mirror, engines, settings, usage })
 // Prunes dead connections, so a closed window stops auto-translate.
 setInterval(() => send('ping', {}), 15_000).unref()
 
 // ---- engines -------------------------------------------------------------
+const claudeQuotaOf = u => u ? ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].reduce((sum, k) => sum + (u[k] ?? 0), 0) : undefined
+
 // Asks the mod to run a Claude call; it answers on POST /model-result.
 // Resolves { text, tokens?, claudeQuota? }; rejects with the mod's `reason`.
-const runClaude = (kind, prompt, system) =>
+// The mod can't abort its call, so an aborted `signal` only settles it here, at once.
+const runClaude = (kind, prompt, system, signal) =>
   new Promise((resolve, reject) => {
     const id = randomUUID()
     const finish = r => {
       if (!pendingModel.delete(id)) return
+      signal?.removeEventListener('abort', cancel)
       if (!r.ok) { reject(Object.assign(new Error(r.reason ?? r.error ?? 'failed'), { reason: r.reason })); return }
       const u = r.usage
       const n = k => u?.[k] ?? 0
       resolve({
         text: r.text,
         tokens: u ? { in: n('input_tokens'), out: n('output_tokens'), cached: n('cache_read_input_tokens'), written: n('cache_creation_input_tokens') } : undefined,
-        claudeQuota: u ? n('input_tokens') + n('output_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens') : undefined,
+        claudeQuota: claudeQuotaOf(u),
       })
     }
+    const cancel = () => finish({ ok: false, error: 'cancelled' })
+    if (signal?.aborted) { reject(new Error('cancelled')); return }
     pendingModel.set(id, finish)
+    unreported.add(id)
+    signal?.addEventListener('abort', cancel, { once: true })
     setTimeout(() => finish({ ok: false, error: 'timed out' }), CALL_TIMEOUT_MS).unref()
     process.stdout.write(`${JSON.stringify({ type: kind, id, prompt, system })}\n`)
   })
+
+// A mod call's result, on time or late: its usage always counts; its text only while the call is pending.
+function receiveModelResult(r) {
+  if (!unreported.delete(r.id)) return
+  const spent = claudeQuotaOf(r.ok ? r.usage : undefined)
+  if (spent) {
+    usage = { claudeQuota: usage.claudeQuota + spent }
+    send('usage', usage)
+  }
+  pendingModel.get(r.id)?.(r)
+}
 
 // A Claude call takes one prompt: earlier turns are written out before the last.
 const asPrompt = list =>
   list.length === 1 ? list[0].content : list.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n\n')
 
-// Every chat engine: { system?, messages: [{ role, content }], onChunk? } in,
-// { text, footer: { engine, latencyMs, tokens?, claudeQuota } } out; a failure throws.
-async function chatWith(id, { system, messages: list, onChunk }) {
+// Every chat engine: { system?, messages: [{ role, content }], onChunk?, signal? } in,
+// { text, footer: { engine, latencyMs, tokens?, claudeQuota } } out; a failure throws,
+// and so does an aborted `signal`, at once.
+async function chatWith(id, { system, messages: list, onChunk, signal }) {
   const p = profiles[id]
   const started = Date.now()
   let r
   if (p.type === 'openai-compatible') {
     const key = readJsonFile(KEYS)?.[id]
-    r = { ...(await chatCompletion({ ...p, key, system, messages: list, onChunk, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
+    r = { ...(await chatCompletion({ ...p, key, system, messages: list, onChunk, signal, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
   } else if (p.type === 'claude-fork') {
     // No system instruction: one would break the fork's cache, so it leads the prompt.
-    r = await runClaude('fork', [system, asPrompt(list)].filter(Boolean).join('\n\n'))
+    r = await runClaude('fork', [system, asPrompt(list)].filter(Boolean).join('\n\n'), undefined, signal)
   } else {
-    r = await runClaude('haiku', asPrompt(list), system)
+    r = await runClaude('haiku', asPrompt(list), system, signal)
   }
   return { text: r.text, footer: { engine: p.label, latencyMs: Date.now() - started, tokens: r.tokens, claudeQuota: r.claudeQuota } }
 }
 
 // Fills `msg` from `run`, streaming when the engine streams; `emit` shows each change.
-async function answerInto(msg, id, run, emit = upsert) {
+// A cancelled answer keeps what streamed before Cancel.
+async function answerInto(msg, id, run, emit = upsert, signal) {
   const started = Date.now()
   try {
     const r = await run(piece => { msg.text += piece; emit({ ...msg }) })
     msg.text = r.text
     msg.meta = r.footer
   } catch (err) {
-    msg.text += `${msg.text ? '\n\n' : ''}שגיאה: ${err.message ?? err}`
-    msg.meta = { engine: profiles[id].label, latencyMs: Date.now() - started, claudeQuota: profiles[id].type === 'openai-compatible' ? 0 : undefined }
-    log(`${id} failed: ${err}`)
+    const isCancelled = signal?.aborted === true
+    msg.text += `${msg.text ? '\n\n' : ''}${isCancelled ? 'בוטל.' : `שגיאה: ${err.message ?? err}`}`
+    msg.meta = { engine: profiles[id].label, latencyMs: Date.now() - started, claudeQuota: profiles[id].type === 'openai-compatible' ? 0 : undefined, ...(isCancelled && { isCancelled }) }
+    if (!isCancelled) log(`${id} failed: ${err}`)
   }
   msg.done = true
   emit({ ...msg })
@@ -234,16 +261,20 @@ async function ask({ question, scope, engine: id }) {
   const sideChat = [...sideTurns(), { role: 'user', content: question }]
   upsert({ id: randomUUID(), kind: 'user', text: question, done: true })
   const msg = { id: randomUUID(), kind: 'answer', text: '', done: false }
+  running = { id: msg.id, controller: new AbortController() }
+  const { signal } = running.controller
   upsert(msg)
-  await answerInto(msg, id, async onChunk => {
-    try {
-      return await chatWith(id, { ...askRequest(id, scope, sideChat), onChunk })
-    } catch (err) {
-      if (err.reason !== 'nothing-to-fork') throw err
-      // Before the session's first turn there is nothing to fork: Haiku reads the transcript instead.
-      return chatWith('claude-haiku', { ...askRequest('claude-haiku', 'full', sideChat), onChunk })
-    }
-  })
+  try {
+    await answerInto(msg, id, async onChunk => {
+      try {
+        return await chatWith(id, { ...askRequest(id, scope, sideChat), onChunk, signal })
+      } catch (err) {
+        if (err.reason !== 'nothing-to-fork' || signal.aborted) throw err
+        // Before the session's first turn there is nothing to fork: Haiku reads the transcript instead.
+        return chatWith('claude-haiku', { ...askRequest('claude-haiku', 'full', sideChat), onChunk, signal })
+      }
+    }, upsert, signal)
+  } finally { running = undefined }
 }
 
 // ---- mirror ----------------------------------------------------------------
@@ -356,6 +387,10 @@ const server = createServer(async (req, res) => {
         askQueue = askQueue.then(() => ask(q)).catch(err => log(`ask failed: ${err}`))
       }
       break
+    case '/cancel':
+      // Only the answer the window means: a click that lands after it finished cancels nothing.
+      if (running && body.id === running.id) running.controller.abort()
+      break
     case '/settings':
       applySettings(body)
       savePrefs()
@@ -366,7 +401,7 @@ const server = createServer(async (req, res) => {
       send('snapshot', snapshot())
       break
     case '/model-result':
-      pendingModel.get(body.id)?.(body)
+      receiveModelResult(body)
       break
     case '/open': {
       // One window per session: a connected one is never duplicated.
