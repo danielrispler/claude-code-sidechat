@@ -2,7 +2,7 @@
 // `code` in backticks is rendered left-to-right and never translated.
 window.FAKE = {
   he: {
-    name: 'עברית', dir: 'rtl', placeholder: 'שאלה על הסשן…',
+    name: 'עברית', prompt: 'הפוך את קוד ההפעלה לחד-פעמי ותן לו לפוג אחרי דקה', dir: 'rtl', placeholder: 'שאלה על הסשן…',
     reply1: ['Claude עדכן את `server/server.mjs` כך שכל חלון מקבל קוד הפעלה חד-פעמי.', 'לפני השינוי הקוד נשאר בתוקף כל עוד השרת רץ. עכשיו הוא פג אחרי דקה אחת, או אחרי השימוש הראשון.'],
     reply2: ['הבדיקות עברו: 14 מתוך 14. נשאר להחליט איפה לשמור את ה-cookie.'],
     code: "const code = randomBytes(16).toString('hex')\ncodes.set(code, Date.now() + 60_000)",
@@ -18,7 +18,7 @@ window.FAKE = {
     simple: 'מוסבר בפשטות',
   },
   es: {
-    name: 'Español', dir: 'ltr', placeholder: 'Pregunta sobre la sesión…',
+    name: 'Español', prompt: 'haz que el código de arranque sea de un solo uso y caduque al cabo de un minuto', dir: 'ltr', placeholder: 'Pregunta sobre la sesión…',
     reply1: ['Claude actualizó `server/server.mjs` para que cada ventana reciba un código de arranque de un solo uso.', 'Antes, el código era válido mientras el servidor siguiera activo. Ahora caduca al cabo de un minuto o tras el primer uso.'],
     reply2: ['Las pruebas pasan: 14 de 14. Falta decidir dónde guardar la cookie.'],
     code: "const code = randomBytes(16).toString('hex')\ncodes.set(code, Date.now() + 60_000)",
@@ -36,6 +36,10 @@ window.FAKE = {
 }
 // Prompts, tool steps, fallbacks and untranslated turns stay English in every language.
 window.EN = {
+  reply1: ['Claude updated `server/server.mjs` so that every window gets a single-use launch code.', 'Before, the code stayed valid as long as the server was running. Now it expires after one minute, or after its first use.'],
+  reply2: ['Tests pass: 14 of 14. What is left is deciding where to keep the cookie.'],
+  askTitle: 'Where should the browser session be kept?',
+  options: [['Per-port cookie', 'Concurrent servers don’t overwrite each other.'], ['localStorage', 'Simpler, but readable by scripts on the page.']],
   earlier: [['add a test for the shutdown path', 'I added a test that closes stdin and asserts the server exits within 2s.'], ['why is CI red on Windows?', 'The path separator in `test/parent.mjs` was hard-coded.']],
   prompt: 'make the launch code single-use and expire it after a minute',
   tools1: ['Read server/server.mjs', 'Edit server/server.mjs (+18 −4)'],

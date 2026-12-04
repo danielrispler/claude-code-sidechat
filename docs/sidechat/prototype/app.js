@@ -18,20 +18,27 @@
   const foot = text => `<footer class="foot" dir="ltr">${text}</footer>`
   const quota = e => e.startsWith('claude') ? '<span class="tag cost">uses Claude quota</span>' : '<span class="tag zero">no Claude quota</span>'
   const tools = list => `<details class="tools" dir="ltr"><summary>${list.length} tool step${list.length > 1 ? 's' : ''} · ${esc(list.at(-1))}</summary><ul>${list.map(t => `<li><code>${esc(t)}</code></li>`).join('')}</ul></details>`
-  const block = (list, extra = '') => `<article class="reply">${target(paras(list) + extra)}${foot(`${engine()}${state.style === 'explain-simply' ? ' · <span lang="' + state.lang + '">' + d().simple + '</span>' : ''} <button type="button" data-act="retry">${engine() === 'apple' ? 'Retry with Smart' : 'Retry'}</button>`)}</article>`
-  const fallback = from => `<article class="reply fallback" dir="ltr"><p class="warn">Shown in English: the ${from} translation changed a code block.</p>${english(EN.fallback)}<button type="button" data-act="retry">${from === 'Fast' ? 'Retry with Smart' : 'Retry'}</button></article>`
+  const block = (list, extra = '') => `<article class="reply">${msg(target(paras(list) + extra), paras(list === d().reply1 ? EN.reply1 : EN.reply2) + extra)}${foot(`${engine()}${state.style === 'explain-simply' ? ' · <span lang="' + state.lang + '">' + d().simple + '</span>' : ''} <button type="button" data-act="retry">${engine() === 'apple' ? 'Retry with Smart' : 'Retry'}</button>`)}</article>`
+  const fallback = from => `<article class="reply fallback" dir="ltr"><p class="warn">Shown in English: the ${from} translation changed a code block.</p>${msg(english(EN.fallback))}<button type="button" data-act="retry">${from === 'Fast' ? 'Retry with Smart' : 'Retry'}</button></article>`
   const divider = p => `<h3 class="divider" dir="ltr">${esc(p)}</h3>`
 
   // The content comes in named parts, so A and B can keep two areas and C and D can interleave them.
   const who = text => `<p class="who" dir="ltr">${text}</p>`
+  // V4 only (body[data-originals]): every message gets Copy, and every translated one gets Show Original.
+  const extras = () => document.body.dataset.originals !== undefined
+  const msg = (html, original) => !extras() ? html : `<div class="msg"><div class="shown">${html}</div>${original ? `<div class="original" dir="ltr" lang="en" hidden>${original}</div>` : ''}
+    <div class="actions" dir="ltr">${original ? '<button type="button" data-orig aria-pressed="false">Show Original</button>' : ''}<button type="button" data-copy>Copy</button></div></div>`
   function mirrorParts() {
     const card = `<article class="card"><header dir="ltr"><span class="tag">AskUserQuestion</span> <span class="tag ${state.answered ? 'zero' : 'cost'}">${state.answered ? '✓ answered in terminal' : 'waiting: answer in the terminal'}</span></header>
       ${target(`<p class="small">${d().askHeader}</p><p><strong>${d().askTitle}</strong></p>`)}
       <ul>${d().options.map(([label, text]) => `<li><strong dir="ltr">${label}</strong>${target(`<p>${text}</p>`)}</li>`).join('')}</ul></article>`
+    const cardBody = card.slice(card.indexOf('</header>') + 9, card.lastIndexOf('</article>'))
+    const cardEn = `<p><strong>${EN.askTitle}</strong></p><ul>${EN.options.map(([l, t]) => `<li><strong>${l}</strong><p>${t}</p></li>`).join('')}</ul>`
+    const fullCard = card.replace(cardBody, () => msg(cardBody, cardEn))
     return {
       earlier: EN.earlier.map(([p, r]) => `<section class="turn old" dir="ltr">${divider(p)}${english(r)}<button type="button" data-act="translate">Translate</button></section>`).join(''),
-      prompt: divider(EN.prompt), reply1: block(d().reply1, pre(d().code)), tools1: tools(EN.tools1), failFast: fallback('Fast'),
-      tools2: tools(EN.tools2), reply2: block(d().reply2), failSmart: fallback('Smart'), card,
+      prompt: extras() ? `<div class="divider">${msg(target(`<p>${inline(d().prompt)}</p>`), `<p>${esc(EN.prompt)}</p>`)}</div>` : divider(EN.prompt), reply1: block(d().reply1, pre(d().code)), tools1: tools(EN.tools1), failFast: fallback('Fast'),
+      tools2: tools(EN.tools2), reply2: block(d().reply2), failSmart: fallback('Smart'), card: fullCard,
     }
   }
   function mirror() {
@@ -39,17 +46,17 @@
     return `${m.earlier}<section class="turn">${who('You → Claude')}${m.prompt}${m.reply1}${m.tools1}${m.failFast}${m.tools2}${m.reply2}${m.failSmart}${m.card}</section>`
   }
 
-  const q = text => `<article class="q">${who('You → sidechat · private, Claude never sees it')}${target(`<p>${inline(text)}</p>`)}</article>`
+  const q = text => `<article class="q">${who('You → sidechat · private, Claude never sees it')}${msg(target(`<p>${inline(text)}</p>`))}</article>`
   const files = (list, live) => `<ul class="files" dir="ltr">${list.map((f, i) => `<li class="${live && i === list.length - 1 ? 'live' : ''}">${live && i === list.length - 1 ? 'Reading' : 'Read'} <code>${f}</code></li>`).join('')}</ul>`
 
   function askParts() {
     const e = state.ask
     const saved = 'based on the session up to its last saved turn'
     return {
-      first: `${q(d().q1)}<article class="a">${who('sidechat')}${target(paras(d().a1))}${foot(`${e} · 4.2s ·${e === 'agy' ? '' : ' 18,420 tokens ·'} ${quota(e)} <button type="button" data-act="investigate">Investigate in repo</button>`)}</article>`,
+      first: `${q(d().q1)}<article class="a">${who('sidechat')}${msg(target(paras(d().a1)))}${foot(`${e} · 4.2s ·${e === 'agy' ? '' : ' 18,420 tokens ·'} ${quota(e)} <button type="button" data-act="investigate">Investigate in repo</button>`)}</article>`,
       session: '<p class="divider session" dir="ltr">new session</p>',
-      done: `${q(d().q2)}<article class="a inv">${who('sidechat')}<p class="tag" dir="ltr">Investigate · done</p>${files(['server/server.mjs', 'server/ui.html', 'test/server.test.mjs'])}${target(paras(d().a2))}${foot(`claude · 21.7s · 64,100 tokens · ${quota('claude')} · ${saved}`)}</article>`,
-      stopped: `${q(d().q4)}<article class="a inv">${who('sidechat')}<p class="tag" dir="ltr">Investigate · stopped at the tool-step limit</p>${files(['hooks/hooks.json', 'hooks/register.ts'])}${target(paras(d().partial))}${foot(`claude · 60.0s · ${quota('claude')} · ${saved}`)}</article>`,
+      done: `${q(d().q2)}<article class="a inv">${who('sidechat')}<p class="tag" dir="ltr">Investigate · done</p>${files(['server/server.mjs', 'server/ui.html', 'test/server.test.mjs'])}${msg(target(paras(d().a2)))}${foot(`claude · 21.7s · 64,100 tokens · ${quota('claude')} · ${saved}`)}</article>`,
+      stopped: `${q(d().q4)}<article class="a inv">${who('sidechat')}<p class="tag" dir="ltr">Investigate · stopped at the tool-step limit</p>${files(['hooks/hooks.json', 'hooks/register.ts'])}${msg(target(paras(d().partial)))}${foot(`claude · 60.0s · ${quota('claude')} · ${saved}`)}</article>`,
       confirm: `${q(d().q2)}<article class="confirm" dir="ltr"><p><strong>Investigate can’t reuse the prompt cache.</strong> Estimated input: ~92,000 tokens of Claude quota (approximate).</p><button type="button" data-act="confirm">Run anyway</button> <button type="button" data-act="cancel">Don’t run</button></article>`,
       running: state.plainAsk
         ? `${q(d().q3)}<article class="a running" id="running" dir="ltr">${who('sidechat')}<p class="working">${e} is working…</p><button type="button" data-act="cancel">Cancel</button></article>`
@@ -129,6 +136,20 @@
   document.addEventListener('click', e => {
     const b = e.target.closest('button')
     if (!b) return
+    const box = b.closest('.msg')
+    if ('orig' in b.dataset) {
+      const on = b.getAttribute('aria-pressed') !== 'true'
+      b.setAttribute('aria-pressed', on)
+      b.textContent = on ? 'Show Translation' : 'Show Original'
+      box.querySelector('.original').hidden = !on
+      box.querySelector('.shown').hidden = on
+      return
+    }
+    if ('copy' in b.dataset) {
+      const done = label => { b.textContent = label; setTimeout(() => { b.textContent = 'Copy' }, 1500) }
+      navigator.clipboard.writeText(box.querySelector(':scope > :is(.shown, .original):not([hidden])').innerText).then(() => done('Copied'), () => done('Copy Failed'))
+      return
+    }
     if ('jump' in b.dataset) return $('#running').scrollIntoView({ block: 'center' })
     if (b.dataset.mode) change({ mode: b.dataset.mode })
     else if (b.dataset.act) $('#toast').textContent = `Prototype: “${b.textContent}” does nothing here.`

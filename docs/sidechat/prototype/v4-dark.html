@@ -41,9 +41,14 @@ section.side { padding: 0; }
 .composer > span:last-child { grid-column: 2; }
 .composer button, .composer select { background: transparent; }
 .composer button.primary { background: var(--accent); }
+.msg > .actions { display: flex; gap: 6px; justify-content: flex-start; margin-top: 6px; font-family: system-ui, sans-serif; }
+.msg > .actions button { font-size: 11.5px; padding: 1px 8px; background: transparent; color: var(--dim); }
+.msg > .actions button:hover { color: var(--text); }
+.divider .msg p { font-weight: 600; }
+.original { text-align: left; }
 </style>
 </head>
-<body>
+<body data-originals>
 <header class="top">
   <h1 translate="no">claude-code-sidechat<span>main</span></h1>
   <span data-slot="mode"></span>
