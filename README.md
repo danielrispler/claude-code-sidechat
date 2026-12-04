@@ -27,6 +27,14 @@ Ask uses Claude Fork by default and the mirror uses Claude Haiku; both spend Cla
 
 Presets: `openai`, `gemini`, `openrouter`, `ollama` (localhost, no key). Instead of a preset, give `baseUrl`. Optional: `label`, and `contextCap` (characters of session context, default 600000). The profile then shows in the window's engine lists.
 
+A CLI you already use can answer Ask questions (never the mirror). Add it under `cliProfiles` in the same file; the window can't add or change one:
+
+```json
+{ "cliProfiles": { "gemini-cli": { "command": "/usr/local/bin/gemini", "promptVia": "stdin", "label": "Gemini CLI" } } }
+```
+
+The prompt goes on stdin (`"promptVia": "stdin"`), in a file (an argument containing `{promptFile}`) or as an argument (`{prompt}`, e.g. `"args": ["-p", "{prompt}"]`, limited by the OS command-line cap). It runs with no shell from an empty scratch dir, with that CLI's own permissions. On Windows, point `command` at the real `.exe` or at `node.exe` with the CLI's script as the first argument: `.cmd` and `.bat` shims are refused.
+
 ## Docs
 
 - [SPEC.md](docs/sidechat/SPEC.md): the v1 spec
