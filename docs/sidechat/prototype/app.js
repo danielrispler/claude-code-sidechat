@@ -36,24 +36,24 @@
   }
   function mirror() {
     const m = mirrorParts()
-    return `${m.earlier}<section class="turn">${m.prompt}${m.reply1}${m.tools1}${m.failFast}${m.tools2}${m.reply2}${m.failSmart}${m.card}</section>`
+    return `${m.earlier}<section class="turn">${who('You told Claude')}${m.prompt}${m.reply1}${m.tools1}${m.failFast}${m.tools2}${m.reply2}${m.failSmart}${m.card}</section>`
   }
 
-  const q = text => `<article class="q">${who('Side question · Claude doesn’t see this')}${target(`<p>${inline(text)}</p>`)}</article>`
+  const q = text => `<article class="q">${who('You asked sidechat · Claude doesn’t see this')}${target(`<p>${inline(text)}</p>`)}</article>`
   const files = (list, live) => `<ul class="files" dir="ltr">${list.map((f, i) => `<li class="${live && i === list.length - 1 ? 'live' : ''}">${live && i === list.length - 1 ? 'Reading' : 'Read'} <code>${f}</code></li>`).join('')}</ul>`
 
   function askParts() {
     const e = state.ask
     const saved = 'based on the session up to its last saved turn'
     return {
-      first: `${q(d().q1)}<article class="a">${target(paras(d().a1))}${foot(`${e} · 4.2s ·${e === 'agy' ? '' : ' 18,420 tokens ·'} ${quota(e)} <button type="button" data-act="investigate">Investigate in repo</button>`)}</article>`,
+      first: `${q(d().q1)}<article class="a">${who('sidechat answers')}${target(paras(d().a1))}${foot(`${e} · 4.2s ·${e === 'agy' ? '' : ' 18,420 tokens ·'} ${quota(e)} <button type="button" data-act="investigate">Investigate in repo</button>`)}</article>`,
       session: '<p class="divider session" dir="ltr">new session</p>',
-      done: `${q(d().q2)}<article class="a inv"><p class="tag" dir="ltr">Investigate · done</p>${files(['server/server.mjs', 'server/ui.html', 'test/server.test.mjs'])}${target(paras(d().a2))}${foot(`claude · 21.7s · 64,100 tokens · ${quota('claude')} · ${saved}`)}</article>`,
-      stopped: `${q(d().q4)}<article class="a inv"><p class="tag" dir="ltr">Investigate · stopped at the tool-step limit</p>${files(['hooks/hooks.json', 'hooks/register.ts'])}${target(paras(d().partial))}${foot(`claude · 60.0s · ${quota('claude')} · ${saved}`)}</article>`,
+      done: `${q(d().q2)}<article class="a inv">${who('sidechat answers')}<p class="tag" dir="ltr">Investigate · done</p>${files(['server/server.mjs', 'server/ui.html', 'test/server.test.mjs'])}${target(paras(d().a2))}${foot(`claude · 21.7s · 64,100 tokens · ${quota('claude')} · ${saved}`)}</article>`,
+      stopped: `${q(d().q4)}<article class="a inv">${who('sidechat answers')}<p class="tag" dir="ltr">Investigate · stopped at the tool-step limit</p>${files(['hooks/hooks.json', 'hooks/register.ts'])}${target(paras(d().partial))}${foot(`claude · 60.0s · ${quota('claude')} · ${saved}`)}</article>`,
       confirm: `${q(d().q2)}<article class="confirm" dir="ltr"><p><strong>Investigate can’t reuse the prompt cache.</strong> Estimated input: ~92,000 tokens of Claude quota (approximate).</p><button type="button" data-act="confirm">Run anyway</button> <button type="button" data-act="cancel">Don’t run</button></article>`,
       running: state.plainAsk
-        ? `${q(d().q3)}<article class="a running" id="running" dir="ltr"><p class="working">${e} is working…</p><button type="button" data-act="cancel">Cancel</button></article>`
-        : `${q(d().q4)}<article class="a inv running" id="running"><p class="tag" dir="ltr">Investigate · running</p>${files(['hooks/register.ts', 'server/server.mjs'], true)}<button type="button" data-act="cancel" dir="ltr">Cancel</button></article>`,
+        ? `${q(d().q3)}<article class="a running" id="running" dir="ltr">${who('sidechat answers')}<p class="working">${e} is working…</p><button type="button" data-act="cancel">Cancel</button></article>`
+        : `${q(d().q4)}<article class="a inv running" id="running">${who('sidechat answers')}<p class="tag" dir="ltr">Investigate · running</p>${files(['hooks/register.ts', 'server/server.mjs'], true)}<button type="button" data-act="cancel" dir="ltr">Cancel</button></article>`,
       queued: `${q(d().q3)}<p class="small" dir="ltr">Queued: starts when the running answer ends or is cancelled.</p>`,
     }
   }
@@ -66,8 +66,8 @@
   function timeline() {
     const m = mirrorParts(), a = askParts()
     const side = html => `<section class="side" aria-label="Side question">${html}</section>`
-    const claude = html => `<section class="main-msg">${who('Claude')}${html}</section>`
-    return `${m.earlier}${a.session}<section class="turn">${m.prompt}
+    const claude = html => `<section class="main-msg">${who('Claude replied')}${html}</section>`
+    return `${m.earlier}${a.session}<section class="turn">${who('You told Claude')}${m.prompt}
       ${claude(m.reply1)}${side(a.first)}${m.tools1}${claude(m.failFast)}${side(a.done)}${m.tools2}${claude(m.reply2)}${side(a.stopped)}
       ${claude(m.failSmart)}${m.card}${side(a.confirm)}${side(a.running)}${side(a.queued)}</section>`
   }
