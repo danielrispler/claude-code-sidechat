@@ -29,3 +29,34 @@ test('/sidechat [new] is the one command, and its answers never reach the main s
   expect(opened.isTextDisplayOnly).toBe(true)
   expect(spawns).toBe(1)
 })
+
+test('/sidechat with a window already connected prints where it is and launches nothing', async ($, on) => {
+  const runs: string[][] = []
+  const posted: string[] = []
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.messages', () => ({ value: [] }))
+  on('clock.sleep', () => new Promise<never>(() => {}))
+  on('process.spawn', async function* () {
+    yield { stream: 'stdout' as const, text: '{"type":"ready","url":"http://127.0.0.1:5555","token":"t"}\n' }
+    await new Promise<never>(() => {})
+  })
+  on('process.run', (_, e) => {
+    runs.push([...e.argv])
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('http.fetch', (_, e) => {
+    posted.push(e.url)
+    const text = e.url.endsWith('/open') ? '{"state":"already-open","url":"http://127.0.0.1:5555"}' : ''
+    return { value: { status: text ? 200 : 204, ok: true, headers: {}, text } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const shown = await $.command.run({ command: 'sidechat', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect(shown.isTextDisplayOnly).toBe(true)
+  expect(shown.text).toBe('sidechat window is already open: http://127.0.0.1:5555')
+  expect(posted).toContain('http://127.0.0.1:5555/open')
+  expect(runs).toEqual([])
+})

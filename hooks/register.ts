@@ -10,6 +10,7 @@ const READY_TIMEOUT_MS = 10_000
 
 type Msg = { role: 'user' | 'assistant'; text: string; isPrompt: boolean; tools: string[] }
 type Server = { url: string; token: string }
+type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string }
 type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string }
 
 const clip = (s: string) =>
@@ -22,7 +23,7 @@ let starting: Promise<Server | undefined> | undefined
 
 async function post($: EngineInterface, path: string, body: unknown) {
   if (!server) return
-  await $.http.fetch(`${server.url}${path}`, {
+  return $.http.fetch(`${server.url}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-sidechat-token': server.token },
     body: JSON.stringify(body),
@@ -122,13 +123,15 @@ export const register: Register = on => {
     const ready = await startServer($, await $.session.cwd())
     if (!ready) return shown('sidechat: the server did not start (is `node` on PATH?).')
     await pushTranscript($, false)
-    const url = `${ready.url}/?t=${ready.token}`
-    const opened = await $.process.run(
-      ['open', '-na', 'Google Chrome', '--args', `--app=${url}`, '--window-size=520,1000'],
-    ).catch(() => undefined)
-    if (opened?.exitCode === 0) return shown('sidechat: opened the window.')
-    await $.process.run(['open', url]).catch(() => undefined)
-    return shown('sidechat: opened the window in your default browser.')
+    // The server owns the launch (its platform adapter picks the command per OS),
+    // and launches nothing while a window is connected.
+    const res = await post($, '/open', {})
+    let opened: Opened | undefined
+    try { opened = JSON.parse(res?.text ?? '') } catch {}
+    if (opened?.state === 'already-open') return shown(`sidechat window is already open: ${opened.url}`)
+    if (opened?.state === 'app') return shown('sidechat: opened the window.')
+    if (opened?.state === 'browser') return shown('sidechat: opened the window in your default browser.')
+    return shown(`sidechat: could not open a browser; open ${ready.url}/?t=${ready.token} yourself.`)
   })
 
   on('session.end', async ($, e, next) => {
