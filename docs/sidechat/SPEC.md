@@ -2,6 +2,35 @@
 
 Status: v1 spec, revision 3 (2026-12-04): the 15 findings of the first independent review and the 12 of the second are applied. The plugin is `sidechat`, in its own repo `claude-code-sidechat`, and grows from the `he-sidecar` prototype (dsh PR #44). Background: [landscape-research.md](research/landscape-research.md), [research.md](research/research.md), [translation-research.md](research/translation-research.md). Terms: [GLOSSARY.md](GLOSSARY.md).
 
+## Remaining v1 work
+
+This handoff is based on `origin/main` at `205bdd8` and the open `sidechat` issues as of 2026-12-05. The [issue tracker](../agents/issue-tracker.md) governs the implementation run. Closed issues [#1–4, #6–7, #9–11, #13 and #15](https://github.com/danielrispler/claude-code-sidechat/issues?q=is%3Aissue+is%3Aclosed+label%3Asidechat) cover the shipped foundation. The completion checks below cover the remaining behavior and gaps found in the current code. The shared daemon and session tabs remain v1.1 ([#19](https://github.com/danielrispler/claude-code-sidechat/issues/19)).
+
+Run CI ticket #20 through its own non-draft PR first, per the breakdown review workflow. Once the maintainer merges it to `main`, use `issue-sidechat` for #5, #8, #12, #14, #16, #17, the Ask thread reset ticket once numbered, and the human check #18. Reuse the existing GitHub issues and their closed prerequisites. The table shows open prerequisites only, including the proposed additional edges. Record those edges and the updated acceptance criteria on the existing issues after this handoff is approved.
+
+| Issue | Open prerequisites | Route | Completion check |
+| --- | --- | --- | --- |
+| [#20 CI](https://github.com/danielrispler/claude-code-sidechat/issues/20) | None | medium · effort medium (workflow only, verified on a real PR) | Install dependencies and run the existing Node suite on Ubuntu, macOS Intel and Windows. Run `claude plugin validate .` in a separate CI job using Claude Code 2.1.332. Verify both jobs' checks on the PR. |
+| [#5 Auth](https://github.com/danielrispler/claude-code-sidechat/issues/5) | None | strong · effort high (trust boundary and mod/browser protocol) | Verify route-level channel separation, launch code expiry and single use, cookie isolation and window reopen, same-origin browser writes, Host validation and CSP. Cover manual launch fallback and keep the existing DOM sanitization checks. |
+| [#8 Engine profiles and keys](https://github.com/danielrispler/claude-code-sidechat/issues/8) | #5, #12 | strong · effort high (credential storage and trust boundary) | Create and edit a profile from the authenticated window and select it independently for Ask and Smart. Cover presets, manual model ID entry, model-list failure and the Gemini warning. Confirm valid legacy file-based profiles still load, stored keys stay write-only, a URL change clears the old key, and HTTP rejects CLI edits and ID collisions. Test editing a profile while two sessions are open so cached profile choices and credentials remain matched to the same destination. |
+| [#12 Auto-mirror](https://github.com/danielrispler/claude-code-sidechat/issues/12) | None | strong · effort high (queued provider calls and paid consent) | Test defaults, all free-to-paid transitions, delayed eligibility and queued work, latest-turn Smart retranslation and English fallback on code corruption. Verify buffered history, translation reuse on reload for the same block and settings, and automatic prompt translation only on a free path. Honor a saved Off on free paths and re-request consent on paid startup. |
+| [#16 Investigate cache spike](https://github.com/danielrispler/claude-code-sidechat/issues/16) | None | strong · effort high (real CLI permission boundary and quota evidence) | Measure cache reads and writes, required flags, session persistence, allowed tools and observable budget accounting on a disposable real session. Record the CLI version, evidence, chosen flags and unknowns here. |
+| [#14 Claude budget warning](https://github.com/danielrispler/claude-code-sidechat/issues/14) | #16, #8 | strong · effort high (mod-to-window usage state and quota accounting) | Use #16's measured accounting or the fallback below. Verify the 80% warning, deduplication, late usage after Cancel, and the budget failure with an engine switch or setup action from #8. |
+| [#17 Investigate in repo](https://github.com/danielrispler/claude-code-sidechat/issues/17) | #16, Ask thread reset | strong · effort high (restricted child process and streaming lifecycle) | Verify authenticated launch, current session and directory, prompt on stdin, streamed file activity, cap/timeout and Cancel process-tree cleanup, and cache-based confirmation tied to the current session and Ask thread. Keep the exchange in the current Ask thread and run the gated real CLI smoke test. |
+| Ask thread reset (proposed ticket) | #5 | strong · effort high (mod/browser reset, queued and running answers) | `/sidechat new` and the window's New chat control keep earlier items visible above a divider, preserve the Mirror and exclude earlier Ask items from the next question. Pending work from the old thread stays attached to that thread. |
+| [#18 Apple quality](https://github.com/danielrispler/claude-code-sidechat/issues/18) | None | human (judgment on real development text) | Compare 20 real turns against Haiku on an eligible Mac, then record the verdict about Fast as default. This can run alongside agent work. The final all-v1 review awaits the recorded verdict and issue closure. |
+
+The work uses the existing HTTP/SSE, mod and DOM seams under [Testing Decisions](#testing-decisions). Each implementer starts from the integration tip after its prerequisites have landed there. Use separate worktrees, run each new test red via an assertion failure before the fix, and run `npm test` after `npm install`, `claude plugin test .` and `claude plugin validate .`. Re-run the checks on merged work. The final code review, outside review and implementation PR follow the repo workflow.
+
+Resolve `strong` to `gpt-6.2-astra` and `medium` to `gpt-6.2-sol` on Codex using the listed effort. The tier equivalents on Claude Code are `opus` and `sonnet`. No worker is assigned to #18. See the [repo model mapping](../agents/ticket-routing.md).
+
+### Made without you
+
+- Document the window's session-end behavior as disconnecting and showing its closed state. The server and its helper processes exit. The window itself belongs to the user's browser.
+- Reuse the open issue set and add one proposed ticket for the Ask reset gap. #17 consumes the shared Ask-thread behavior and the authenticated browser channel. It also owns re-reading the session directory on a session change before Investigate can run.
+- #14 uses the spike's budget evidence and #8's engine setup when there is no alternate engine configured. #12 owns paid auto-mirror consent, which is tied to the effective Smart engine and destination. #8 uses that check when it edits the active profile, so the edit cannot carry consent to a new destination.
+- Use a disposable real session with a small dedicated fixture repo for #16 and the gated smoke test. Record aggregate usage, flags and pass/fail evidence. Reuse the existing 120-second answer timeout for Investigate and stop it after 20 tool-use events. The comparison for #18 uses turns the maintainer chooses.
+
 ## Problem Statement
 
 Claude Code talks in English inside a terminal. A developer who reads more comfortably in another language (Hebrew, Chinese, Japanese, Spanish, German, Arabic…) has to read long replies in a second language. A native English speaker who wants something explained more simply faces the same problem. Asking a follow-up question means either polluting the main session's context or copying text into another tool. Existing tools solve only part of this:
@@ -29,7 +58,7 @@ Setup and window
 3. As a developer running several sessions, I want each window's title to show the repo and current branch, so that I can tell the windows apart.
 4. As a developer, I want `/sidechat new` to start a fresh Ask thread while keeping the mirror, so that an old line of questioning doesn't steer new answers and I don't lose what I've read.
 5. As a developer, I want sidechat to need no API key on first run, so that I can try it in under a minute.
-6. As a developer, I want the window and every helper process to shut down with its session, so that nothing keeps running after I quit.
+6. As a developer, I want sidechat to disconnect its window and shut down its local server and every helper process with the session, so that none of sidechat's processes keep running after I quit.
 7. As a developer, I want my choices (language, style, engines) remembered across sessions, so that every new window starts the way I like it.
 
 Language and style
@@ -200,7 +229,7 @@ The rules:
   - Fast becoming ineligible
   - settings loaded at startup
 
-  Auto-mirroring on a paid path always needs an explicit opt-in made while that path is active. Manual actions ("Translate" and the retry buttons) spend only when clicked.
+  Auto-mirroring on a paid path always needs an explicit opt-in made while that path is active. Unknown provider cost is treated as potentially paid. Recheck queued automatic work at dispatch after a path change. Manual Translate and Retry spend only when clicked. Clicking Smart with a visible cost indication requests one latest-turn retranslation and does not opt in to paid auto-mirror.
 
 ### Apple helper
 
@@ -242,22 +271,22 @@ The rules:
 - **Investigate** spawns, in the session's working directory, `claude -p --resume <session> --fork-session --no-session-persistence --restricted --tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --output-format stream-json --verbose`. The prompt goes on stdin, which is closed right after it is written, never as an argument (length limits, and a prompt starting with `-`).
   - `--restricted` confines the file tools to the working directory, removes the tools that run commands, ignores user, project and local settings, and starts no plugin language servers. Managed settings and their hooks still apply, which is a documented caveat. All flags are listed in `claude --help` 2.1.332; whether `--verbose` is required is checked in the spike.
   - The prompt carries the question, the tutor instruction and the last few Ask exchanges. The exchange is then appended to the Ask thread.
-  - **Server-side cap**: a hard timeout, and a maximum number of tool-use events counted from the stream. When either is reached, the child's process tree is killed. The window shows any answer text so far, plus the list of files it read and a note saying which limit stopped it, so a run stopped mid-tool never shows an empty bubble. `--max-turns` is not available in 2.1.332.
+  - **Server-side cap**: a 120-second timeout and a maximum of 20 tool-use events counted from the stream. When either is reached, the child's process tree is killed. The window shows any answer text so far, plus the list of files it read and a note saying which limit stopped it, so a run stopped mid-tool never shows an empty bubble. `--max-turns` is not available in 2.1.332.
   - The saved transcript can lag behind a turn in progress, so the footer says "based on the session up to its last saved turn".
-- **Gate: the cache spike is the first step of the Investigate ticket.** On a real session it measures:
+- **Gate: [the cache spike](https://github.com/danielrispler/claude-code-sidechat/issues/16) runs before the Investigate ticket.** On a real session it measures:
   - the cache read and creation tokens for the command above, against the same command without `--tools`. `--restricted` and `--strict-mcp-config` already change the tool set relative to the main session in both variants, so a cache miss is expected; the spike measures how much is still read.
-  - for the variant without `--tools`: whether `dontAsk` alone denies `Edit`, `Write`, `Agent` and `WebSearch`. If any is allowed, that variant is rejected, or those tools are listed in `--disallowedTools`.
+  - for the variant without `--tools`: whether `dontAsk` alone denies `Edit`, `Write`, `Agent` and `WebSearch`. Only a variant that demonstrates the same read-only, repo-confined behavior and the same tool restrictions as the explicit allowlist is eligible.
   - whether `--verbose` is required;
   - whether the run writes any session file;
   - whether Investigate's spend counts toward the mod budget.
 
-  The variant that reads the most cache while staying read-only wins; `--tools Read,Grep,Glob` is the default. If neither reads the cache, the button shows a cost estimate before each run and asks for confirmation. The estimate is the session's latest known input size, from the last Claude call's reported usage. When no Claude call has run yet, it is the transcript's character count divided by 4, labelled approximate.
+  Of the variants that demonstrate repo confinement, read-only behavior and no session writes, choose the one that reads the most cache, favoring the explicit allowlist on a tie. Keep Investigate unavailable if neither variant demonstrates those properties. If neither demonstrates cache reuse, the button shows a cost estimate before each run and asks for confirmation. An inconclusive cache result requires confirmation too. The estimate is the session's latest known input size, from the last Claude call's reported usage. When no Claude call has run yet, it is the transcript's character count divided by 4, labelled approximate. Confirm against the current session and thread again if either changes before dispatch.
 
 ### Budget
 
-- The mod adds up the Claude tokens sidechat spends from each mod call's reported usage.
+- Track sidechat's Claude usage from each mod call once, including results received after Cancel. Count subprocess Investigate usage against the mod budget only if the spike shows it shares that budget.
 - It warns in the header at 80% of the mod budget. When a call fails on the budget, it shows a message with a one-click engine switch.
-- The 2M figure, and whether cache reads count toward it, come from aside's measurement on 2.1.270 (landscape §3.2) and are re-checked in the spike. If they differ, only the constants change.
+- The 2M figure and cache-read behavior come from aside's measurement on 2.1.270 (landscape §3.2). The spike records the limit, the window and which tokens count if observable. If the limit or window cannot be verified, label the warning as an estimate for the current Sidechat server lifetime based on the most recent evidence. The CLI's actual budget denial still triggers the engine switch. The switch offers an already configured compatible engine or opens engine setup and waits for a subsequent user action to run the request.
 
 ### Window, direction and security
 
@@ -273,7 +302,7 @@ The rules:
 - **Auth: two separate channels.**
   - **Mod to server**: a per-server secret that the server prints on its stdout at startup, read only by the mod and never given to a browser. The mod sends it as a header on every call (transcript, session events, model results, reset, shutdown, launch codes). These calls need no cookie or `Origin`.
   - **Browser to server**: every `/sidechat` that opens a window first asks the server, over the mod channel, to mint a fresh launch code: single-use, expiring within a minute, and invalid once exchanged. The window loads `/?code=<code>`. The server answers with a 200 that sets the cookie, and the page then cleans its own address with `history.replaceState`. That avoids redirect-time cookie handling differences between browsers.
-  - **The cookie**: named per port (`sidechat_<port>`), because cookies are shared across all ports of a host (RFC 6265 §1), so concurrent sessions on `127.0.0.1` never overwrite each other. It is HttpOnly, SameSite=Lax, a session cookie, and never `Secure` (the server is plain-HTTP loopback).
+  - **The cookie**: named per port (`sidechat_<port>`), because cookies are shared across all ports of a host (RFC 6265 §1), so concurrent sessions on `127.0.0.1` never overwrite each other. It is HttpOnly, SameSite=Lax, a session cookie, and never `Secure` (the server is plain-HTTP loopback). The manual-open fallback uses a fresh launch code too.
   - **Browser requests**: SSE authenticates by cookie. POSTs need the cookie plus a matching `Origin`, falling back to `Sec-Fetch-Site: same-origin` when `Origin` is absent. The `Host` check stays.
   - **What this does and doesn't hide**: the launch code may remain visible in the browser's process arguments or history, but it is inert after one use or a minute. Nothing reusable is ever in a URL.
   - The page is served with a strict Content-Security-Policy, and all rendered markdown is sanitized.
@@ -346,11 +375,11 @@ Cases:
 
 **Seam 3: a headless DOM test of the window** using a lightweight DOM library. It feeds mixed Hebrew/English and Spanish/English samples and XSS payloads in markdown, tool summaries and cards. It asserts the `dir` attributes, LTR code and sanitized output.
 
-**Gated real-`claude` smoke test** (opt-in, run in the spike and before release): Investigate reads no file outside the repo, writes no session file and runs no hooks from settings files.
+**Gated real-`claude` smoke test** (opt-in, run in the spike and before release): Investigate reads no file outside the disposable fixture repo, writes no session file and runs no fixture hooks from user, project or local settings. Run with a clean managed configuration and record the managed-settings caveat.
 
 **Apple helper**: a smoke test that compiles and translates a sentence, run only on an eligible Mac and skipped elsewhere.
 
-**CI**: seam 1 and seam 3 on macOS, Linux and Windows; `claude plugin validate`.
+**CI**: run seam 1 and seam 3 on macOS, Linux and Windows, and run `claude plugin validate .` in a validation job. Keep the live CLI and Apple translation checks gated.
 
 ## Out of Scope
 
