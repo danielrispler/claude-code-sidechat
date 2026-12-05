@@ -15,7 +15,7 @@ Infer the repo from `git remote -v`; `gh` does this inside a clone. GitHub share
 
 ## Tickets
 
-- **Body**: `## What to build`, a link to the spec, `## Acceptance criteria` as checkboxes, and `## Route` holding the `- **Route:**` line ([`ticket-routing`](../../skills/engineering/ticket-routing/SKILL.md)).
+- **Body**: `## What to build`, a link to the spec, `## Acceptance criteria` as checkboxes, and `## Route` holding the `- **Route:**` line ([repo routing](./ticket-routing.md)).
 - **Labels**: the feature's name (`sidechat` for v1; v1.1 tickets also carry `v1.1`), plus one status label from [triage-labels.md](./triage-labels.md): `ready-for-agent`, or `ready-for-human` for a ticket only the user can do.
 - **Blocking**: GitHub's native issue dependencies: `gh api --method POST repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by -F issue_id=<blocker-db-id>`, where the database id comes from `gh api repos/<owner>/<repo>/issues/<blocker> --jq .id` (not the `#number`). Create tickets in dependency order so blockers exist first.
 
