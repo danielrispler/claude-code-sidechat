@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Tickets for this repo live as GitHub issues; use the `gh` CLI for all operations. Specs stay in the repo as `docs/<feature>/SPEC.md`, beside the feature's glossary and ADRs.
+Tickets for this repo live as GitHub issues; use the `gh` CLI for all operations. The [Sidechat v1 spec](https://github.com/danielrispler/claude-code-sidechat/issues/36) is a GitHub parent issue. Its implementation tickets are native sub-issues. Keep the glossary and ADRs in the repository.
 
 ## Conventions
 
@@ -21,10 +21,7 @@ Infer the repo from `git remote -v`; `gh` does this inside a clone. GitHub share
 
 ## Publish
 
-Run the breakdown critic ([reviews.md](./reviews.md)) before the user sees a breakdown.
-
-
-When a skill says "publish to the issue tracker", create the issues above. Replacing an existing ticket set needs the user's approval of the new breakdown first.
+Run the breakdown critic ([reviews.md](./reviews.md)) before the user sees a breakdown. Publish the spec as a parent issue. Attach the approved tickets as native sub-issues and record their blocking dependencies. Replacing an existing ticket set needs the user's approval of the new breakdown first.
 
 ## Read, frontier and claim
 
@@ -38,7 +35,7 @@ When a skill says "publish to the issue tracker", create the issues above. Repla
 
 ## Implementing a spec
 
-`/implement-spec` runs a spec's tickets by these rules; where the installed skill differs, follow this section.
+`/implement-spec` takes the parent issue number or URL. Read the spec from the issue body and use its native sub-issues as the task list. Where the installed skill differs, follow this section.
 
 - **Integration branch.** Name it `issue-<feature>`, cut from `main`, and push it when created. Merge `origin/main` into it at the start of each pass.
 - **Routing.** Spawn every implementer by its ticket's route, by `ticket-routing`. A `ready-for-human` ticket goes to the user; its dependents wait until the user says it is done and it is closed.
