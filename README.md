@@ -5,7 +5,7 @@ Live translator, sidecar browser window, and zero-pollution Q&A assistant for Cl
 
 The `sidechat` plugin opens a side window for a live Claude Code session. It mirrors each turn in your own language (or in plain English) and answers follow-up questions about the session, without adding anything to the main session's context. RTL languages render right-to-left automatically.
 
-**Status: v1 in development.** The code here is an early prototype, which v1 grows from: `/sidechat` opens the window and `/sidechat new` starts a fresh side chat. What v1 will be is in [docs/sidechat/SPEC.md](docs/sidechat/SPEC.md); the work is tracked as GitHub issues.
+**Status: v1 in development.** The code here is an early prototype, which v1 grows from: `/sidechat` opens the window and `/sidechat new` starts a fresh side chat. The [v1 spec](https://github.com/danielrispler/claude-code-sidechat/issues/36) links to the remaining work in GitHub.
 
 ## Install
 
@@ -37,7 +37,7 @@ The prompt goes on stdin (`"promptVia": "stdin"`), in a file (an argument contai
 
 ## Docs
 
-- [SPEC.md](docs/sidechat/SPEC.md): the v1 spec
+- [V1 spec and implementation tickets](https://github.com/danielrispler/claude-code-sidechat/issues/36)
 - [GLOSSARY.md](docs/sidechat/GLOSSARY.md): terms
 - [research/](docs/sidechat/research/): architecture, translation and landscape research behind the spec
 
