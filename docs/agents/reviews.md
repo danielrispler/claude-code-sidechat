@@ -1,13 +1,14 @@
 # Outside reviews
 
-Three Gemini reviews through `agy`, each one round, read-only. Run from the repository's root; each takes up to 15 minutes, so run it as a background task. The reviewer reads `HEAD`, so commit what it should see. Check every finding against the code, fix the valid ones, and don't rerun on the fixes.
+Start the three read-only review scripts from the repository root and run one round each. Run Gemini through `agy` in the background and allow up to 15 minutes. The reviewer reads `HEAD`, so commit what it should see. Check every finding against the code and fix the valid ones.
 
 ## Spec critic
 
 Order: grill, draft spec, critic, fixes, veto summary, publish, `$to-tickets`. A docs-only or research spec skips the critic.
 
 - `node scripts/delegate.mjs pick critic --spec <draft>`
-- First line names `agy`: its findings follow. It names `claude` (Gemini short of quota or gave nothing): spawn a fresh subagent, never a fork, at the model and effort it names, with the printed prompt.
+- When the first line names `agy`, use the findings that follow.
+- When the first line names `claude`, create a temporary detached worktree at `HEAD`. From that worktree, pass the printed prompt on stdin to `claude -p --model <model> --effort <effort> --permission-mode plan --tools Read,Glob,Grep --strict-mcp-config` with the named model and effort. Remove the temporary worktree after the review.
 - **Veto summary.** Give the user at most eight lines: the consequential decisions made without them (hard to undo, visible to them, or spending quota) and every rejected finding. Publish only once they pass it.
 
 ## Breakdown critic

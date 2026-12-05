@@ -14,7 +14,7 @@ const MINUTES = 15;
 // Each kind of draft's brief, and the name the draft goes by in the prompt.
 const KINDS = {
   spec: {
-    critic: `You are the critic of a draft spec for this repository. Check every claim of the draft against the repository. Mark each claim verified, with its file:line or a command and its output, or unverified. Flag contradictions with CLAUDE.md, the glossary beside the spec, docs/agents/ and existing code. Rate each finding high, medium or low. You can change nothing: answer with your findings only.`,
+    critic: `You are the critic of a draft spec for this repository. Check every claim of the draft against the repository. Mark each claim verified, with its file:line or a command and its output, or unverified. Flag contradictions with the shared guidance in AGENTS.md, any Claude-specific guidance in CLAUDE.md, the glossary beside the spec, docs/agents/ and existing code. Rate each finding high, medium or low. You can change nothing: answer with your findings only.`,
     draft: "The draft",
   },
   breakdown: {
