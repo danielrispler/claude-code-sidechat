@@ -533,6 +533,7 @@ test('an AskUserQuestion card is translated as prose only: option labels stay En
   try {
     const win = await openWindow(s)
     const before = api.requests.length
+    await post(s, '/settings', { autoTranslate: true })
     await post(s, '/mirror', { session: 'test-session', blocks: [prompt('p1', 'pick storage'), card('c1', 'tu1')] })
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'c1' && f.data.translation && !f.data.isTranslating)), 'the live card is translated')
     assert.equal(api.requests.length, before + 1, 'one call for the whole card; the prompt waits for Translate')
@@ -549,6 +550,7 @@ test('a card whose translation does not come back as the same strings stays Engl
   const s = await start({ settings: { smartEngine: 'claude-haiku', autoTranslate: true, language: 'he', mirrorMode: 'smart' } })
   try {
     const win = await openWindow(s)
+    await post(s, '/settings', { autoTranslate: true })
     await post(s, '/mirror', { session: 'test-session', blocks: [card('c1', 'tu1')] })
     assert.ok(await waitFor(() => s.lines.some(l => l.type === 'haiku')))
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'c1' && f.data.isTranslating === false)))
@@ -890,7 +892,8 @@ test('explain simply calls the Smart engine, even for English', async () => {
   const s = await start({ settings: { smartEngine: 'test' } })
   try {
     const win = await openWindow(s)
-    await post(s, '/settings', { autoTranslate: true, style: 'explain-simply' })
+    await post(s, '/settings', { style: 'explain-simply' })
+    await post(s, '/settings', { autoTranslate: true })
     const before = api.requests.length
     await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed it.')] })
     await translated(win, 'r1')
@@ -927,7 +930,8 @@ test('Ask and mirror prompts name the target language and style, and what is in 
   const s = await start({ settings: { askEngine: 'test', smartEngine: 'test' } })
   try {
     const win = await openWindow(s)
-    await post(s, '/settings', { language: 'Hebrew', style: 'explain-simply', autoTranslate: true })
+    await post(s, '/settings', { language: 'Hebrew', style: 'explain-simply' })
+    await post(s, '/settings', { autoTranslate: true })
     await post(s, '/ask', { question: 'what happened?' })
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'msg' && f.data.kind === 'answer' && f.data.done)))
     const system = api.requests.at(-1).body.messages[0].content
@@ -1155,5 +1159,37 @@ test('in Fast, an AskUserQuestion card is translated on device too, its option l
     assert.equal(card.via, 'fast')
     assert.equal(api.requests.length, before, 'no paid call')
     assert.ok(stubLog(log).includes('translate en>he'))
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('free mirror starts on, switching to paid needs fresh consent', async () => {
+  const s = await start()
+  try {
+    assert.equal((await snapshotOf(s)).settings.autoTranslate, true)
+    await post(s, '/settings', { style: 'explain-simply', autoTranslate: true })
+    const snapshot = await snapshotOf(s)
+    assert.equal(snapshot.settings.autoTranslate, false)
+    assert.match(snapshot.mirrorNotice, /auto-mirror/i)
+    await post(s, '/settings', { autoTranslate: true })
+    assert.equal((await snapshotOf(s)).settings.autoTranslate, true)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('Smart retranslates the latest turn once and rejects changed fenced code', async () => {
+  const s = await start({ settings: { language: 'es' } })
+  const win = await openWindow(s)
+  try {
+    const blocks = [prompt('p1', 'Earlier'), reply('r1', 'Earlier reply'), prompt('p2', 'Latest'), reply('r2', 'Run this:\n~~~sh\necho ok\n~~~')]
+    await post(s, '/mirror', { blocks, isOpening: true })
+    await post(s, '/settings', { mirrorMode: 'smart' })
+    assert.ok(await waitFor(() => s.lines.filter(l => l.type === 'haiku').length === 2))
+    const snapshot = await snapshotOf(s)
+    assert.equal(snapshot.settings.autoTranslate, false)
+    assert.equal(snapshot.mirror.blocks[0].translation, undefined)
+    assert.equal(snapshot.mirror.blocks[1].translation, undefined)
+    assert.equal(snapshot.mirror.blocks[2].translation, 'claude haiku answer')
+    assert.equal(snapshot.mirror.blocks[3].translation, undefined)
+    assert.match(snapshot.mirror.blocks[3].error, /code/i)
+    assert.equal(snapshot.mirror.blocks[3].via, 'smart')
   } finally { await win.close(); s.parent.kill('SIGKILL') }
 })

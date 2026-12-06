@@ -100,7 +100,7 @@
     <button id="scope-full" aria-pressed="false" data-str="scopeFull" data-str-title="scopeFullTitle"></button>
   </span>
   <label><span data-str="askEngine"></span> <select id="ask-engine"></select></label>
-  <label><input type="checkbox" id="auto"> <span data-str="auto"></span></label>
+  <label><input type="checkbox" id="auto"> <span id="auto-label" data-str="auto"></span></label>
   <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
   <button id="new-chat" data-str="newChat"></button>
 </header>
@@ -231,7 +231,7 @@ const button = (attr, value, label) => `<button type="button" ${attr}="${esc(val
 const isTranslated = b => b.translation !== undefined && b.via !== 'pass-through'
 // Fast output gets a Smart retry; Smart output a plain one. Both spend only when clicked.
 // A Fast block that failed (a lost mask) stays English, and offers Smart too.
-const retry = b => (isTranslated(b) || (b.error && b.via === 'fast')) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
+const retry = b => (isTranslated(b) || b.error) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
 const translating = b => b.isTranslating ? `<span class="working">${STR.translating}</span>` : ''
 const failed = b => b.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(b.error)}</div>` : ''
 
@@ -380,6 +380,7 @@ $('log').addEventListener('toggle', e => {
 }, true)
 const setTitle = t => { document.title = t; $('title').textContent = t }
 
+let displayedPath
 let settings = {}
 let target = {}
 const setInputDirection = dir => $('input').setAttribute('dir', dir === 'rtl' ? 'rtl' : 'ltr')
@@ -388,6 +389,12 @@ let shownLanguage // so a change to another setting leaves the picker as the use
 // The picker lists native names; a language that isn't listed is typed.
 function showPreferences(s) {
   settings = s.settings
+  displayedPath = s.mirrorPath
+  $('auto').checked = !!settings.autoTranslate
+  $('auto').disabled = displayedPath === 'checking'
+  const paid = displayedPath && displayedPath !== 'free' && displayedPath !== 'checking'
+  $('auto-label').textContent = paid ? 'Auto-mirror (uses quota or API credit)' : STR.auto
+  banner(s.mirrorNotice)
   target = s.target
   const isNewLanguage = settings.language !== shownLanguage
   if (isNewLanguage) {
@@ -414,6 +421,7 @@ function showStyle() {
   $('fast').disabled = isSimply || !isReady
   $('fast').title = isSimply ? STR.requiresSmart : isReady ? '' : fast.state === 'disabled' && fast.target === target.code ? `${fast.reason} ${fast.fix}` : STR.checkingFast
   $('fast').setAttribute('aria-pressed', isFast)
+  $('smart').textContent = target.code === 'en' && !isSimply ? STR.smart : 'Smart (uses quota or API credit)'
   $('smart').setAttribute('aria-pressed', !isFast)
 }
 $('fast').onclick = () => { save({ mirrorMode: 'fast' }); showStyle() }
@@ -447,7 +455,7 @@ const setScope = (s, isSaved) => {
 $('scope-last').onclick = () => setScope('last', true)
 $('scope-full').onclick = () => setScope('full', true)
 $('ask-engine').onchange = e => { save({ askEngine: e.target.value }); showScope() }
-$('auto').onchange = e => save({ autoTranslate: e.target.checked })
+$('auto').onchange = e => post('/settings', { autoTranslate: e.target.checked, mirrorPath: displayedPath })
 $('smart-engine').onchange = e => save({ smartEngine: e.target.value })
 $('language').onchange = e => {
   $('language-other').hidden = !!e.target.value

@@ -7,6 +7,24 @@
 // whole block.
 
 const FENCE = /^\s*(```|~~~)/
+// Preserve each fenced region verbatim, including its delimiters and an unclosed tail.
+function fences(text) {
+  const blocks = []
+  let delimiter = ''
+  for (const line of text.split('\n')) {
+    const mark = line.match(/^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$/)
+    if (delimiter) {
+      blocks.at(-1).push(line)
+      if (mark && mark[1].startsWith(delimiter) && !mark[2].trim()) delimiter = ''
+    } else if (mark) {
+      delimiter = mark[1]
+      blocks.push([line])
+    }
+  }
+  return blocks
+}
+export const keepsFences = (input, output) => JSON.stringify(fences(input)) === JSON.stringify(fences(output))
+
 // Leading list markers, task boxes, heading hashes and quote marks, repeated (a quoted list)
 const PREFIX = /^(?:\s*(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|>\s?))*/
 // Inline code, a link's target, a bare URL, a path that starts with / ~/ ./ ../,
