@@ -496,7 +496,7 @@ async function openWindow(s) {
   const decoder = new TextDecoder()
   let text = ''
   void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
-  const frames = () => text.split('\n\n').filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
+  const frames = () => text.split('\n\n').slice(0, -1).filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
   await waitFor(() => frames().some(f => f.event === 'snapshot'))
   return { frames, raw: () => text, snapshot: () => frames().filter(f => f.event === 'snapshot').at(-1).data, close: () => reader.cancel() }
 }
@@ -1085,9 +1085,12 @@ const appleEnv = (extra = {}) => {
 }
 const stubLog = log => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [])
 // Fast as the window sees it, once the eligibility check has settled.
-async function settledFast(s) {
+async function settledFast(win) {
   let fast
-  await waitFor(async () => (fast = (await snapshotOf(s)).fast).state !== 'checking')
+  assert.ok(await waitFor(() => {
+    fast = win.frames().findLast(f => f.data?.fast)?.data.fast
+    return fast?.state === 'ready' || fast?.state === 'disabled'
+  }, 30_000), 'the window received a settled Fast eligibility result')
   return fast
 }
 
@@ -1103,17 +1106,19 @@ test('each Fast eligibility failure disables Fast with its own reason and fix, c
   for (const c of cases) {
     const { log, env } = appleEnv(c.env)
     const s = await start({ settings: { language: 'he' }, env })
+    const win = await openWindow(s)
     try {
-      const fast = await settledFast(s)
+      const fast = await settledFast(win)
       assert.equal(fast.state, 'disabled', JSON.stringify(c.env))
       assert.match(fast.reason, c.reason)
       assert.match(fast.fix, c.fix)
       assert.equal(stubLog(log).filter(l => l.startsWith('start')).length, c.helperStarts, `helper starts for ${JSON.stringify(c.env)}`)
-    } finally { s.parent.kill('SIGKILL') }
+    } finally { await win.close(); s.parent.kill('SIGKILL') }
   }
   const { env } = appleEnv()
   const s = await start({ settings: { language: 'he' }, env })
-  try { assert.deepEqual(await settledFast(s), { state: 'ready', target: 'he' }) } finally { s.parent.kill('SIGKILL') }
+  const win = await openWindow(s)
+  try { assert.deepEqual(await settledFast(win), { state: 'ready', target: 'he' }) } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
 
 // A live reply block on the Fast mirror, as the open window sees it once it settles.
@@ -1130,7 +1135,7 @@ test('Fast translates prose on device, keeping code, inline code, URLs and paths
   const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    await settledFast(win)
     const before = api.requests.length
     const block = await fastBlock(s, win, REPLY)
     assert.equal(block.translation, 'FIXED IN `server.mjs` AND src/apple.mjs, SEE https://example.com/a AND ~/notes.\n\n```js\nconst x = 1\n```')
@@ -1148,7 +1153,7 @@ test('a masked span lost by Fast shows the block in English with Retry with Smar
   const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    await settledFast(win)
     const before = api.requests.length
     const block = await fastBlock(s, win, REPLY)
     assert.equal(block.translation, undefined, 'no corrupted translation is shown')
@@ -1170,7 +1175,7 @@ test('the Apple helper restarts after a crash, stops when idle and dies with the
     await new Promise(r => setTimeout(r, 500))
     assert.equal(helperPids(log).length, 0, 'nothing is built or started before a window opens')
     win = await openWindow(s)
-    await settledFast(s)
+    await settledFast(win)
     // The first helper dies under the request; a new one takes it over.
     const block = await fastBlock(s, win, 'Hello there.')
     assert.equal(block.translation, 'HELLO THERE.')
@@ -1210,7 +1215,7 @@ test('while Fast is disabled the Fast mirror leaves blocks in English and never 
   const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' } })
   const win = await openWindow(s)
   try {
-    assert.equal((await settledFast(s)).state, 'disabled')
+    assert.equal((await settledFast(win)).state, 'disabled')
     assert.equal(win.snapshot().settings.mirrorMode, 'fast', 'Fast is the default mirror')
     const before = api.requests.length
     await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Hello.')] })
@@ -1234,7 +1239,7 @@ test('Retry with Smart on a Fast block that lost a mask translates it with the S
   const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    await settledFast(win)
     const failed = await fastBlock(s, win, REPLY)
     assert.ok(failed.error)
     const before = api.requests.length
@@ -1249,7 +1254,7 @@ test('in Fast, an AskUserQuestion card is translated on device too, its option l
   const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    await settledFast(win)
     const before = api.requests.length
     const input = { questions: [{ header: 'Storage', question: 'Where to keep it?', options: [{ label: 'cookie', description: 'Per port.' }] }] }
     await modPost(s, '/mirror', { session: 'test-session', blocks: [{ kind: 'ask', uuid: 'c1', index: 0, toolUseId: 'tu1', input }] })
@@ -1281,7 +1286,7 @@ test('Smart retranslates the latest turn once and rejects changed fenced code', 
   const s = await start({ settings: { language: 'es' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    await settledFast(win)
     const blocks = [prompt('p1', 'Earlier'), reply('r1', 'Earlier reply'), prompt('p2', 'Latest'), reply('r2', 'Run this:\n- ~~~sh\n  echo ok\n  ~~~')]
     await modPost(s, '/mirror', { blocks, isOpening: true })
     await post(s, '/settings', { mirrorMode: 'smart' })
@@ -1365,7 +1370,7 @@ test('selecting already-active Smart cannot spend quota', async () => {
     const s = await start({ settings: { language: 'es', style }, env })
     const win = await openWindow(s)
     try {
-      assert.equal((await settledFast(s)).state, style === 'explain-simply' ? 'ready' : 'disabled')
+      assert.equal((await settledFast(win)).state, style === 'explain-simply' ? 'ready' : 'disabled')
       await modPost(s, '/mirror', { blocks: [reply('r', 'Earlier reply')], isOpening: true })
       await post(s, '/settings', { mirrorMode: 'smart' })
       const block = (await snapshotOf(s)).mirror.blocks[0]
@@ -1380,7 +1385,7 @@ test('Fast mirrors live prompts and translates prose after an inline backtick sp
   const s = await start({ settings: { language: 'es' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    assert.deepEqual(await settledFast(win), { state: 'ready', target: 'es' })
     await modPost(s, '/mirror', { blocks: [prompt('p', '```code```\ntranslate this')] })
     const block = await translated(win, 'p')
     assert.equal(block.translation, '```code```\nTRANSLATE THIS')
@@ -1393,7 +1398,7 @@ test('Fast rejects a fence introduced by the translator and keeps English for Re
   const s = await start({ settings: { language: 'es' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    await settledFast(win)
     const block = await fastBlock(s, win, REPLY)
     assert.equal(block.text, REPLY)
     assert.equal(block.translation, undefined)
