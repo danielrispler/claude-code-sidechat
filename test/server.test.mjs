@@ -1407,3 +1407,74 @@ test('Fast rejects a fence introduced by the translator and keeps English for Re
     assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
   } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
+
+test('profile edits bind write-only credentials and paid consent to the destination across sessions', async () => {
+  const first = await start({ settings: { language: 'he', mirrorMode: 'smart', smartEngine: 'test', cliProfiles: CLI_PROFILES } })
+  const second = await start({ tmp: first.tmp })
+  try {
+    const draft = { id: 'test', label: 'Edited', model: 'test-model', baseUrl: api.url, key: 'profile-secret' }
+    const engine = async s => (await snapshotOf(s)).engines.find(e => e.id === 'test')
+    const edit = async (s, fields) => post(s, '/profiles', { ...draft, revision: (await engine(s)).revision, ...fields })
+    assert.equal((await edit(first, {})).status, 204)
+    const original = await engine(second)
+    assert.equal(original.hasKey, true)
+    assert.ok(!JSON.stringify(await snapshotOf(second)).includes('profile-secret'))
+    const route = (await snapshotOf(second)).mirrorRoute
+    await post(second, '/settings', { autoTranslate: true, mirrorRoute: route })
+    assert.equal((await snapshotOf(second)).settings.autoTranslate, true)
+    assert.equal((await edit(first, { baseUrl: api.url + '/other', key: undefined })).status, 204)
+    const changed = await snapshotOf(second)
+    assert.equal(changed.settings.autoTranslate, false)
+    assert.equal(changed.engines.find(e => e.id === 'test').hasKey, false)
+    assert.equal((await post(second, '/profiles', { ...draft, revision: original.revision })).status, 409)
+    for (const fields of [{ id: 'piped' }, { type: 'cli' }, { cliProfiles: {} }, { id: 'claude-fork' }]) {
+      assert.equal((await post(first, '/profiles', { ...draft, ...fields })).status, 400)
+    }
+    const file = join(first.tmp, 'config', 'keys.json')
+    assert.ok(!readFileSync(file, 'utf8').includes('profile-secret'))
+    if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
+  } finally { first.parent.kill('SIGKILL'); second.parent.kill('SIGKILL') }
+})
+
+test('two windows list models and ask with the credential for the selected URL only', async () => {
+  const a = await start()
+  const b = await start({ tmp: a.tmp })
+  const chatApi = await startFakeOpenAI()
+  const requests = []
+  const provider = http.createServer((req, res) => {
+    requests.push([req.url, req.headers.authorization])
+    res.end(JSON.stringify({ data: [{ id: 'listed-model' }] }))
+  })
+  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
+  const baseUrl = 'http://127.0.0.1:' + provider.address().port
+  try {
+    for (const path of ['/profiles', '/models']) {
+      assert.equal((await modPost(a, path, {})).status, 403)
+      const { cookie } = await browserHeaders(a)
+      assert.equal((await fetch(a.url + path, { method: 'POST', headers: { cookie } })).status, 403)
+    }
+    const profile = { id: 'custom', label: 'Custom', model: 'listed-model', baseUrl }
+    assert.equal((await post(a, '/profiles', { ...profile, key: 'model-secret' })).status, 204)
+    const original = (await snapshotOf(b)).engines.find(e => e.id === profile.id)
+    const list = { id: original.id, revision: original.revision, baseUrl }
+    assert.deepEqual(await (await post(b, '/models', list)).json(), ['listed-model'])
+    assert.deepEqual(requests.at(-1), ['/models', 'Bearer model-secret'])
+    await post(b, '/models', { ...list, baseUrl: baseUrl + '/elsewhere' })
+    assert.deepEqual(requests.at(-1), ['/elsewhere/models', undefined])
+    await post(b, '/settings', { askEngine: 'custom' })
+    await post(a, '/profiles', { ...profile, revision: original.revision, baseUrl: chatApi.url, key: 'updated-secret' })
+    const stream = await watch(b)
+    try {
+      await post(b, '/ask', { question: 'hello' })
+      const { raw, msg } = await stream.until('answer')
+      assert.equal(msg.meta.engine, 'Custom')
+      assert.equal(msg.error, undefined)
+      assert.doesNotMatch(raw, /model-secret|updated-secret/)
+      assert.equal(chatApi.requests.at(-1).authorization, 'Bearer updated-secret')
+    } finally { await stream.close() }
+    for (const name of readdirSync(a.tmp).filter(n => n.startsWith('sidechat-'))) {
+      const log = join(a.tmp, name, 'server.log')
+      if (existsSync(log)) assert.doesNotMatch(readFileSync(log, 'utf8'), /model-secret|updated-secret/)
+    }
+  } finally { a.parent.kill('SIGKILL'); b.parent.kill('SIGKILL'); provider.close(); chatApi.close() }
+})

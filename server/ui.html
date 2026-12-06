@@ -80,6 +80,10 @@
   th, td { border: 1px solid var(--line); padding: 3px 8px; }
   #banner { display: none; padding: 6px 12px; background: #3d2a17; color: var(--warn); font-size: 13px; }
   #banner.show { display: block; }
+  #profile-editor { padding: 4px 12px; overflow-y: auto; }
+  #profile-editor summary { cursor: pointer; }
+  #profile-form { display: grid; gap: 6px; padding: 8px 0; }
+  #gemini-warning { color: var(--warn); }
 </style>
 </head>
 <body>
@@ -104,6 +108,23 @@
   <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
   <button id="new-chat" data-str="newChat"></button>
 </header>
+<details id="profile-editor">
+  <summary data-str="profiles"></summary>
+  <form id="profile-form">
+    <label><span data-str="profile"></span> <select id="profile-choice" name="profile"></select></label>
+    <label><span data-str="preset"></span> <select id="profile-preset" name="preset"></select></label>
+    <label><span data-str="profileName"></span> <input id="profile-name" name="label" required></label>
+    <label><span data-str="baseUrl"></span> <input id="profile-url" name="baseUrl" type="url" required></label>
+    <p id="gemini-warning" data-str="geminiWarning" hidden></p>
+    <label><span data-str="key"></span> <input id="profile-key" name="key" type="password" autocomplete="off"></label>
+    <span id="key-state"></span>
+    <label><span data-str="model"></span> <input id="profile-model" name="model" list="model-options" required></label>
+    <datalist id="model-options"></datalist>
+    <button id="list-models" type="button" data-str="listModels"></button>
+    <button type="submit" data-str="saveProfile"></button>
+    <span id="profile-status" role="status"></span>
+  </form>
+</details>
 <div id="banner" role="status"></div>
 <main id="log"></main>
 <footer>
@@ -127,6 +148,12 @@ const post = (path, body) => fetch(path, {
 
 // ---- every string the window shows (SPEC: Window; English only in v1)
 const STR = {
+  profiles: 'Engine profiles', profile: 'Profile', newProfile: 'New profile', preset: 'Preset', custom: 'Custom',
+  profileName: 'Name', baseUrl: 'Base URL', model: 'Model ID', key: 'API key (optional)', storedKey: 'Key saved for this URL',
+  geminiWarning: 'Use a billed Gemini key for private code. Google may use content sent with a free-tier key for training.',
+  listModels: 'List models', saveProfile: 'Save profile', saved: 'Profile saved.', modelFallback: 'Type a model ID manually.',
+  modelsReady: 'Choose or type a model ID.', failedSave: 'Could not save the profile. Try again.',
+  staleProfile: 'This profile changed. Select it again to load its latest values.',
   language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code',
   style: 'Style', asWritten: 'As written', explainSimply: 'Explain simply',
   mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', smartPaid: 'Smart (uses quota or API credit)', autoPaid: 'Auto-mirror (uses quota or API credit)', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
@@ -264,7 +291,24 @@ function cardHtml(b, isAnswered) {
   }).join('')
   const state = isAnswered ? `<span class="tag answered">✓ ${STR.answered}</span>` : `<span class="tag waiting">${STR.waiting}</span>`
   const translated = isTranslated(b) ? { html: draw(b.translation), lang: b.lang, dir: b.dir } : undefined
-  return `<header class="who" dir="ltr"><span>${STR.mirrorTag} · AskUserQuestion</span> ${state}</header>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
+  return `<header class="who" dir="ltr"><span>${STR.mirrorTag} · AskUserQuestion</span> ${state}</header>
+<details id="profile-editor">
+  <summary data-str="profiles"></summary>
+  <form id="profile-form">
+    <label><span data-str="profile"></span> <select id="profile-choice" name="profile"></select></label>
+    <label><span data-str="preset"></span> <select id="profile-preset" name="preset"></select></label>
+    <label><span data-str="profileName"></span> <input id="profile-name" name="label" required></label>
+    <label><span data-str="baseUrl"></span> <input id="profile-url" name="baseUrl" type="url" required></label>
+    <p id="gemini-warning" data-str="geminiWarning" hidden></p>
+    <label><span data-str="key"></span> <input id="profile-key" name="key" type="password" autocomplete="off"></label>
+    <span id="key-state"></span>
+    <label><span data-str="model"></span> <input id="profile-model" name="model" list="model-options" required></label>
+    <datalist id="model-options"></datalist>
+    <button id="list-models" type="button" data-str="listModels"></button>
+    <button type="submit" data-str="saveProfile"></button>
+    <span id="profile-status" role="status"></span>
+  </form>
+</details>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
 }
 function toolsHtml(group) {
   const last = group.steps.at(-1).text
@@ -431,6 +475,60 @@ $('fast').onclick = () => { save({ mirrorMode: 'fast' }); showStyle() }
 $('smart').onclick = () => { save({ mirrorMode: 'smart', smartRouteKey: displayedSmartKey }); showStyle() }
 const save = patch => { Object.assign(settings, patch); post('/settings', patch) }
 let engines = []
+let presets = {}
+let editing
+const options = pairs => pairs.map(([value, text]) => `<option value="${esc(value)}">${esc(text)}</option>`).join('')
+function fillProfiles() {
+  const selected = $('profile-choice').value
+  $('profile-choice').innerHTML = options([['', STR.newProfile], ...engines.filter(e => e.revision).map(e => [e.id, e.label])])
+  $('profile-choice').value = selected
+}
+function showEndpoint() {
+  const url = $('profile-url').value
+  const preset = Object.keys(presets).find(id => presets[id] === url) || ''
+  $('profile-preset').value = preset
+  $('gemini-warning').hidden = preset !== 'gemini'
+  $('key-state').textContent = editing?.hasKey && editing.baseUrl === url ? STR.storedKey : ''
+  $('model-options').replaceChildren()
+  $('profile-key').value = ''
+  $('profile-status').textContent = ''
+}
+function selectProfile() {
+  editing = engines.find(e => e.revision && e.id === $('profile-choice').value)
+  $('profile-name').value = editing?.label ?? ''
+  $('profile-url').value = editing?.baseUrl ?? ''
+  $('profile-model').value = editing?.model ?? ''
+  showEndpoint()
+}
+$('profile-choice').onchange = selectProfile
+$('profile-url').oninput = showEndpoint
+$('profile-preset').onchange = e => { $('profile-url').value = presets[e.target.value] ?? ''; $('profile-model').value = ''; showEndpoint() }
+function draft() {
+  return { id: editing?.id, revision: editing?.revision, baseUrl: $('profile-url').value.trim(), key: $('profile-key').value || undefined }
+}
+$('list-models').onclick = async () => {
+  const request = draft()
+  try {
+    const res = await post('/models', request)
+    if (!res.ok) throw Error()
+    const ids = await res.json()
+    if (request.baseUrl !== draft().baseUrl || request.id !== editing?.id) return
+    $('model-options').innerHTML = options(ids.map(id => [id, id]))
+    $('profile-status').textContent = ids.length ? STR.modelsReady : STR.modelFallback
+  } catch { $('profile-status').textContent = STR.modelFallback }
+}
+$('profile-form').onsubmit = async event => {
+  event.preventDefault()
+  const body = { ...draft(), label: $('profile-name').value.trim(), model: $('profile-model').value.trim() }
+  body.id ??= crypto.randomUUID()
+  try {
+    const res = await post('/profiles', body)
+    if (!res.ok) { $('profile-status').textContent = res.status === 409 ? STR.staleProfile : STR.failedSave; return }
+    $('profile-choice').value = ''
+    selectProfile()
+    $('profile-status').textContent = STR.saved
+  } catch { $('profile-status').textContent = STR.failedSave }
+}
 function fillEngines() {
   for (const [sel, key] of [[$('ask-engine'), 'askEngine'], [$('smart-engine'), 'smartEngine']]) {
     const groups = {}
@@ -498,6 +596,9 @@ events.addEventListener('snapshot', e => {
   $('auto').checked = !!settings.autoTranslate
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
   engines = s.engines
+  presets = s.presets ?? {}
+  $('profile-preset').innerHTML = options([['', STR.custom], ...Object.keys(presets).map(id => [id, id])])
+  fillProfiles()
   fillEngines()
   setTitle(s.title)
   view.chat = new Map(s.chat.map(m => [m.id, m]))
@@ -507,6 +608,13 @@ events.addEventListener('snapshot', e => {
 })
 events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner(STR.closed) }
 events.onopen = () => { if ($('banner').textContent === STR.closed) banner('') }
+events.addEventListener('profiles', e => {
+  const s = JSON.parse(e.data)
+  engines = s.engines
+  showPreferences(s)
+  fillProfiles()
+  fillEngines()
+})
 events.addEventListener('settings', e => showPreferences(JSON.parse(e.data)))
 events.addEventListener('msg', e => { const m = JSON.parse(e.data); view.chat.set(m.id, m); if (m.kind === 'answer') followDirection(m, m.text); paint() })
 events.addEventListener('block', e => { const b = JSON.parse(e.data); view.blocks.set(b.key, b); followDirection(b, b.translation); paint() })

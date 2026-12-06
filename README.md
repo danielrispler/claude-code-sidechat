@@ -15,7 +15,11 @@ The `sidechat` plugin opens a side window for a live Claude Code session. It mir
 
 ## Engines
 
-Ask uses Claude Fork by default and the mirror uses Claude Haiku; both spend Claude quota. To use your own OpenAI-compatible API instead, add a profile to `~/.config/sidechat/settings.json`, and its key, if it needs one, to `keys.json` beside it:
+Ask uses Claude Fork by default and the mirror uses Claude Haiku; both spend Claude quota. Open **Engine profiles** in the window to create or edit an OpenAI-compatible profile. Pick a preset or enter the base URL, then choose or type a model ID. Select profiles separately in the Ask and Smart menus. A blank key keeps the existing key for the same URL. Changing the URL clears the old key. Keys are stored separately with mode 0600 on POSIX. On Windows, protection depends on your user profile ACL.
+
+If a server is killed while saving settings, close all Sidechat sessions and remove the empty `.settings-lock` directory beside `settings.json` to resume saving.
+
+You can also add a profile to `~/.config/sidechat/settings.json`, and its key, if it needs one, to `keys.json` beside it:
 
 ```json
 { "profiles": { "gemini": { "type": "openai-compatible", "preset": "gemini", "model": "gemini-3.5-flash" } } }

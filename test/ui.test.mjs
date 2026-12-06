@@ -333,3 +333,22 @@ test('a line starting with an inline triple-backtick span keeps the next paragra
   assert.equal(body.querySelector('code').textContent, 'code')
   assert.match(body.textContent, /Read this\./)
 })
+
+test('profile editor warns for Gemini and accepts a manual model after listing fails', async () => {
+  const ui = openUi({ presets: { gemini: 'https://example.test/v1' } })
+  assert.ok(ui.$('#profile-editor'))
+  ui.change('#profile-preset', 'gemini')
+  assert.equal(ui.$('#profile-url').value, 'https://example.test/v1')
+  assert.equal(ui.$('#gemini-warning').hidden, false)
+  await ui.$('#list-models').onclick()
+  assert.match(ui.$('#profile-status').textContent, /type.*model/i)
+  ui.$('#profile-name').value = 'Translation'
+  ui.$('#profile-model').value = 'manual-model'
+  ui.$('#profile-key').value = 'new-key'
+  await ui.$('#profile-form').onsubmit({ preventDefault() {} })
+  const [path, body] = ui.posts.at(-1)
+  assert.equal(path, '/profiles')
+  assert.equal(body.model, 'manual-model')
+  assert.equal(body.key, 'new-key')
+  assert.equal(ui.$('#profile-key').value, '')
+})

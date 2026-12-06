@@ -20,7 +20,7 @@ export async function chatCompletion({ baseUrl, model, key, system, messages, on
     messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages],
   }
   const call = withUsage => fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-    method: 'POST',
+    method: 'POST', redirect: 'error',
     headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
     body: JSON.stringify(withUsage ? { ...body, stream_options: { include_usage: true } } : body),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
@@ -31,7 +31,7 @@ export async function chatCompletion({ baseUrl, model, key, system, messages, on
     await res.body?.cancel()
     res = await call(false)
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`)
+  if (!res.ok) { await res.body?.cancel(); throw new Error(`HTTP ${res.status}`) }
 
   let text = ''
   let usage
