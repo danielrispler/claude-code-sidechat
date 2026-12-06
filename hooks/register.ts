@@ -58,7 +58,7 @@ const isPrompt = (m: SessionMessage) => m.role === 'user' && m.text.trim() !== '
 
 async function pushTranscript($: EngineInterface) {
   if (!server) return
-  const session = await $.session.id()
+  const [session, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
   const messages = await $.session.messages()
   if ('deny' in messages) return
   const out: Msg[] = messages.map(m => ({
@@ -69,7 +69,7 @@ async function pushTranscript($: EngineInterface) {
       t => `tool ${t.tool} ${clip(JSON.stringify(t.input))}${t.text ? `\nresult${t.isError ? ' (error)' : ''}: ${clip(t.text)}` : ''}`,
     ),
   }))
-  await post($, '/transcript', { session, messages: out })
+  await post($, '/transcript', { session, cwd, messages: out })
 }
 
 const textOf = (blocks: ApiContentBlock[]) =>
@@ -114,12 +114,13 @@ async function currentSession(asked: Promise<string>) {
 
 function record($: EngineInterface, uuid: string, blocks: Block[]) {
   const asked = $.session.id()
+  const directory = $.session.cwd()
   mirrorQueue = mirrorQueue.then(async () => {
-    const session = await currentSession(asked)
+    const [session, cwd] = await Promise.all([currentSession(asked), directory])
     seen.add(uuid)
     if (!blocks.length) return
     buffer.push(...blocks)
-    if (isMirrorLoaded) await post($, '/mirror', { session, blocks })
+    if (isMirrorLoaded) await post($, '/mirror', { session, cwd, blocks })
   }).catch(err => $.ui.log(`sidechat: mirror push failed: ${err}`, { to: 'debug' }))
 }
 
@@ -144,9 +145,10 @@ async function earlierTurns($: EngineInterface): Promise<HistoryBlock[]> {
 // The opening load: the whole buffer plus any earlier history, in order with live pushes.
 function sendOpening($: EngineInterface) {
   const asked = $.session.id()
+  const directory = $.session.cwd()
   mirrorQueue = mirrorQueue.then(async () => {
-    const session = await currentSession(asked)
-    await post($, '/mirror', { session, blocks: buffer, history: await earlierTurns($), isOpening: true })
+    const [session, cwd] = await Promise.all([currentSession(asked), directory])
+    await post($, '/mirror', { session, cwd, blocks: buffer, history: await earlierTurns($), isOpening: true })
     isMirrorLoaded = true
   }).catch(err => $.ui.log(`sidechat: mirror load failed: ${err}`, { to: 'debug' }))
   return mirrorQueue

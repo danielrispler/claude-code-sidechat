@@ -18,7 +18,7 @@ function openUi(snapshot) {
     constructor() { events = this; this.on = {} }
     addEventListener(name, fn) { this.on[name] = fn }
   }
-  const fetch = async (path, init) => { posts.push([path, JSON.parse(init.body)]); return { ok: path !== '/models' } }
+  const fetch = async (path, init) => { posts.push([path, JSON.parse(init.body)]); return { ok: path !== '/models', json: async () => ({ estimate: 42, confirmation: 'current' }) } }
   new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1])(document, window.location, window.history, fetch, FakeEventSource)
   assert.equal(window.location.search, '')
   const emit = (name, data) => events.on[name]({ data: JSON.stringify(data) })
@@ -419,4 +419,24 @@ test('a Claude budget denial switches Ask, while Smart opens setup when only a C
   ui.$('#m-b .error button').click()
   assert.ok(ui.$('#profile-editor').open)
   assert.equal(ui.posts.length, 1)
+})
+
+test('Investigate asks for confirmation and safely renders file activity', async () => {
+  const ui = openUi()
+  const launch = ui.$('#investigate')
+  assert.ok(launch)
+  ui.$('#input').value = 'Which files?'
+  launch.click()
+  launch.click()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.ok(ui.$('#investigate-dialog').open)
+  assert.match(ui.$('#investigate-estimate').textContent, /42/)
+  assert.equal(ui.posts.length, 1)
+  ui.$('#confirm-investigate').click()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual(ui.posts.at(-1), ['/investigate', { question: 'Which files?', confirmation: 'current' }])
+  ui.emit('msg', { id: 'inv', kind: 'answer', text: 'answer', done: true, files: ['<img src=x>'], meta: { engine: 'Investigate', latencyMs: 10 } })
+  assert.match(ui.$('#m-inv').textContent, /<img src=x>/)
+  assert.match(ui.$('#m-inv').textContent, /last saved turn/)
+  assert.equal(ui.$('#m-inv img'), null)
 })

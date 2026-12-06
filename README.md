@@ -56,6 +56,8 @@ claude plugin test .               # mod
 claude plugin validate .
 ```
 
+The opt-in Investigate smoke test uses real Claude subscription quota. Set `SIDECHAT_SMOKE_CLAUDE_CONFIG` to a disposable, subscription-authenticated Claude config directory with no `settings.json`, then run `node --test test/investigate-smoke.test.mjs`. Use a host with clean managed settings and paid overages disabled. Managed hooks can still run in restricted mode. The test leaves its seed session in the disposable config.
+
 ## License
 
 MIT. See [LICENSE](LICENSE). The Apple helper and its Markdown masking are ported from claude-code-fanyi (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
