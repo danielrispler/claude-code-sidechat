@@ -384,7 +384,7 @@ async function chatWith(id, { system, messages: list, onChunk, signal }) {
   return { text: r.text, footer: { engine: p.label, latencyMs: Date.now() - started, tokens: r.tokens, claudeQuota: r.claudeQuota } }
 }
 
-// Fills `msg` from `run`, streaming when the engine streams; `emit` shows each change.
+// Streams engine output into the answer already in the timeline.
 // A failure is kept apart in `msg.error`: it is English, whatever the target.
 // A cancelled answer keeps what streamed before Cancel, with no error.
 async function answerInto(msg, id, target, run, { signal }) {
