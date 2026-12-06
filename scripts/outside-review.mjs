@@ -76,8 +76,13 @@ export const readIssue = (number, run) => {
   try {
     const issue = JSON.parse(json);
     const body = issue?.body;
-    const route = typeof body === "string" ? body.split("\n").find((line) => line.includes("**Route:**")) ?? "" : body;
-    return { subIssues: issue?.sub_issues_summary?.total, route: body === null ? "" : route };
+    const count = issue?.sub_issues_summary?.total;
+    const subIssues = Number.isInteger(count) && count >= 0 ? count : undefined;
+    const route = typeof body === "string" ? body.split("\n").find((line) => line.includes("**Route:**")) ?? "" : undefined;
+    const facts = { subIssues, route: body === null ? "" : route };
+    if (subIssues === undefined) return { ...facts, error: "invalid or missing sub_issues_summary.total" };
+    if (facts.route === undefined) return { ...facts, error: "invalid or missing body" };
+    return facts;
   } catch {
     return { error: "invalid JSON from gh" };
   }
@@ -98,12 +103,10 @@ export const decide = (opts, facts) => {
     if (/^issue-/.test(facts.branch) && !number) why.add(`a spec's integration branch: ${facts.branch}`);
     else if (number) {
       const issue = facts.issue(number);
-      const validCount = Number.isInteger(issue.subIssues) && issue.subIssues >= 0;
-      if (validCount && issue.subIssues > 0) why.add(`issue #${number} is a spec`);
-      else if (typeof issue.route === "string" && /risk area/i.test(issue.route)) why.add(`issue #${number}'s route names a risk area`);
-      else if (issue.error || !validCount || typeof issue.route !== "string") {
-        const cause = issue.error || (!validCount ? "invalid or missing sub_issues_summary.total" : "invalid or missing body");
-        return { review: false, line: `review unavailable: GitHub lookup for issue #${number}: ${cause}` };
+      if (issue.subIssues > 0) why.add(`issue #${number} is a spec`);
+      else if (/risk area/i.test(issue.route)) why.add(`issue #${number}'s route names a risk area`);
+      else if (issue.error) {
+        return { review: false, line: `review unavailable: GitHub lookup for issue #${number}: ${issue.error}` };
       }
     }
   }
