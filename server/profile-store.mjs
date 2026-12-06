@@ -40,7 +40,8 @@ export function profileStore(dir) {
     return Object.fromEntries(Object.entries(settings.profiles ?? {}).filter(([, p]) => p?.type === 'openai-compatible').map(([id, p]) => {
       const record = own(secrets, id)
       const baseUrl = urlOf(p)
-      const key = record && record.baseUrl === baseUrl ? record.key : undefined
+      // null fails key validation, so a legacy profile also cannot accidentally send a keyless request.
+      const key = typeof record === 'string' ? null : record && record.baseUrl === baseUrl ? record.key : undefined
       return [id, { type: p.type, label: p.label, baseUrl, model: p.model, contextCap: p.contextCap, revision: revisionOf(p), destinationVersion: p.destinationVersion, key }]
     }))
   }
@@ -56,6 +57,7 @@ export function profileStore(dir) {
     }
     return changes
   }
+  let migrationWarningShown = false
   function load() {
     const settings = read(prefs)
     const secrets = read(keys)
@@ -69,11 +71,16 @@ export function profileStore(dir) {
             else delete records[id]
           }
           if (changes.length) write(keys, records)
+          migrationWarningShown = false
           return profiles(current, records)
         })
       } catch (err) {
-        if (err.code !== 'EEXIST') throw err
-        // Another writer has the lock. Only already-bound, matching keys are usable.
+        if (!err.code) throw err
+        if (err.code !== 'EEXIST' && !migrationWarningShown) {
+          migrationWarningShown = true
+          process.emitWarning('Cannot update the engine key file. Check configuration directory permissions and available disk space.')
+        }
+        // Keep unrelated engines available. A legacy key stays unusable until it is bound.
       }
     }
     return profiles(settings, secrets)

@@ -226,7 +226,7 @@ test('a turn the buffer joined mid-way gets its Translate on its first reply', (
   assert.equal(buttons.length, 2, 'one per turn')
   assert.equal(buttons[0].closest('[data-kind]').dataset.kind, 'reply')
   w.click(buttons[0])
-  assert.deepEqual(w.posts.at(-1).body, { keys: [r.key, c.key] })
+  assert.deepEqual(w.posts.at(-1).body, { engine: { id: 'api', revision: 'v1' }, keys: [r.key, c.key] })
 })
 
 test('the card\'s chrome and every action row read left to right', () => {

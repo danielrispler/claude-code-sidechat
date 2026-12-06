@@ -72,7 +72,7 @@ async function browserHeaders(s) {
 }
 
 async function post(s, path, body) {
-  if (!('engine' in body) && (path === '/ask' || path === '/translate')) {
+  if ((path === '/ask' || path === '/translate') && body && typeof body === 'object' && !Object.hasOwn(body, 'engine')) {
     const state = await snapshotOf(s)
     const id = state.settings[path === '/ask' ? 'askEngine' : 'smartEngine']
     body = { ...body, engine: { id, revision: state.engines.find(e => e.id === id)?.revision } }
@@ -1537,5 +1537,32 @@ test('model listing rejects invalid keys before contacting the provider', async 
   const s = await start()
   try {
     assert.equal((await post(s, '/models', { baseUrl: api.url, key: 'invalid\nkey' })).status, 400)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('built-in engines stay available when a legacy key cannot be bound on disk', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'sidechat-migration-'))
+  const preload = join(tmp, 'read-only.cjs')
+  writeFileSync(preload, `const fs = require('node:fs')
+const rename = fs.renameSync
+fs.renameSync = (from, to) => {
+  if (require('node:path').basename(to) === 'keys.json') throw Object.assign(Error(), { code: 'EROFS' })
+  return rename(from, to)
+}
+require('node:module').syncBuiltinESMExports()`)
+  const s = await start({ tmp, env: { NODE_OPTIONS: `--require="${preload}"` } })
+  try {
+    const config = join(tmp, 'config')
+    mkdirSync(config, { recursive: true })
+    writeFileSync(join(config, 'settings.json'), JSON.stringify({ profiles: PROFILES }))
+    writeFileSync(join(config, 'keys.json'), JSON.stringify({ test: 'test-key' }))
+    const state = await snapshotOf(s)
+    assert.ok(state.engines.some(e => e.id === 'claude-fork'))
+    assert.equal(state.engines.find(e => e.id === 'test').hasKey, false)
+    const stream = await watch(s)
+    try {
+      assert.equal((await post(s, '/ask', { question: 'hello' })).status, 204)
+      assert.equal((await stream.until('answer')).msg.text, 'claude fork answer')
+    } finally { await stream.close() }
   } finally { s.parent.kill('SIGKILL') }
 })
