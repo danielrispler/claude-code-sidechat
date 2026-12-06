@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import http from 'node:http'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { startFakeOpenAI } from './fake-openai.mjs'
 import { argumentsFit, cacheDir, configDir, launchCommands, macosVersion, shimRefusal, writePrivateFile } from '../server/platform.mjs'
@@ -158,10 +158,16 @@ test('windows exchange codes once and keep independent per-port sessions when re
 })
 
 test('an unused launch code expires within a minute', async () => {
-  const s = await start()
+  const tmp = mkdtempSync(join(tmpdir(), 'sidechat-clock-'))
+  const preload = join(tmp, 'clock.mjs')
+  const clock = join(tmp, 'now')
+  writeFileSync(clock, '1000000')
+  writeFileSync(preload, `import { readFileSync } from 'node:fs'
+Date.now = () => Number(readFileSync(${JSON.stringify(clock)}, 'utf8'))`)
+  const s = await start({ tmp, env: { NODE_OPTIONS: `--import=${pathToFileURL(preload)}` } })
   try {
     const url = await freshLaunch(s)
-    await new Promise(resolve => setTimeout(resolve, 60_000))
+    writeFileSync(clock, '1060000')
     assert.equal((await fetch(url)).status, 403)
   } finally { s.parent.kill('SIGKILL') }
 })
@@ -879,6 +885,26 @@ test('exits, killing every helper process tree, when the parent dies and its pip
     assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited')
     assert.ok(await waitFor(() => !isAlive(s.tree.child) && !isAlive(s.tree.grandchild)), 'no helper or grandchild survives')
   } finally { for (const pid of [s.pid, ...Object.values(s.tree)]) try { process.kill(pid, 'SIGKILL') } catch {} }
+})
+
+test('/open launches a fresh single-use URL each time', { skip: process.platform === 'win32' }, async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'sidechat-opener-'))
+  const captured = join(tmp, 'launch-args')
+  const opener = process.platform === 'darwin' ? 'open' : 'google-chrome'
+  writeFileSync(join(tmp, opener), '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE_ARGS"\n', { mode: 0o755 })
+  const s = await start({ tmp, env: { PATH: tmp, CAPTURE_ARGS: captured } })
+  try {
+    const urls = new Set()
+    for (let i = 0; i < 2; i++) {
+      const opened = await modPost(s, '/open', {})
+      assert.equal((await opened.json()).state, 'app')
+      const url = readFileSync(captured, 'utf8').match(/^--app=(.+)$/m)[1]
+      assert.equal((await fetch(url)).status, 200)
+      assert.equal((await fetch(url)).status, 403)
+      urls.add(url)
+    }
+    assert.equal(urls.size, 2)
+  } finally { s.parent.kill('SIGKILL') }
 })
 
 test('/open with a window already connected launches nothing and says where it is', async () => {
