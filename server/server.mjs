@@ -135,42 +135,42 @@ let mirrorQueue = Promise.resolve()
 // Whether Fast can run here for `target`: 'checking', 'ready', or 'disabled' with a reason and a fix.
 let fast = { state: 'checking' }
 let freeAuto = typeof stored.freeAuto === 'boolean' ? stored.freeAuto : stored.autoTranslate !== false
-let consentPath
+let consentedSmartKey
 let mirrorNotice = ''
 let consentVersion = 0
-function mirrorPath() {
+function mirrorRoute() {
   const target = targetOf(settings.language)
-  if (isPassThrough(target, settings.style)) return 'free'
+  if (isPassThrough(target, settings.style)) return { kind: 'free' }
   if (settings.mirrorMode === 'fast' && settings.style === 'as-written') {
-    if (fast.state === 'checking' || fast.target !== target.code) return 'checking'
-    if (fast.state === 'ready') return 'free'
+    if (fast.state === 'checking' || fast.target !== target.code) return { kind: 'checking' }
+    if (fast.state === 'ready') return { kind: 'free' }
   }
-  return smartPath()
+  return { kind: 'paid', token: smartRouteKey() }
 }
-function smartPath() {
+function smartRouteKey() {
   const profile = profiles[settings.smartEngine]
   return createHash('sha256').update(JSON.stringify([settings.smartEngine, profile.baseUrl, profile.model, settings.language, settings.style])).digest('hex')
 }
+const sameRoute = (a, b) => a?.kind === b.kind && a.token === b.token
 function syncMirrorPolicy(previous, choice) {
-  const path = mirrorPath()
-  if (path !== previous) {
+  const route = mirrorRoute()
+  if (!sameRoute(previous, route)) {
     consentVersion++
-    consentPath = undefined
-    mirrorNotice = path === 'free' || path === 'checking' ? '' : 'Auto-mirror is off. Turn it on to use Claude quota or your API key.'
-  } else if (typeof choice === 'boolean' && path !== 'checking') {
+    consentedSmartKey = undefined
+    mirrorNotice = route.kind !== 'paid' ? '' : 'Auto-mirror is off. Turn it on to use Claude quota or your API key.'
+  } else if (typeof choice === 'boolean' && route.kind !== 'checking') {
     consentVersion++
-    if (path === 'free') freeAuto = choice
-    else consentPath = choice ? path : undefined
+    if (route.kind === 'free') freeAuto = choice
+    else consentedSmartKey = choice ? route.token : undefined
     mirrorNotice = ''
   }
-  settings.autoTranslate = path === 'free' ? freeAuto : consentPath === path
+  settings.autoTranslate = route.kind === 'free' ? freeAuto : route.kind === 'paid' && consentedSmartKey === route.token
 }
 const jobs = new WeakMap()
 const translationCache = new WeakMap()
 let activeTranslationKey
 function selectTranslations() {
-  const path = mirrorPath()
-  const key = JSON.stringify([smartPath(), settings.mirrorMode, path === 'checking' ? 'free' : path])
+  const key = JSON.stringify([smartRouteKey(), settings.mirrorMode, mirrorRoute().kind === 'paid'])
   if (key === activeTranslationKey) return
   for (const block of mirror.blocks) {
     if (block.translation === undefined && !block.error && !block.isTranslating && !translationCache.has(block)) continue
@@ -235,7 +235,15 @@ const upsert = msg => {
   else chat.push(msg)
   send('msg', msg)
 }
-const preferences = () => ({ settings, target: targetOf(settings.language), fast, mirrorPath: mirrorPath(), smartPath: smartPath(), mirrorNotice })
+function preferences() {
+  const target = targetOf(settings.language)
+  return {
+    settings, target, fast, mirrorNotice,
+    mirrorRoute: mirrorRoute(),
+    smartRouteKey: smartRouteKey(),
+    smartUsesCredit: !isPassThrough(target, settings.style),
+  }
+}
 const snapshot = () => ({ chat, mirror, engines, languages: LANGUAGES, usage, title, ...preferences() })
 // What an item written in the target language carries, so the window can show it:
 // it keeps its own language and direction when the setting changes later.
@@ -446,9 +454,12 @@ function receiveMirror({ session, blocks, history, isOpening }) {
     showBlock(block)
     // A live prompt follows auto-mirror only while the path is free (pass-through, or Fast
     // ready for the target); otherwise it waits for Translate.
-    const isFree = mirrorPath() === 'free'
-    if (settings.autoTranslate && !block.isEarlier && (block.kind === 'reply' || block.kind === 'ask' || (block.kind === 'prompt' && isFree))) translate(block, false, true)
+    if (settings.autoTranslate && !block.isEarlier && mirrorsWithoutTranslateClick(block, mirrorRoute())) translate(block, false, true)
   }
+}
+
+function mirrorsWithoutTranslateClick(block, route) {
+  return block.kind === 'reply' || block.kind === 'ask' || (block.kind === 'prompt' && route.kind === 'free')
 }
 
 const TRANSLATABLE = new Set(['prompt', 'reply', 'ask'])
@@ -474,8 +485,7 @@ function translate(block, isRetry = false, automatic = false) {
   if (block.isTranslating) return // queued or running: one call per click
   const { smartEngine: id, language, style } = settings
   const target = targetOf(language)
-  const path = mirrorPath()
-  const isFast = !isRetry && settings.mirrorMode === 'fast' && style === 'as-written' && (path === 'free' || path === 'checking')
+  const isFast = !isRetry && settings.mirrorMode === 'fast' && mirrorRoute().kind !== 'paid'
   const version = consentVersion
   const job = {}
   jobs.set(block, job)
@@ -504,7 +514,7 @@ function translate(block, isRetry = false, automatic = false) {
     try {
       const r = await chatWith(id, { system: mirrorPrompt(target, style), messages: [{ role: 'user', content: block.text }] })
       if (!isCurrent()) return
-      if (!keepsFences(block.text, r.text)) rejectTranslation(block, 'smart')
+      if (!keepsFences([block.text], [r.text])) rejectTranslation(block, 'smart')
       else Object.assign(block, { translation: r.text, error: undefined, meta: r.footer, via: 'smart' }, written(target, r.text))
     } catch (err) {
       if (isCurrent()) Object.assign(block, { error: String(err.message ?? err), via: 'smart' })
@@ -528,7 +538,7 @@ async function translateCard(block, id, target, style, isCurrent) {
     const r = await chatWith(id, { system: cardPrompt(target, style), messages: [{ role: 'user', content: JSON.stringify(strings) }] })
     const out = parseStrings(r.text, strings.length)
     if (!out) log(`card ${block.key}: the translation did not come back as ${strings.length} strings`)
-    else if (isCurrent() && !out.every((text, i) => keepsFences(strings[i], text))) rejectTranslation(block, 'smart')
+    else if (isCurrent() && !keepsFences(strings, out)) rejectTranslation(block, 'smart')
     else if (isCurrent()) {
       let i = 0
       block.translation = block.questions.map(q => ({ header: out[i++], question: out[i++], options: q.options.map(() => out[i++]) }))
@@ -577,7 +587,7 @@ async function translateFast(block, target, isCurrent) {
   if (!isCurrent()) return
   const meta = { engine: 'Apple (on device)', latencyMs: Date.now() - started, claudeQuota: 0 }
   if (!out) rejectTranslation(block, 'fast', error)
-  else if (!out.every((text, i) => keepsFences(strings[i], text))) rejectTranslation(block, 'fast')
+  else if (!keepsFences(strings, out)) rejectTranslation(block, 'fast')
   else {
     let i = 0
     const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: out[i++], question: out[i++], options: q.options.map(() => out[i++]) })) : out[0]
@@ -666,21 +676,22 @@ const server = createServer(async (req, res) => {
       if (running && body.id === running.id) running.controller.abort()
       break
     case '/settings': {
-      const previous = mirrorPath()
-      const previousMode = settings.mirrorMode
+      const previous = mirrorRoute()
+      const wasFast = settings.mirrorMode === 'fast' && previous.kind !== 'paid'
       const previousLanguage = settings.language
-      if (body.mirrorMode === 'smart' && body.smartPath !== undefined && body.smartPath !== smartPath()) {
+      if (body.mirrorMode === 'smart' && body.smartRouteKey !== undefined && body.smartRouteKey !== smartRouteKey()) {
         send('settings', preferences())
         break
       }
       applySettings(body)
       if (previousLanguage !== settings.language) fast = { state: 'checking' }
-      syncMirrorPolicy(previous, body.mirrorPath === undefined || body.mirrorPath === previous ? body.autoTranslate : undefined)
+      syncMirrorPolicy(previous, body.mirrorRoute === undefined || sameRoute(body.mirrorRoute, previous) ? body.autoTranslate : undefined)
       selectTranslations()
-      if (previousMode === 'fast' && settings.mirrorMode === 'smart' && clients.size) {
+      if (wasFast && body.mirrorMode === 'smart' && clients.size) {
         const start = mirror.blocks.findLastIndex(b => b.kind === 'prompt')
+        const route = mirrorRoute()
         for (const block of mirror.blocks.slice(Math.max(0, start))) {
-          if (TRANSLATABLE.has(block.kind)) translate(block, true)
+          if (mirrorsWithoutTranslateClick(block, route)) translate(block, true)
         }
       }
       savePrefs()
@@ -763,7 +774,7 @@ function checkFast() {
   ).then(result => {
     fastCheck = undefined
     if (targetOf(settings.language).code !== target.code) { checkFast(); return }
-    const previous = mirrorPath()
+    const previous = mirrorRoute()
     const next = { ...result, target: target.code }
     if (JSON.stringify(next) !== JSON.stringify(fast)) {
       fast = next

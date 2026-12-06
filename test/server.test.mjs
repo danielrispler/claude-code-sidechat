@@ -1176,22 +1176,26 @@ test('free mirror starts on, switching to paid needs fresh consent', async () =>
 })
 
 test('Smart retranslates the latest turn once and rejects changed fenced code', async () => {
-  const s = await start({ settings: { language: 'es' } })
+  const { env } = appleEnv()
+  const s = await start({ settings: { language: 'es' }, env })
   const win = await openWindow(s)
   try {
+    await settledFast(s)
     const blocks = [prompt('p1', 'Earlier'), reply('r1', 'Earlier reply'), prompt('p2', 'Latest'), reply('r2', 'Run this:\n- ~~~sh\n  echo ok\n  ~~~')]
     await post(s, '/mirror', { blocks, isOpening: true })
     await post(s, '/settings', { mirrorMode: 'smart' })
     assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'r2' && f.data.error)))
-    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 2)
+    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 1)
     const snapshot = await snapshotOf(s)
     assert.equal(snapshot.settings.autoTranslate, false)
     assert.equal(snapshot.mirror.blocks[0].translation, undefined)
     assert.equal(snapshot.mirror.blocks[1].translation, undefined)
-    assert.equal(snapshot.mirror.blocks[2].translation, 'claude haiku answer')
+    assert.equal(snapshot.mirror.blocks[2].translation, undefined, 'a paid prompt waits for Translate')
     assert.equal(snapshot.mirror.blocks[3].translation, undefined)
     assert.match(snapshot.mirror.blocks[3].error, /code/i)
     assert.equal(snapshot.mirror.blocks[3].via, 'smart')
+    await post(s, '/translate', { keys: [snapshot.mirror.blocks[2].key] })
+    assert.equal((await translated(win, 'p2')).translation, 'claude haiku answer')
   } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
 
@@ -1223,7 +1227,7 @@ test('revoking paid consent while the first call runs drops queued automatic wor
     const first = win.snapshot()
     assert.equal(first.settings.autoTranslate, false)
     assert.match(first.mirrorNotice, /quota/)
-    await post(s, '/settings', { autoTranslate: true, mirrorPath: first.mirrorPath })
+    await post(s, '/settings', { autoTranslate: true, mirrorRoute: first.mirrorRoute })
     await post(s, '/mirror', { blocks: [prompt('p', 'private prompt'), reply('a', 'SLOW'), reply('b', 'queued')] })
     assert.ok(await waitFor(() => s.lines.some(l => l.type === 'haiku')))
     await post(s, '/settings', { autoTranslate: false })
@@ -1243,13 +1247,57 @@ test('delayed Fast eligibility cannot carry an old window’s consent to a paid 
     await post(s, '/settings', { autoTranslate: true })
     await post(s, '/settings', { language: 'he' })
     await post(s, '/mirror', { blocks: [reply('checking', 'Check')] })
-    await post(s, '/settings', { autoTranslate: true, mirrorPath: first.mirrorPath })
+    await post(s, '/settings', { autoTranslate: true, mirrorRoute: first.mirrorRoute })
     assert.ok(await waitFor(() => win.frames().some(f => f.data.fast?.state === 'disabled')))
-    await post(s, '/settings', { mirrorMode: 'smart', smartPath: first.smartPath })
+    await post(s, '/settings', { mirrorMode: 'smart', smartRouteKey: first.smartRouteKey })
     const paid = await snapshotOf(s)
     assert.equal(paid.settings.autoTranslate, false)
     assert.match(paid.mirrorNotice, /quota/)
     assert.equal(paid.settings.mirrorMode, 'fast', 'a stale Smart click cannot spend')
+    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('selecting already-active Smart cannot spend quota', async () => {
+  for (const style of ['as-written', 'explain-simply']) {
+    const env = style === 'explain-simply' ? appleEnv().env : {}
+    const s = await start({ settings: { language: 'es', style }, env })
+    const win = await openWindow(s)
+    try {
+      assert.equal((await settledFast(s)).state, style === 'explain-simply' ? 'ready' : 'disabled')
+      await post(s, '/mirror', { blocks: [reply('r', 'Earlier reply')], isOpening: true })
+      await post(s, '/settings', { mirrorMode: 'smart' })
+      const block = (await snapshotOf(s)).mirror.blocks[0]
+      assert.ok(!block.isTranslating && block.translation === undefined)
+      assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
+    } finally { await win.close(); s.parent.kill('SIGKILL') }
+  }
+})
+
+test('Fast mirrors live prompts and translates prose after an inline backtick span', async () => {
+  const { env } = appleEnv()
+  const s = await start({ settings: { language: 'es' }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(s)
+    await post(s, '/mirror', { blocks: [prompt('p', '```code```\ntranslate this')] })
+    const block = await translated(win, 'p')
+    assert.equal(block.translation, '```code```\nTRANSLATE THIS')
+    assert.equal(block.via, 'fast')
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('Fast rejects a fence introduced by the translator and keeps English for Retry with Smart', async () => {
+  const { env } = appleEnv({ STUB_APPLE_MODE: 'add-fence' })
+  const s = await start({ settings: { language: 'es' }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(s)
+    const block = await fastBlock(s, win, REPLY)
+    assert.equal(block.text, REPLY)
+    assert.equal(block.translation, undefined)
+    assert.match(block.error, /fenced code/)
+    assert.equal(block.via, 'fast')
     assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
   } finally { await win.close(); s.parent.kill('SIGKILL') }
 })

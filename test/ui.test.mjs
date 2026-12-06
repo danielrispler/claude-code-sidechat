@@ -116,6 +116,7 @@ test('explain simply disables Fast with "Requires Smart"', () => {
   assert.equal(ui.$('#fast').disabled, true)
   assert.equal(ui.$('#fast').title, 'Requires Smart')
   assert.equal(ui.$('#smart').getAttribute('aria-pressed'), 'true')
+  assert.equal(ui.$('#smart').disabled, true)
 })
 
 // ---- the mirror timeline (#10): a Hebrew target, each test feeding its own snapshot
@@ -297,12 +298,17 @@ test('Fast is disabled with its reason and fix until it is ready for the target,
   const ui = openUi({ settings, target: he, fast: { state: 'disabled', target: 'he', reason: 'The English → Hebrew language pack isn\'t downloaded.', fix: 'Download it in System Settings.' } })
   assert.equal(ui.$('#fast').disabled, true)
   assert.match(ui.$('#fast').title, /pack isn't downloaded\. Download it in System Settings/)
-  ui.emit('settings', { settings, target: he, fast: { state: 'ready', target: 'he' } })
+  ui.emit('settings', { settings, target: he, fast: { state: 'ready', target: 'he' },
+    smartUsesCredit: true, smartRouteKey: 'shown-smart-engine', mirrorRoute: { kind: 'paid', token: 'shown-smart-engine' } })
   assert.equal(ui.$('#fast').disabled, false)
   ui.$('#fast').click()
   assert.deepEqual(ui.posts.at(-1), ['/settings', { mirrorMode: 'fast' }])
   assert.equal(ui.$('#fast').getAttribute('aria-pressed'), 'true')
   assert.equal(ui.$('#smart').getAttribute('aria-pressed'), 'false')
+  assert.match(ui.$('#smart').textContent, /quota/)
+  ui.$('#smart').click()
+  assert.deepEqual(ui.posts.at(-1), ['/settings', { mirrorMode: 'smart', smartRouteKey: 'shown-smart-engine' }])
+  assert.equal(ui.$('#smart').disabled, true)
 })
 
 test('a Fast block that lost a mask shows English, its error and Retry with Smart', () => {
@@ -316,4 +322,13 @@ test('a Fast block that lost a mask shows English, its error and Retry with Smar
   assert.equal(retry.textContent, 'Retry with Smart')
   w.click(retry)
   assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { keys: [r.key], retry: true } })
+})
+
+test('a line starting with an inline triple-backtick span keeps the next paragraph outside code', () => {
+  const w = openWindow()
+  w.emit('snapshot', snapshot({ blocks: [reply('```code```\nRead this.')] }))
+  const body = w.log.querySelector('.body')
+  assert.ok(!body.querySelector('pre'))
+  assert.equal(body.querySelector('code').textContent, 'code')
+  assert.match(body.textContent, /Read this\./)
 })

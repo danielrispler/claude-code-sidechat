@@ -21,5 +21,6 @@ createInterface({ input: process.stdin }).on('line', async line => {
   const crashed = `${STUB_APPLE_LOG}.crashed`
   if (STUB_APPLE_MODE === 'crash-first' && !existsSync(crashed)) { writeFileSync(crashed, ''); process.exit(1) }
   const texts = req.texts.map(t => (STUB_APPLE_MODE === 'drop-mask' ? t.replace(/⟦\d+⟧/g, '') : t).toUpperCase())
+  if (STUB_APPLE_MODE === 'add-fence' && texts.length) texts[0] += '\n~~~\ninvented code\n~~~'
   reply({ id: req.id, texts })
 })

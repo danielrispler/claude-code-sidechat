@@ -13,7 +13,7 @@ function fenceLines(text) {
   for (const line of text.split('\n')) {
     const content = line.replace(/^\s*(?:>\s*)*/, '')
     const opener = !delimiter && content.match(/^(?:(?:[-+*]|\d+[.)])\s+|>\s*)*(`{3,}|~{3,})/)
-    const opening = !!opener
+    const opening = !!opener && (opener[1][0] === '~' || !content.slice(opener[0].length).includes('`'))
     const fenced = opening || !!delimiter
     if (opening) delimiter = opener[1]
     else if (delimiter && content.trimEnd().startsWith(delimiter) &&
@@ -30,7 +30,8 @@ function fences(text) {
   }
   return blocks
 }
-export const keepsFences = (input, output) => JSON.stringify(fences(input)) === JSON.stringify(fences(output))
+export const keepsFences = (inputs, outputs) => inputs.length === outputs.length &&
+  inputs.every((text, i) => JSON.stringify(fences(text)) === JSON.stringify(fences(outputs[i])))
 
 // Leading list markers, task boxes, heading hashes and quote marks, repeated (a quoted list)
 const PREFIX = /^(?:\s*(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|>\s?))*/
