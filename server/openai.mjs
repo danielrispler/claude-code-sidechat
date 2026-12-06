@@ -14,6 +14,8 @@ export const PRESETS = {
 export async function chatCompletion({ baseUrl, model, key, system, messages, onChunk, signal, timeoutMs }) {
   if (!baseUrl) throw new Error('the profile has no base URL')
   if (!model) throw new Error('the profile has no model id')
+  // Header validation errors can quote the entire Authorization value.
+  if (key && (typeof key !== 'string' || /[^\x20-\x7e]/.test(key))) throw new Error('Invalid API key')
   const body = {
     model,
     stream: true,

@@ -54,13 +54,14 @@ export function profileStore(dir) {
         || (body.type !== undefined && body.type !== 'openai-compatible')
         || typeof id !== 'string' || !id || id in Object.prototype || reserved.has(id)
         || typeof label !== 'string' || !label.trim() || !validEndpoint(baseUrl)
-        || typeof model !== 'string' || !model.trim() || (key !== undefined && (typeof key !== 'string' || /[\r\n]/.test(key)))) return 400
+        || typeof model !== 'string' || !model.trim() || (key !== undefined && (typeof key !== 'string' || /[^\x20-\x7e]/.test(key)))) return 400
       return update(settings => {
         if (Object.hasOwn(settings.cliProfiles ?? {}, id)) return 400
         const current = own(settings.profiles, id)
         if (current && current.type !== 'openai-compatible') return 400
         if (revision !== revisionOf(current)) return 409
-        const secrets = read(keys)
+        const originalSecrets = read(keys)
+        const secrets = { ...originalSecrets }
         const previous = profiles(settings, secrets)[id]
         const nextKey = key ?? (previous?.baseUrl === baseUrl ? previous.key : undefined)
         if (nextKey) secrets[id] = { baseUrl, key: nextKey }
@@ -69,7 +70,12 @@ export function profileStore(dir) {
         write(keys, secrets)
         const profile = { ...current, type: 'openai-compatible', label, baseUrl, model, version: randomUUID() }
         if (previous?.baseUrl !== baseUrl || previous?.model !== model) profile.destinationVersion = profile.version
-        write(prefs, { ...settings, profiles: { ...settings.profiles, [id]: profile } })
+        try {
+          write(prefs, { ...settings, profiles: { ...settings.profiles, [id]: profile } })
+        } catch (err) {
+          write(keys, originalSecrets)
+          throw err
+        }
         return 204
       })
     },

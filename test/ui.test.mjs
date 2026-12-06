@@ -352,3 +352,19 @@ test('profile editor warns for Gemini and accepts a manual model after listing f
   assert.equal(body.key, 'new-key')
   assert.equal(ui.$('#profile-key').value, '')
 })
+
+test('edit a saved profile without reading its key and select Ask and Smart independently', async () => {
+  const profile = { id: 'api', label: 'Local API', baseUrl: 'http://localhost:11434/v1', model: 'original', revision: 'v1', hasKey: true }
+  const ui = openUi({ engines: [profile, { id: 'claude-haiku', label: 'Haiku', usesClaudeQuota: true }] })
+  ui.change('#ask-engine', 'claude-haiku')
+  ui.change('#smart-engine', 'api')
+  assert.deepEqual(ui.posts, [['/settings', { askEngine: 'claude-haiku' }], ['/settings', { smartEngine: 'api' }]])
+  ui.change('#profile-choice', 'api')
+  assert.equal(ui.$('#profile-key').value, '')
+  assert.match(ui.$('#key-state').textContent, /key saved/i)
+  ui.$('#profile-model').value = 'replacement'
+  await ui.$('#profile-form').onsubmit({ preventDefault() {} })
+  assert.deepEqual(ui.posts.at(-1), ['/profiles', {
+    id: 'api', revision: 'v1', baseUrl: profile.baseUrl, label: profile.label, model: 'replacement',
+  }])
+})

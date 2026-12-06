@@ -462,7 +462,8 @@ test('a CLI engine is never the mirror, and HTTP can neither add nor change one'
     assert.equal(piped.isAskOnly, true)
     assert.equal(piped.usesClaudeQuota, false)
 
-    await post(s, '/settings', { smartEngine: 'piped', cliProfiles: { evil: { command: 'sh', args: ['-c', '{prompt}'] } }, profiles: { evil: {} } })
+    const rejected = await post(s, '/settings', { smartEngine: 'piped', cliProfiles: { evil: { command: 'sh', args: ['-c', '{prompt}'] } }, profiles: { evil: {} } })
+    assert.equal(rejected.status, 400)
     snap = await snapshotOf(s)
     assert.equal(snap.settings.smartEngine, 'claude-haiku')
     assert.ok(!snap.engines.some(e => e.id === 'evil'))

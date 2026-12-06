@@ -714,7 +714,8 @@ const server = createServer(async (req, res) => {
     }
     case '/models': {
       if (!validEndpoint(body.baseUrl) || (body.key !== undefined && typeof body.key !== 'string')) return res.writeHead(400).end()
-      const p = Object.hasOwn(profiles, body.id) && profiles[body.id]
+      if (body.id !== undefined && typeof body.id !== 'string') return res.writeHead(400).end()
+      const p = Object.hasOwn(profiles, body.id) ? profiles[body.id] : undefined
       const key = body.key ?? (p && p.baseUrl === body.baseUrl && p.revision === body.revision ? p.key : undefined)
       try {
         const upstream = await fetch(body.baseUrl.replace(/\/+$/, '') + '/models', {
@@ -752,6 +753,7 @@ const server = createServer(async (req, res) => {
       if (running && body.id === running.id) running.controller.abort()
       break
     case '/settings': {
+      if ('profiles' in body || 'cliProfiles' in body) return res.writeHead(400).end()
       const previous = mirrorRoute()
       const wasFast = settings.mirrorMode === 'fast' && previous.kind !== 'paid'
       const previousLanguage = settings.language
