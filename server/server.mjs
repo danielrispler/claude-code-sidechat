@@ -234,10 +234,6 @@ const appendChat = msg => {
   chat.push(msg)
   send('msg', msg)
 }
-function startThread(text) {
-  appendChat({ id: randomUUID(), seq: ++seq, kind: 'divider', text, done: true })
-  threadStart = chat.length
-}
 function preferences() {
   const target = targetOf(settings.language)
   return {
@@ -649,7 +645,7 @@ function followSession(session) {
   messages = []
   mirror = { blocks: [], history: [] }
   blockKeys = new Set()
-  startThread('new session')
+  chat.push({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new session', done: true })
   send('snapshot', snapshot())
 }
 
@@ -813,7 +809,8 @@ const server = createServer(async (req, res) => {
     }
     case '/new-chat':
     case '/reset':
-      startThread('new thread')
+      appendChat({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new thread', done: true })
+      threadStart = chat.length
       break
     case '/model-result':
       receiveModelResult(body)
