@@ -548,6 +548,40 @@ test('auto-mirror translates each live reply block once; the opening load and a 
   } finally { s.parent.kill('SIGKILL') }
 })
 
+for (const reset of ['/reset', '/new-chat']) {
+  test(`${reset} preserves the Mirror and isolates running and queued Asks at the divider`, async () => {
+    const s = await start({ settings: { askEngine: 'slow' } })
+    const w = await watch(s)
+    try {
+      await modPost(s, '/mirror', { blocks: [prompt('p', 'fix the bug')] })
+      const mirror = (await snapshotOf(s)).mirror
+      const before = api.requests.length
+      await post(s, '/ask', { question: 'old running' })
+      const { msg } = await w.find(m => m.text === 'PARTIAL', 'streaming answer')
+      await post(s, '/settings', { askEngine: 'test' })
+      await post(s, '/ask', { question: 'old queued' })
+      const response = await (reset === '/reset' ? modPost : post)(s, reset, {})
+      assert.equal(response.status, 204)
+      const fresh = await snapshotOf(s)
+      assert.deepEqual(fresh.mirror, mirror)
+      assert.equal(fresh.chat.at(-1)?.text, 'new thread')
+      await post(s, '/ask', { question: 'new first' })
+      await post(s, '/ask', { question: 'new second' })
+      await post(s, '/cancel', { id: msg.id })
+      assert.ok(await waitFor(() => api.requests.length === before + 4))
+      const questions = api.requests.slice(before + 1).map(r => r.body.messages.slice(3).map(m => m.content))
+      assert.deepEqual(questions, [
+        ['old running', 'PARTIAL', 'old queued'],
+        ['new first'],
+        ['new first', 'שלום `code`', 'new second'],
+      ])
+      const { chat } = await snapshotOf(s)
+      assert.deepEqual(chat.map(m => m.kind), ['user', 'answer', 'user', 'answer', 'divider', 'user', 'answer', 'user', 'answer'])
+      assert.deepEqual(chat.map(m => m.seq), chat.map(m => m.seq).sort((a, b) => a - b))
+    } finally { await w.close(); s.parent.kill('SIGKILL') }
+  })
+}
+
 test('/sidechat new keeps the mirror; a new session id resets it and adds a divider to the Ask thread', async () => {
   const s = await start({ settings: { askEngine: 'test' } })
   try {
@@ -560,7 +594,7 @@ test('/sidechat new keeps the mirror; a new session id resets it and adds a divi
     assert.equal(win.snapshot().mirror.history[0].key, undefined, 'history has no dedup key')
 
     await modPost(s, '/mirror', { session: 'next-session', blocks: [prompt('p1', 'fix the bug')] })
-    assert.ok(await waitFor(() => win.snapshot().chat.some(m => m.kind === 'divider')), 'a new-session divider in the Ask thread')
+    assert.ok(await waitFor(() => win.snapshot().chat.some(m => m.kind === 'divider' && m.text === 'new session')), 'a new-session divider in the Ask thread')
     win.close()
     win = await openWindow(s)
     const { mirror } = win.snapshot()

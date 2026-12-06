@@ -92,7 +92,8 @@ const engines = () => Object.entries(profiles).map(([id, p]) => ({
 let messages = [] // transcript from the mod: { role, text, isPrompt, tools[] }
 // One order for mirror blocks and Ask items, so the window shows them as one timeline.
 let seq = 0
-let chat = [] // the Ask thread: { id, seq, kind: 'user'|'answer'|'divider', text, meta, done }
+let threadStart = 0
+const chat = [] // Ask timeline: { id, seq, kind: 'user'|'answer'|'divider', text, meta, done }
 // Mirror turns, kept apart from the Ask thread. `blocks` come from the mod's
 // buffer (POST /mirror), each keyed by session, row uuid, block index and a
 // hash of its content; `history` is earlier turns the buffer missed:
@@ -229,11 +230,13 @@ const send = (event, data) => {
     else res.write(frame)
   }
 }
-const upsert = msg => {
-  const i = chat.findIndex(m => m.id === msg.id)
-  if (i >= 0) chat[i] = msg
-  else chat.push(msg)
+const appendChat = msg => {
+  chat.push(msg)
   send('msg', msg)
+}
+function startThread(text) {
+  appendChat({ id: randomUUID(), seq: ++seq, kind: 'divider', text, done: true })
+  threadStart = chat.length
 }
 function preferences() {
   const target = targetOf(settings.language)
@@ -384,11 +387,11 @@ async function chatWith(id, { system, messages: list, onChunk, signal }) {
 // Fills `msg` from `run`, streaming when the engine streams; `emit` shows each change.
 // A failure is kept apart in `msg.error`: it is English, whatever the target.
 // A cancelled answer keeps what streamed before Cancel, with no error.
-async function answerInto(msg, id, target, run, { emit = upsert, signal } = {}) {
+async function answerInto(msg, id, target, run, { signal }) {
   const started = Date.now()
   const put = text => Object.assign(msg, { text }, written(target, text))
   try {
-    const r = await run(piece => { put(msg.text + piece); emit({ ...msg }) })
+    const r = await run(piece => { put(msg.text + piece); send('msg', msg) })
     put(r.text)
     msg.meta = r.footer
   } catch (err) {
@@ -398,12 +401,12 @@ async function answerInto(msg, id, target, run, { emit = upsert, signal } = {}) 
     if (!isCancelled) log(`${id} failed: ${err}`)
   }
   msg.done = true
-  emit({ ...msg })
+  send('msg', msg)
 }
 
 // The side chat so far, as chat messages (the newest exchanges).
-const sideTurns = () =>
-  chat
+const sideTurns = (start, end) =>
+  chat.slice(start, end)
     .filter(m => (m.kind === 'user' || m.kind === 'answer') && m.done)
     .slice(-HISTORY_TURNS * 2)
     .map(m => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.text || (m.error ? `Error: ${m.error}` : '') }))
@@ -423,34 +426,40 @@ const askRequest = (id, scope, tutor, sideChat) =>
         ],
       }
 
-async function ask({ question, isEnglish, scope, engine: id, revision, language, style }) {
+function queueAsk({ question, isEnglish, scope, engine: id, revision, language, style }) {
   const target = targetOf(language)
   const tutor = tutorPrompt(target, style)
-  const sideChat = [...sideTurns(), { role: 'user', content: question }]
+  const start = threadStart
+  const end = chat.length
   // A question the window itself wrote is English, whatever the target.
-  upsert({ id: randomUUID(), seq: ++seq, kind: 'user', text: question, done: true, ...(isEnglish ? { lang: 'en', dir: 'ltr' } : written(target, question)) })
+  appendChat({ id: randomUUID(), seq: ++seq, kind: 'user', text: question, done: true, ...(isEnglish ? { lang: 'en', dir: 'ltr' } : written(target, question)) })
   if (profiles[id]?.type === 'cli' && !cliNoticeShown) {
     cliNoticeShown = true
     savePrefs()
-    upsert({ id: randomUUID(), seq: ++seq, kind: 'notice', text: CLI_NOTICE, done: true, lang: 'en', dir: 'ltr' })
+    appendChat({ id: randomUUID(), seq: ++seq, kind: 'notice', text: CLI_NOTICE, done: true, lang: 'en', dir: 'ltr' })
   }
-  const msg = { id: randomUUID(), seq: ++seq, kind: 'answer', text: '', done: false, ...written(target, '') }
-  running = { id: msg.id, controller: new AbortController() }
-  const { signal } = running.controller
-  upsert(msg)
-  try {
-    await answerInto(msg, id, target, async onChunk => {
-      try {
-        refreshProfiles()
-        if (!profiles[id] || profiles[id].revision !== revision) throw Error('engineChanged')
-        return await chatWith(id, { ...askRequest(id, scope, tutor, sideChat), onChunk, signal })
-      } catch (err) {
-        if (err.reason !== 'nothing-to-fork' || signal.aborted) throw err
-        // Before the session's first turn there is nothing to fork: Haiku reads the transcript instead.
-        return chatWith('claude-haiku', { ...askRequest('claude-haiku', 'full', tutor, sideChat), onChunk, signal })
-      }
-    }, { signal })
-  } finally { running = undefined }
+  const msg = { id: randomUUID(), seq: ++seq, kind: 'answer', text: '', done: false, queued: true, ...written(target, '') }
+  appendChat(msg)
+  askQueue = askQueue.then(async () => {
+    const sideChat = [...sideTurns(start, end), { role: 'user', content: question }]
+    running = { id: msg.id, controller: new AbortController() }
+    const { signal } = running.controller
+    delete msg.queued
+    send('msg', msg)
+    try {
+      await answerInto(msg, id, target, async onChunk => {
+        try {
+          refreshProfiles()
+          if (!profiles[id] || profiles[id].revision !== revision) throw Error('engineChanged')
+          return await chatWith(id, { ...askRequest(id, scope, tutor, sideChat), onChunk, signal })
+        } catch (err) {
+          if (err.reason !== 'nothing-to-fork' || signal.aborted) throw err
+          // Before the session's first turn there is nothing to fork: Haiku reads the transcript instead.
+          return chatWith('claude-haiku', { ...askRequest('claude-haiku', 'full', tutor, sideChat), onChunk, signal })
+        }
+      }, { signal })
+    } finally { running = undefined }
+  }).catch(err => log(`ask failed: ${err}`))
 }
 
 // ---- mirror ----------------------------------------------------------------
@@ -640,7 +649,7 @@ function followSession(session) {
   messages = []
   mirror = { blocks: [], history: [] }
   blockKeys = new Set()
-  chat.push({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new session', done: true })
+  startThread('new session')
   send('snapshot', snapshot())
 }
 
@@ -764,8 +773,7 @@ const server = createServer(async (req, res) => {
         // The choices as they were when it was asked, even if they change while it waits.
         const { askEngine: engine, language, style } = settings
         if (!matchesEngine(body.engine, engine)) return res.writeHead(409).end()
-        const q = { question: body.question.trim(), isEnglish: body.isEnglish === true, scope: body.scope, engine, revision: profiles[engine].revision, language, style }
-        askQueue = askQueue.then(() => ask(q)).catch(err => log(`ask failed: ${err}`))
+        queueAsk({ question: body.question.trim(), isEnglish: body.isEnglish === true, scope: body.scope, engine, revision: profiles[engine].revision, language, style })
       }
       break
     case '/cancel':
@@ -805,8 +813,7 @@ const server = createServer(async (req, res) => {
     }
     case '/new-chat':
     case '/reset':
-      chat = []
-      send('snapshot', snapshot())
+      startThread('new thread')
       break
     case '/model-result':
       receiveModelResult(body)
