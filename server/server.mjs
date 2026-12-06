@@ -134,7 +134,7 @@ let running // the answer being written: { id, controller }; Cancel aborts its c
 let mirrorQueue = Promise.resolve()
 // Whether Fast can run here for `target`: 'checking', 'ready', or 'disabled' with a reason and a fix.
 let fast = { state: 'checking' }
-let freeAuto = stored.freeAuto ?? (stored.autoTranslate !== false)
+let freeAuto = typeof stored.freeAuto === 'boolean' ? stored.freeAuto : stored.autoTranslate !== false
 let consentPath
 let mirrorNotice = ''
 let consentVersion = 0
@@ -145,6 +145,9 @@ function mirrorPath() {
     if (fast.state === 'checking' || fast.target !== target.code) return 'checking'
     if (fast.state === 'ready') return 'free'
   }
+  return smartPath()
+}
+function smartPath() {
   const profile = profiles[settings.smartEngine]
   return createHash('sha256').update(JSON.stringify([settings.smartEngine, profile.baseUrl, profile.model, settings.language, settings.style])).digest('hex')
 }
@@ -162,7 +165,33 @@ function syncMirrorPolicy(previous, choice) {
   }
   settings.autoTranslate = path === 'free' ? freeAuto : consentPath === path
 }
+const jobs = new WeakMap()
+const translationCache = new WeakMap()
+let activeTranslationKey
+function selectTranslations() {
+  const path = mirrorPath()
+  const key = JSON.stringify([smartPath(), settings.mirrorMode, path === 'checking' ? 'free' : path])
+  if (key === activeTranslationKey) return
+  for (const block of mirror.blocks) {
+    if (block.translation === undefined && !block.error && !block.isTranslating && !translationCache.has(block)) continue
+    let cache = translationCache.get(block)
+    if (!cache) {
+      cache = new Map()
+      translationCache.set(block, cache)
+    }
+    if (block.translation !== undefined && !block.error) {
+      const { translation, meta, via, lang, dir } = block
+      cache.set(activeTranslationKey, { translation, meta, via, lang, dir })
+    } else cache.delete(activeTranslationKey)
+    jobs.delete(block)
+    Object.assign(block, { translation: undefined, meta: undefined, via: undefined, lang: undefined, dir: undefined,
+      error: undefined, isTranslating: false }, cache.get(key))
+    showBlock(block)
+  }
+  activeTranslationKey = key
+}
 syncMirrorPolicy()
+selectTranslations()
 let fastCheck // the check in flight, if any
 
 // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
@@ -206,7 +235,7 @@ const upsert = msg => {
   else chat.push(msg)
   send('msg', msg)
 }
-const preferences = () => ({ settings, target: targetOf(settings.language), fast, mirrorPath: mirrorPath(), mirrorNotice })
+const preferences = () => ({ settings, target: targetOf(settings.language), fast, mirrorPath: mirrorPath(), smartPath: smartPath(), mirrorNotice })
 const snapshot = () => ({ chat, mirror, engines, languages: LANGUAGES, usage, title, ...preferences() })
 // What an item written in the target language carries, so the window can show it:
 // it keeps its own language and direction when the setting changes later.
@@ -441,12 +470,12 @@ function parseStrings(text, length) {
 }
 
 // A retry always uses Smart: "Retry with Smart" after Fast, "Retry" after Smart.
-const jobs = new WeakMap()
 function translate(block, isRetry = false, automatic = false) {
-  if (block.isTranslating && !isRetry) return // queued or running: one call per click
+  if (block.isTranslating) return // queued or running: one call per click
   const { smartEngine: id, language, style } = settings
   const target = targetOf(language)
-  const isFast = !isRetry && settings.mirrorMode === 'fast' && style === 'as-written' && (mirrorPath() === 'free' || mirrorPath() === 'checking')
+  const path = mirrorPath()
+  const isFast = !isRetry && settings.mirrorMode === 'fast' && style === 'as-written' && (path === 'free' || path === 'checking')
   const version = consentVersion
   const job = {}
   jobs.set(block, job)
@@ -483,7 +512,7 @@ function translate(block, isRetry = false, automatic = false) {
   }).catch(err => log(`mirror failed: ${err}`)).finally(() => {
     if (!isCurrent() || !block.isTranslating) return
     block.isTranslating = false
-    if (isCurrent()) showBlock(block)
+    showBlock(block)
   })
 }
 
@@ -640,9 +669,14 @@ const server = createServer(async (req, res) => {
       const previous = mirrorPath()
       const previousMode = settings.mirrorMode
       const previousLanguage = settings.language
+      if (body.mirrorMode === 'smart' && body.smartPath !== undefined && body.smartPath !== smartPath()) {
+        send('settings', preferences())
+        break
+      }
       applySettings(body)
       if (previousLanguage !== settings.language) fast = { state: 'checking' }
       syncMirrorPolicy(previous, body.mirrorPath === undefined || body.mirrorPath === previous ? body.autoTranslate : undefined)
+      selectTranslations()
       if (previousMode === 'fast' && settings.mirrorMode === 'smart' && clients.size) {
         const start = mirror.blocks.findLastIndex(b => b.kind === 'prompt')
         for (const block of mirror.blocks.slice(Math.max(0, start))) {
@@ -734,6 +768,7 @@ function checkFast() {
     if (JSON.stringify(next) !== JSON.stringify(fast)) {
       fast = next
       syncMirrorPolicy(previous)
+      selectTranslations()
       log(`fast: ${JSON.stringify(fast)}`)
       send('settings', preferences())
     }

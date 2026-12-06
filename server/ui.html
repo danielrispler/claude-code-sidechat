@@ -129,7 +129,7 @@ const post = (path, body) => fetch(path, {
 const STR = {
   language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code',
   style: 'Style', asWritten: 'As written', explainSimply: 'Explain simply',
-  mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
+  mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', smartPaid: 'Smart (uses quota or API credit)', autoPaid: 'Auto-mirror (uses quota or API credit)', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
   scope: 'Context scope', scopeLast: 'Latest turn', scopeFull: 'Whole session',
   scopeLastTitle: "The latest turn and the session's first request", scopeFullTitle: 'The full session transcript',
   askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
@@ -380,6 +380,7 @@ $('log').addEventListener('toggle', e => {
 }, true)
 const setTitle = t => { document.title = t; $('title').textContent = t }
 
+let displayedSmartPath
 let displayedPath
 let settings = {}
 let target = {}
@@ -389,11 +390,12 @@ let shownLanguage // so a change to another setting leaves the picker as the use
 // The picker lists native names; a language that isn't listed is typed.
 function showPreferences(s) {
   settings = s.settings
+  displayedSmartPath = s.smartPath
   displayedPath = s.mirrorPath
   $('auto').checked = !!settings.autoTranslate
   $('auto').disabled = displayedPath === 'checking'
   const paid = displayedPath && displayedPath !== 'free' && displayedPath !== 'checking'
-  $('auto-label').textContent = paid ? 'Auto-mirror (uses quota or API credit)' : STR.auto
+  $('auto-label').textContent = paid ? STR.autoPaid : STR.auto
   banner(s.mirrorNotice)
   target = s.target
   const isNewLanguage = settings.language !== shownLanguage
@@ -417,15 +419,15 @@ function showStyle() {
   $('style').value = settings.style
   const isSimply = settings.style === 'explain-simply'
   const isReady = fast.state === 'ready' && fast.target === target.code
-  const isFast = settings.mirrorMode === 'fast' && !isSimply
+  const isFast = settings.mirrorMode === 'fast' && !isSimply && (isReady || fast.state === 'checking')
   $('fast').disabled = isSimply || !isReady
   $('fast').title = isSimply ? STR.requiresSmart : isReady ? '' : fast.state === 'disabled' && fast.target === target.code ? `${fast.reason} ${fast.fix}` : STR.checkingFast
   $('fast').setAttribute('aria-pressed', isFast)
-  $('smart').textContent = target.code === 'en' && !isSimply ? STR.smart : 'Smart (uses quota or API credit)'
+  $('smart').textContent = target.code === 'en' && !isSimply ? STR.smart : STR.smartPaid
   $('smart').setAttribute('aria-pressed', !isFast)
 }
 $('fast').onclick = () => { save({ mirrorMode: 'fast' }); showStyle() }
-$('smart').onclick = () => { save({ mirrorMode: 'smart' }); showStyle() }
+$('smart').onclick = () => { save({ mirrorMode: 'smart', smartPath: displayedSmartPath }); showStyle() }
 const save = patch => { Object.assign(settings, patch); post('/settings', patch) }
 let engines = []
 function fillEngines() {

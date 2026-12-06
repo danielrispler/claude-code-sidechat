@@ -6,20 +6,27 @@
 // a validator added: a masked span that doesn't come back exactly once fails the
 // whole block.
 
-const FENCE = /^\s*(```|~~~)/
-// Preserve each fenced region verbatim, including its delimiters and an unclosed tail.
-function fences(text) {
-  const blocks = []
+// The same fence boundaries protect on-device input and validate engine output.
+function fenceLines(text) {
+  const lines = []
   let delimiter = ''
   for (const line of text.split('\n')) {
-    const mark = line.match(/^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$/)
-    if (delimiter) {
-      blocks.at(-1).push(line)
-      if (mark && mark[1].startsWith(delimiter) && !mark[2].trim()) delimiter = ''
-    } else if (mark) {
-      delimiter = mark[1]
-      blocks.push([line])
-    }
+    const content = line.replace(/^\s*(?:>\s*)*/, '')
+    const opener = !delimiter && content.match(/^(?:(?:[-+*]|\d+[.)])\s+|>\s*)*(`{3,}|~{3,})/)
+    const opening = !!opener
+    const fenced = opening || !!delimiter
+    if (opening) delimiter = opener[1]
+    else if (delimiter && content.trimEnd().startsWith(delimiter) &&
+      [...content.trimEnd()].every(char => char === delimiter[0])) delimiter = ''
+    lines.push({ line, fenced, opening })
+  }
+  return lines
+}
+function fences(text) {
+  const blocks = []
+  for (const { line, fenced, opening } of fenceLines(text)) {
+    if (opening) blocks.push([])
+    if (fenced) blocks.at(-1).push(line)
   }
   return blocks
 }
@@ -53,7 +60,6 @@ export function splitMarkdown(text) {
   const segments = []
   // Each output line is a list of literal strings and segment references
   const lines = []
-  let inFence = false
 
   // Adds a piece of prose as a segment, its protected spans swapped for placeholders
   const prose = s => {
@@ -69,13 +75,8 @@ export function splitMarkdown(text) {
     return { segment: segments.length - 1, lead, trail, kept }
   }
 
-  for (const line of text.split('\n')) {
-    if (FENCE.test(line)) {
-      inFence = !inFence
-      lines.push([{ literal: line }])
-      continue
-    }
-    if (inFence) {
+  for (const { line, fenced } of fenceLines(text)) {
+    if (fenced) {
       lines.push([{ literal: line }])
       continue
     }
