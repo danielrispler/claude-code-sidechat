@@ -291,24 +291,7 @@ function cardHtml(b, isAnswered) {
   }).join('')
   const state = isAnswered ? `<span class="tag answered">✓ ${STR.answered}</span>` : `<span class="tag waiting">${STR.waiting}</span>`
   const translated = isTranslated(b) ? { html: draw(b.translation), lang: b.lang, dir: b.dir } : undefined
-  return `<header class="who" dir="ltr"><span>${STR.mirrorTag} · AskUserQuestion</span> ${state}</header>
-<details id="profile-editor">
-  <summary data-str="profiles"></summary>
-  <form id="profile-form">
-    <label><span data-str="profile"></span> <select id="profile-choice" name="profile"></select></label>
-    <label><span data-str="preset"></span> <select id="profile-preset" name="preset"></select></label>
-    <label><span data-str="profileName"></span> <input id="profile-name" name="label" required></label>
-    <label><span data-str="baseUrl"></span> <input id="profile-url" name="baseUrl" type="url" required></label>
-    <p id="gemini-warning" data-str="geminiWarning" hidden></p>
-    <label><span data-str="key"></span> <input id="profile-key" name="key" type="password" autocomplete="off"></label>
-    <span id="key-state"></span>
-    <label><span data-str="model"></span> <input id="profile-model" name="model" list="model-options" required></label>
-    <datalist id="model-options"></datalist>
-    <button id="list-models" type="button" data-str="listModels"></button>
-    <button type="submit" data-str="saveProfile"></button>
-    <span id="profile-status" role="status"></span>
-  </form>
-</details>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
+  return `<header class="who" dir="ltr"><span>${STR.mirrorTag} · AskUserQuestion</span> ${state}</header>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
 }
 function toolsHtml(group) {
   const last = group.steps.at(-1).text

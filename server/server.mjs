@@ -761,9 +761,15 @@ const server = createServer(async (req, res) => {
         send('settings', preferences())
         break
       }
+      const before = { settings: { ...settings }, fast, freeAuto, consentedSmartKey, consentVersion, mirrorNotice }
       applySettings(body)
       if (previousLanguage !== settings.language) fast = { state: 'checking' }
       syncMirrorPolicy(previous, body.mirrorRoute === undefined || sameRoute(body.mirrorRoute, previous) ? body.autoTranslate : undefined)
+      if (!savePrefs()) {
+        ;({ settings, fast, freeAuto, consentedSmartKey, consentVersion, mirrorNotice } = before)
+        send('settings', preferences())
+        return res.writeHead(503).end()
+      }
       selectTranslations()
       if (wasFast && body.mirrorMode === 'smart' && clients.size) {
         const start = mirror.blocks.findLastIndex(b => b.kind === 'prompt')
@@ -772,7 +778,6 @@ const server = createServer(async (req, res) => {
           if (mirrorsWithoutTranslateClick(block, route)) translate(block, true)
         }
       }
-      if (!savePrefs()) return res.writeHead(503).end()
       send('settings', preferences())
       if (clients.size) checkFast()
       log(`settings: ${JSON.stringify(settings)}`)

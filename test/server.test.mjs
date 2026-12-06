@@ -1479,3 +1479,17 @@ test('two windows list models and ask with the credential for the selected URL o
     }
   } finally { a.parent.kill('SIGKILL'); b.parent.kill('SIGKILL'); provider.close(); chatApi.close() }
 })
+
+test('a failed settings write preserves the current language and paid consent', async () => {
+  const s = await start({ settings: { language: 'he', mirrorMode: 'smart' } })
+  try {
+    const route = (await snapshotOf(s)).mirrorRoute
+    await post(s, '/settings', { autoTranslate: true, mirrorRoute: route })
+    mkdirSync(join(s.tmp, 'config', '.settings-lock'))
+    assert.equal((await post(s, '/settings', { language: 'es' })).status, 503)
+    const snapshot = await snapshotOf(s)
+    assert.equal(snapshot.settings.language, 'he')
+    assert.equal(snapshot.settings.autoTranslate, true)
+    assert.deepEqual(snapshot.mirrorRoute, route)
+  } finally { s.parent.kill('SIGKILL') }
+})

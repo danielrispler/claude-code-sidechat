@@ -18,7 +18,7 @@ function openUi(snapshot) {
     constructor() { events = this; this.on = {} }
     addEventListener(name, fn) { this.on[name] = fn }
   }
-  const fetch = async (path, init) => { posts.push([path, JSON.parse(init.body)]); return { ok: true } }
+  const fetch = async (path, init) => { posts.push([path, JSON.parse(init.body)]); return { ok: path !== '/models' } }
   new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1])(document, window.location, window.history, fetch, FakeEventSource)
   assert.equal(window.location.search, '')
   const emit = (name, data) => events.on[name]({ data: JSON.stringify(data) })
@@ -290,6 +290,7 @@ test('XSS payloads in replies, prompts, tool summaries and AskUserQuestion cards
     for (const name of el.getAttributeNames()) assert.doesNotMatch(name, /^on/i, `<${el.tagName}> has no ${name} handler`)
   }
   assert.ok(w.log.textContent.includes('<img src=x onerror='), 'the payload shows as text')
+  assert.equal(w.document.querySelectorAll('#profile-editor').length, 1)
   assert.equal(globalThis.pwned, undefined)
 })
 
@@ -341,7 +342,8 @@ test('profile editor warns for Gemini and accepts a manual model after listing f
   assert.equal(ui.$('#profile-url').value, 'https://example.test/v1')
   assert.equal(ui.$('#gemini-warning').hidden, false)
   await ui.$('#list-models').onclick()
-  assert.match(ui.$('#profile-status').textContent, /type.*model/i)
+  assert.equal(ui.posts.at(-1)[0], '/models')
+  assert.equal(ui.$('#profile-status').textContent, 'Type a model ID manually.')
   ui.$('#profile-name').value = 'Translation'
   ui.$('#profile-model').value = 'manual-model'
   ui.$('#profile-key').value = 'new-key'
