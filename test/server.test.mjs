@@ -1550,7 +1550,7 @@ fs.renameSync = (from, to) => {
   return rename(from, to)
 }
 require('node:module').syncBuiltinESMExports()`)
-  const s = await start({ tmp, env: { NODE_OPTIONS: `--require="${preload}"` } })
+  const s = await start({ tmp, env: { NODE_OPTIONS: `--import=${pathToFileURL(preload)}` } })
   try {
     const config = join(tmp, 'config')
     mkdirSync(config, { recursive: true })
