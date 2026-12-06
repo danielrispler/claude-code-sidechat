@@ -1687,6 +1687,12 @@ for (const mode of ['success', 'cancel', 'step limit', 'timeout']) {
         assert.equal(answer.text, 'Final answer')
         assert.equal(answer.investigate, true)
         assert.deepEqual(answer.files, ['notes.md'])
+        await post(s, '/settings', { askEngine: 'claude-haiku' })
+        await post(s, '/ask', { question: 'follow-up' })
+        assert.ok(await waitFor(() => s.lines.some(line => line.type === 'haiku')))
+        const call = s.lines.find(line => line.type === 'haiku')
+        assert.match(call.prompt, /Final answer/)
+        await win.find(m => m.kind === 'answer' && m.done && m.id !== answer.id, 'follow-up answer')
         assert.equal((await (await post(s, '/investigate', { question })).json()).estimate, 4)
       }
       else {

@@ -300,7 +300,8 @@ const runClaude = (kind, { prompt, system, signal }) =>
     const cancel = () => finish({ ok: false, error: 'cancelled' })
     if (signal?.aborted) { reject(new Error('cancelled')); return }
     pendingModel.set(id, finish)
-    unreported.set(id, sessionId)
+    // A scoped Haiku prompt does not measure the saved session's input size.
+    unreported.set(id, kind === 'fork' ? sessionId : undefined)
     signal?.addEventListener('abort', cancel, { once: true })
     setTimeout(() => finish({ ok: false, error: 'timed out' }), CALL_TIMEOUT_MS).unref()
     process.stdout.write(`${JSON.stringify({ type: kind, id, prompt, system })}\n`)

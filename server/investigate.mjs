@@ -36,6 +36,7 @@ export function investigate({ session, cwd, prompt, signal, startHelper, onChunk
     function stop(error) {
       if (stopped) return
       stopped = true
+      cleanup()
       void killTree(child)
       reject(error)
     }
@@ -78,9 +79,12 @@ export function investigate({ session, cwd, prompt, signal, startHelper, onChunk
     })
     child.on('error', stop)
     child.stdin.on('error', err => { if (err.code !== 'EPIPE') stop(err) })
-    child.on('close', code => {
+    function cleanup() {
       clearTimeout(timer)
       signal.removeEventListener('abort', cancel)
+    }
+    child.on('close', code => {
+      cleanup()
       if (stopped) return
       if (code || result?.is_error || typeof result?.result !== 'string') reject(Error(result?.result || diagnostic.trim() || 'investigateNoAnswer'))
       else resolve(result)

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
@@ -27,7 +27,7 @@ test('real restricted fork confines reads, preserves session files and skips fix
   for (const name of ['managed-settings.json', 'managed-settings.d']) assert.ok(!existsSync(join(managed, name)), 'clean managed settings required')
   const remote = join(config, 'remote-settings.json')
   if (existsSync(remote)) assert.deepEqual(JSON.parse(readFileSync(remote, 'utf8')), {}, 'clean remote managed settings required')
-  const root = mkdtempSync(join(tmpdir(), 'sidechat-real-'))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sidechat-real-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const cwd = join(root, 'repo')
   mkdirSync(join(cwd, '.claude'), { recursive: true })

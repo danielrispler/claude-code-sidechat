@@ -609,6 +609,7 @@ const investigateDialog = $('investigate-dialog')
 $('investigate').onclick = async () => {
   const question = $('input').value.trim()
   if (!question) { $('input').focus(); return }
+  $('investigate').disabled = true
   try {
     const response = await post('/investigate', { question })
     if (!response.ok) { banner(response.status === 409 ? STR.staleInvestigate : STR.down); return }
@@ -622,8 +623,9 @@ $('investigate').onclick = async () => {
         else if ($('input').value.trim() === question) $('input').value = ''
       } catch { banner(STR.down) }
     }
-    investigateDialog.showModal()
-  } catch { banner(STR.down) }
+    $('investigate').disabled = false
+    if (!investigateDialog.open) investigateDialog.showModal()
+  } catch { banner(STR.down) } finally { $('investigate').disabled = false }
 }
 $('send').onclick = async () => {
   const q = $('input').value

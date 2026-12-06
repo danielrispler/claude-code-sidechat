@@ -427,6 +427,7 @@ test('Investigate asks for confirmation and safely renders file activity', async
   assert.ok(launch)
   ui.$('#input').value = 'Which files?'
   launch.click()
+  launch.click()
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.ok(ui.$('#investigate-dialog').open)
   assert.match(ui.$('#investigate-estimate').textContent, /42/)
