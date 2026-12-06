@@ -84,6 +84,7 @@ const engines = () => Object.entries(profiles).map(([id, p]) => ({
   usesClaudeQuota: p.type === 'claude-haiku' || p.type === 'claude-fork',
   hasScope: p.type !== 'claude-fork',
   ...(p.type === 'openai-compatible' && { baseUrl: p.baseUrl, model: p.model, hasKey: !!p.key, revision: p.revision }),
+  isConfigured: p.type !== 'openai-compatible' || (validEndpoint(p.baseUrl) && typeof p.model === 'string' && !!p.model.trim() && validApiKey(p.key)),
   isAskOnly: p.type === 'cli', // a CLI engine never mirrors
 }))
 
@@ -127,7 +128,7 @@ const pendingModel = new Map() // id -> resolve, for Claude calls run by the mod
 // Every mod call whose result hasn't come back, settled or not: a cancelled or
 // timed-out call's late result still spends Claude quota, and is counted.
 const unreported = new Set()
-let usage = { claudeQuota: 0 } // Claude tokens sidechat's mod calls spent while this server ran
+let usage = { claudeQuota: 0, estimatedBudgetTokens: 0 } // Claude tokens sidechat's mod calls spent while this server ran
 let askQueue = Promise.resolve()
 let running // the answer being written: { id, controller }; Cancel aborts its controller
 let mirrorQueue = Promise.resolve()
@@ -283,7 +284,7 @@ const runClaude = (kind, { prompt, system, signal }) =>
       if (!pendingModel.delete(id)) return
       signal?.removeEventListener('abort', cancel)
       if (!r.ok) {
-        const denied = /budget/i.test([r.reason, r.error].join(' '))
+        const denied = [r.reason, r.error].some(value => /model budget for this plugin is spent|^budget[-_](?:exceeded|exhausted)$/i.test(value))
         reject(Object.assign(new Error(denied ? 'claudeBudgetDenied' : r.reason ?? r.error ?? 'failed'), { reason: r.reason }))
         return
       }
@@ -343,7 +344,11 @@ function receiveModelResult(r) {
   if (!unreported.delete(r.id)) return
   const spent = claudeQuotaOf(r.usage)
   if (spent) {
-    usage = { claudeQuota: usage.claudeQuota + spent }
+    // The historical mod meter settled input plus output. Keep cache usage in the full total.
+    usage = {
+      claudeQuota: usage.claudeQuota + spent,
+      estimatedBudgetTokens: usage.estimatedBudgetTokens + (r.usage.input_tokens ?? 0) + (r.usage.output_tokens ?? 0),
+    }
     send('usage', usage)
   }
   pendingModel.get(r.id)?.(r)

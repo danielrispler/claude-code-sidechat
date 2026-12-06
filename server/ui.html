@@ -270,7 +270,7 @@ function failed(item) {
   let message = esc(item.error === 'engineChanged' ? STR.engineChanged : item.error)
   if (item.error === 'claudeBudgetDenied') {
     const setting = item.kind === 'answer' ? 'askEngine' : 'smartEngine'
-    const alternate = engines.find(e => !e.usesClaudeQuota && (!e.isAskOnly || setting === 'askEngine'))
+    const alternate = engines.find(e => e.isConfigured && !e.usesClaudeQuota && (!e.isAskOnly || setting === 'askEngine'))
     message = STR.budgetDenied
     if (engines.find(e => e.id === settings[setting])?.usesClaudeQuota) {
       message += ' ' + (alternate
@@ -602,7 +602,7 @@ function banner(text) { $('banner').textContent = text || ''; $('banner').classL
 // ---- live updates
 const events = new EventSource('/events')
 function showUsage(usage) {
-  const warning = usage?.claudeQuota >= 1_600_000 ? STR.budgetWarning : ''
+  const warning = usage?.estimatedBudgetTokens >= 1_600_000 ? STR.budgetWarning : ''
   if ($('budget').textContent !== warning) $('budget').textContent = warning
 }
 events.addEventListener('usage', e => showUsage(JSON.parse(e.data)))
