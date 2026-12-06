@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { createApple } from './apple.mjs'
 import { cliCommand, readCliProfile } from './cli.mjs'
 import { directionOf, isLanguage, LANGUAGES, normalizeLanguage, targetOf } from './language.mjs'
-import { splitMarkdown } from './markdown.mjs'
+import { keepsFences, splitMarkdown } from './markdown.mjs'
 import { chatCompletion, PRESETS } from './openai.mjs'
 import { configDir, killTree, launch, launchCommands, shimRefusal, spawnHelper, tempDir } from './platform.mjs'
 import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './prompts.mjs'
@@ -134,13 +134,71 @@ let running // the answer being written: { id, controller }; Cancel aborts its c
 let mirrorQueue = Promise.resolve()
 // Whether Fast can run here for `target`: 'checking', 'ready', or 'disabled' with a reason and a fix.
 let fast = { state: 'checking' }
+let freeAuto = typeof stored.freeAuto === 'boolean' ? stored.freeAuto : stored.autoTranslate !== false
+let consentedSmartKey
+let mirrorNotice = ''
+let consentVersion = 0
+function mirrorRoute() {
+  const target = targetOf(settings.language)
+  if (isPassThrough(target, settings.style)) return { kind: 'free' }
+  if (settings.mirrorMode === 'fast' && settings.style === 'as-written') {
+    if (fast.state === 'checking' || fast.target !== target.code) return { kind: 'checking' }
+    if (fast.state === 'ready') return { kind: 'free' }
+  }
+  return { kind: 'paid', token: smartRouteKey() }
+}
+function smartRouteKey() {
+  const profile = profiles[settings.smartEngine]
+  return createHash('sha256').update(JSON.stringify([settings.smartEngine, profile.baseUrl, profile.model, settings.language, settings.style])).digest('hex')
+}
+const sameRoute = (a, b) => a?.kind === b.kind && a.token === b.token
+function syncMirrorPolicy(previous, choice) {
+  const route = mirrorRoute()
+  if (!sameRoute(previous, route)) {
+    consentVersion++
+    consentedSmartKey = undefined
+    mirrorNotice = route.kind !== 'paid' ? '' : 'Auto-mirror is off. Turn it on to use Claude quota or your API key.'
+  } else if (typeof choice === 'boolean' && route.kind !== 'checking') {
+    consentVersion++
+    if (route.kind === 'free') freeAuto = choice
+    else consentedSmartKey = choice ? route.token : undefined
+    mirrorNotice = ''
+  }
+  settings.autoTranslate = route.kind === 'free' ? freeAuto : route.kind === 'paid' && consentedSmartKey === route.token
+}
+const jobs = new WeakMap()
+const translationCache = new WeakMap()
+let activeTranslationKey
+function selectTranslations() {
+  const key = JSON.stringify([smartRouteKey(), settings.mirrorMode, mirrorRoute().kind === 'paid'])
+  if (key === activeTranslationKey) return
+  for (const block of mirror.blocks) {
+    if (block.translation === undefined && !block.error && !block.isTranslating && !translationCache.has(block)) continue
+    let cache = translationCache.get(block)
+    if (!cache) {
+      cache = new Map()
+      translationCache.set(block, cache)
+    }
+    if (block.translation !== undefined && !block.error) {
+      const { translation, meta, via, lang, dir } = block
+      cache.set(activeTranslationKey, { translation, meta, via, lang, dir })
+    } else cache.delete(activeTranslationKey)
+    jobs.delete(block)
+    Object.assign(block, { translation: undefined, meta: undefined, via: undefined, lang: undefined, dir: undefined,
+      error: undefined, isTranslating: false }, cache.get(key))
+    showBlock(block)
+  }
+  activeTranslationKey = key
+}
+syncMirrorPolicy()
+selectTranslations()
 let fastCheck // the check in flight, if any
 
 // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
 const savePrefs = () => {
   const current = readJsonFile(PREFS)
   const rest = current && typeof current === 'object' ? current : {}
-  try { mkdirSync(CONFIG_DIR, { recursive: true }); writeFileSync(PREFS, JSON.stringify({ ...rest, ...settings, ...(cliNoticeShown ? { cliNoticeShown } : {}) }, null, 2)) } catch (err) { log(`prefs not saved: ${err}`) }
+  try { mkdirSync(CONFIG_DIR, { recursive: true }); writeFileSync(PREFS, JSON.stringify({ ...rest, ...settings, freeAuto, ...(cliNoticeShown ? { cliNoticeShown } : {}) }, null, 2)) } catch (err) { log(`prefs not saved: ${err}`) }
 }
 
 // ---- transcript views ------------------------------------------------------
@@ -177,7 +235,15 @@ const upsert = msg => {
   else chat.push(msg)
   send('msg', msg)
 }
-const preferences = () => ({ settings, target: targetOf(settings.language), fast })
+function preferences() {
+  const target = targetOf(settings.language)
+  return {
+    settings, target, fast, mirrorNotice,
+    mirrorRoute: mirrorRoute(),
+    smartRouteKey: smartRouteKey(),
+    smartUsesCredit: !isPassThrough(target, settings.style),
+  }
+}
 const snapshot = () => ({ chat, mirror, engines, languages: LANGUAGES, usage, title, ...preferences() })
 // What an item written in the target language carries, so the window can show it:
 // it keeps its own language and direction when the setting changes later.
@@ -388,10 +454,12 @@ function receiveMirror({ session, blocks, history, isOpening }) {
     showBlock(block)
     // A live prompt follows auto-mirror only while the path is free (pass-through, or Fast
     // ready for the target); otherwise it waits for Translate.
-    const target = targetOf(settings.language)
-    const isFree = isPassThrough(target, settings.style) || (settings.mirrorMode === 'fast' && settings.style === 'as-written' && fast.state === 'ready' && fast.target === target.code)
-    if (settings.autoTranslate && !block.isEarlier && (block.kind === 'reply' || block.kind === 'ask' || (block.kind === 'prompt' && isFree))) translate(block)
+    if (settings.autoTranslate && !block.isEarlier && mirrorsWithoutTranslateClick(block, mirrorRoute())) translate(block, false, true)
   }
+}
+
+function mirrorsWithoutTranslateClick(block, route) {
+  return block.kind === 'reply' || block.kind === 'ask' || (block.kind === 'prompt' && route.kind === 'free')
 }
 
 const TRANSLATABLE = new Set(['prompt', 'reply', 'ask'])
@@ -413,18 +481,21 @@ function parseStrings(text, length) {
 }
 
 // A retry always uses Smart: "Retry with Smart" after Fast, "Retry" after Smart.
-function translate(block, isRetry = false) {
+function translate(block, isRetry = false, automatic = false) {
   if (block.isTranslating) return // queued or running: one call per click
   const { smartEngine: id, language, style } = settings
   const target = targetOf(language)
-  const isFast = !isRetry && settings.mirrorMode === 'fast' && style === 'as-written'
+  const isFast = !isRetry && settings.mirrorMode === 'fast' && mirrorRoute().kind !== 'paid'
+  const version = consentVersion
+  const job = {}
+  jobs.set(block, job)
   // A block whose session's mirror was reset is never translated, nor shown.
-  const isCurrent = () => mirror.blocks.includes(block)
+  const isCurrent = () => jobs.get(block) === job && mirror.blocks.includes(block)
   block.isTranslating = true
   showBlock(block)
   // Pass-through waits its turn too, so blocks appear in the session's order.
   mirrorQueue = mirrorQueue.then(async () => {
-    if (!isCurrent()) return
+    if (!isCurrent() || (automatic && (!clients.size || !settings.autoTranslate || version !== consentVersion || language !== settings.language))) return
     if (isPassThrough(target, style)) {
       const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: q.header, question: q.question, options: q.options.map(o => o.description) })) : block.text
       Object.assign(block, { translation, via: 'pass-through', error: undefined, isTranslating: false }, written(target, ''))
@@ -440,21 +511,23 @@ function translate(block, isRetry = false) {
     }
     if (block.kind === 'ask') { await translateCard(block, id, target, style, isCurrent); return }
     // A failed call keeps what the block showed before (English, the first time), so Translate or Retry can run again.
-    const before = { translation: block.translation, meta: block.meta, via: block.via, lang: block.lang, dir: block.dir }
-    const emit = m => {
+    try {
+      const r = await chatWith(id, { system: mirrorPrompt(target, style), messages: [{ role: 'user', content: block.text }] })
       if (!isCurrent()) return
-      if (m.error) Object.assign(block, before, { error: m.error })
-      else Object.assign(block, { translation: m.text, error: undefined, meta: m.meta, via: 'smart', lang: m.lang, dir: m.dir })
-      block.isTranslating = !m.done
-      showBlock(block)
+      if (!keepsFences([block.text], [r.text])) rejectTranslation(block, 'smart')
+      else Object.assign(block, { translation: r.text, error: undefined, meta: r.footer, via: 'smart' }, written(target, r.text))
+    } catch (err) {
+      if (isCurrent()) Object.assign(block, { error: String(err.message ?? err), via: 'smart' })
     }
-    const system = mirrorPrompt(target, style)
-    await answerInto({ text: '', done: false, ...written(target, '') }, id, target, onChunk => chatWith(id, { system, messages: [{ role: 'user', content: block.text }], onChunk }), { emit })
   }).catch(err => log(`mirror failed: ${err}`)).finally(() => {
-    if (!block.isTranslating) return
+    if (!isCurrent() || !block.isTranslating) return
     block.isTranslating = false
-    if (isCurrent()) showBlock(block)
+    showBlock(block)
   })
+}
+
+function rejectTranslation(block, via, error = 'The translation changed fenced code.') {
+  Object.assign(block, { translation: undefined, meta: undefined, lang: undefined, dir: undefined, error, via })
 }
 
 // A card's prose goes out as one JSON array and comes back the same shape;
@@ -465,14 +538,14 @@ async function translateCard(block, id, target, style, isCurrent) {
     const r = await chatWith(id, { system: cardPrompt(target, style), messages: [{ role: 'user', content: JSON.stringify(strings) }] })
     const out = parseStrings(r.text, strings.length)
     if (!out) log(`card ${block.key}: the translation did not come back as ${strings.length} strings`)
+    else if (isCurrent() && !keepsFences(strings, out)) rejectTranslation(block, 'smart')
     else if (isCurrent()) {
       let i = 0
       block.translation = block.questions.map(q => ({ header: out[i++], question: out[i++], options: q.options.map(() => out[i++]) }))
       Object.assign(block, { meta: r.footer, via: 'smart', error: undefined }, written(target, out.join('\n')))
     }
   } catch (err) { log(`card ${block.key} failed: ${err}`) }
-  block.isTranslating = false
-  if (isCurrent()) showBlock(block)
+  if (isCurrent()) { block.isTranslating = false; showBlock(block) }
 }
 
 // ---- title -----------------------------------------------------------------
@@ -513,7 +586,8 @@ async function translateFast(block, target, isCurrent) {
   }
   if (!isCurrent()) return
   const meta = { engine: 'Apple (on device)', latencyMs: Date.now() - started, claudeQuota: 0 }
-  if (!out) Object.assign(block, { error, via: 'fast' })
+  if (!out) rejectTranslation(block, 'fast', error)
+  else if (!keepsFences(strings, out)) rejectTranslation(block, 'fast')
   else {
     let i = 0
     const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: out[i++], question: out[i++], options: q.options.map(() => out[i++]) })) : out[0]
@@ -633,13 +707,31 @@ const server = createServer(async (req, res) => {
       // Only the answer the window means: a click that lands after it finished cancels nothing.
       if (running && body.id === running.id) running.controller.abort()
       break
-    case '/settings':
+    case '/settings': {
+      const previous = mirrorRoute()
+      const wasFast = settings.mirrorMode === 'fast' && previous.kind !== 'paid'
+      const previousLanguage = settings.language
+      if (body.mirrorMode === 'smart' && body.smartRouteKey !== undefined && body.smartRouteKey !== smartRouteKey()) {
+        send('settings', preferences())
+        break
+      }
       applySettings(body)
+      if (previousLanguage !== settings.language) fast = { state: 'checking' }
+      syncMirrorPolicy(previous, body.mirrorRoute === undefined || sameRoute(body.mirrorRoute, previous) ? body.autoTranslate : undefined)
+      selectTranslations()
+      if (wasFast && body.mirrorMode === 'smart' && clients.size) {
+        const start = mirror.blocks.findLastIndex(b => b.kind === 'prompt')
+        const route = mirrorRoute()
+        for (const block of mirror.blocks.slice(Math.max(0, start))) {
+          if (mirrorsWithoutTranslateClick(block, route)) translate(block, true)
+        }
+      }
       savePrefs()
       send('settings', preferences())
       if (clients.size) checkFast()
       log(`settings: ${JSON.stringify(settings)}`)
       break
+    }
     case '/new-chat':
     case '/reset':
       chat = []
@@ -716,14 +808,16 @@ function checkFast() {
       : Promise.resolve({ state: 'disabled', reason: `Fast needs a language from the list, and "${target.name}" isn't one.`, fix: 'Pick it from the list, or use Smart for the mirror instead.' })
   ).then(result => {
     fastCheck = undefined
+    if (targetOf(settings.language).code !== target.code) { checkFast(); return }
+    const previous = mirrorRoute()
     const next = { ...result, target: target.code }
     if (JSON.stringify(next) !== JSON.stringify(fast)) {
       fast = next
+      syncMirrorPolicy(previous)
+      selectTranslations()
       log(`fast: ${JSON.stringify(fast)}`)
       send('settings', preferences())
     }
-    // The language changed while it was checked.
-    if (targetOf(settings.language).code !== target.code) checkFast()
   })
 }
 // Tests stand a stub in for the helpers (Apple, CLI engines, Investigate) until those land.

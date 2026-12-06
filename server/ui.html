@@ -100,7 +100,7 @@
     <button id="scope-full" aria-pressed="false" data-str="scopeFull" data-str-title="scopeFullTitle"></button>
   </span>
   <label><span data-str="askEngine"></span> <select id="ask-engine"></select></label>
-  <label><input type="checkbox" id="auto"> <span data-str="auto"></span></label>
+  <label><input type="checkbox" id="auto"> <span id="auto-label" data-str="auto"></span></label>
   <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
   <button id="new-chat" data-str="newChat"></button>
 </header>
@@ -129,7 +129,7 @@ const post = (path, body) => fetch(path, {
 const STR = {
   language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code',
   style: 'Style', asWritten: 'As written', explainSimply: 'Explain simply',
-  mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
+  mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', smartPaid: 'Smart (uses quota or API credit)', autoPaid: 'Auto-mirror (uses quota or API credit)', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
   scope: 'Context scope', scopeLast: 'Latest turn', scopeFull: 'Whole session',
   scopeLastTitle: "The latest turn and the session's first request", scopeFullTitle: 'The full session transcript',
   askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
@@ -158,7 +158,7 @@ const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&
 // Code spans are set aside first, so bold/italic/link rules never touch their text.
 function inline(s) {
   const spans = []
-  const out = esc(s).replace(/`([^`]+)`/g, (_, c) => `\u0000${spans.push(c) - 1}\u0000`)
+  const out = esc(s).replace(/(?<!`)(`+)(?!`)([^`]+)\1(?!`)/g, (_, delimiter, c) => `\u0000${spans.push(c) - 1}\u0000`)
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
     .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
@@ -172,7 +172,7 @@ function md(src) {
   const closeList = () => { if (list) { out.push(`</${list}>`); list = null } }
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    if (/^\s*```/.test(line)) {
+    if (/^\s*`{3,}[^`]*$/.test(line)) {
       closeList()
       const body = []
       while (++i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i])
@@ -231,7 +231,7 @@ const button = (attr, value, label) => `<button type="button" ${attr}="${esc(val
 const isTranslated = b => b.translation !== undefined && b.via !== 'pass-through'
 // Fast output gets a Smart retry; Smart output a plain one. Both spend only when clicked.
 // A Fast block that failed (a lost mask) stays English, and offers Smart too.
-const retry = b => (isTranslated(b) || (b.error && b.via === 'fast')) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
+const retry = b => (isTranslated(b) || b.error) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
 const translating = b => b.isTranslating ? `<span class="working">${STR.translating}</span>` : ''
 const failed = b => b.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(b.error)}</div>` : ''
 
@@ -380,6 +380,8 @@ $('log').addEventListener('toggle', e => {
 }, true)
 const setTitle = t => { document.title = t; $('title').textContent = t }
 
+let displayedSmartKey
+let displayedRoute
 let settings = {}
 let target = {}
 const setInputDirection = dir => $('input').setAttribute('dir', dir === 'rtl' ? 'rtl' : 'ltr')
@@ -388,6 +390,14 @@ let shownLanguage // so a change to another setting leaves the picker as the use
 // The picker lists native names; a language that isn't listed is typed.
 function showPreferences(s) {
   settings = s.settings
+  $('smart').textContent = s.smartUsesCredit ? STR.smartPaid : STR.smart
+  displayedSmartKey = s.smartRouteKey
+  displayedRoute = s.mirrorRoute
+  $('auto').checked = !!settings.autoTranslate
+  $('auto').disabled = displayedRoute?.kind === 'checking'
+  const paid = displayedRoute?.kind === 'paid'
+  $('auto-label').textContent = paid ? STR.autoPaid : STR.auto
+  banner(s.mirrorNotice)
   target = s.target
   const isNewLanguage = settings.language !== shownLanguage
   if (isNewLanguage) {
@@ -410,14 +420,15 @@ function showStyle() {
   $('style').value = settings.style
   const isSimply = settings.style === 'explain-simply'
   const isReady = fast.state === 'ready' && fast.target === target.code
-  const isFast = settings.mirrorMode === 'fast' && !isSimply
+  const isFast = settings.mirrorMode === 'fast' && !isSimply && (isReady || fast.state === 'checking')
   $('fast').disabled = isSimply || !isReady
   $('fast').title = isSimply ? STR.requiresSmart : isReady ? '' : fast.state === 'disabled' && fast.target === target.code ? `${fast.reason} ${fast.fix}` : STR.checkingFast
   $('fast').setAttribute('aria-pressed', isFast)
   $('smart').setAttribute('aria-pressed', !isFast)
+  $('smart').disabled = !isFast
 }
 $('fast').onclick = () => { save({ mirrorMode: 'fast' }); showStyle() }
-$('smart').onclick = () => { save({ mirrorMode: 'smart' }); showStyle() }
+$('smart').onclick = () => { save({ mirrorMode: 'smart', smartRouteKey: displayedSmartKey }); showStyle() }
 const save = patch => { Object.assign(settings, patch); post('/settings', patch) }
 let engines = []
 function fillEngines() {
@@ -447,7 +458,7 @@ const setScope = (s, isSaved) => {
 $('scope-last').onclick = () => setScope('last', true)
 $('scope-full').onclick = () => setScope('full', true)
 $('ask-engine').onchange = e => { save({ askEngine: e.target.value }); showScope() }
-$('auto').onchange = e => save({ autoTranslate: e.target.checked })
+$('auto').onchange = e => post('/settings', { autoTranslate: e.target.checked, mirrorRoute: displayedRoute })
 $('smart-engine').onchange = e => save({ smartEngine: e.target.value })
 $('language').onchange = e => {
   $('language-other').hidden = !!e.target.value

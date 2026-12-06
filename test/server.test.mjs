@@ -496,7 +496,7 @@ async function openWindow(s) {
   const decoder = new TextDecoder()
   let text = ''
   void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
-  const frames = () => text.split('\n\n').filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
+  const frames = () => text.split('\n\n').slice(0, -1).filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
   await waitFor(() => frames().some(f => f.event === 'snapshot'))
   return { frames, raw: () => text, snapshot: () => frames().filter(f => f.event === 'snapshot').at(-1).data, close: () => reader.cancel() }
 }
@@ -614,6 +614,7 @@ test('an AskUserQuestion card is translated as prose only: option labels stay En
   try {
     const win = await openWindow(s)
     const before = api.requests.length
+    await post(s, '/settings', { autoTranslate: true })
     await modPost(s, '/mirror', { session: 'test-session', blocks: [prompt('p1', 'pick storage'), card('c1', 'tu1')] })
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'c1' && f.data.translation && !f.data.isTranslating)), 'the live card is translated')
     assert.equal(api.requests.length, before + 1, 'one call for the whole card; the prompt waits for Translate')
@@ -630,6 +631,7 @@ test('a card whose translation does not come back as the same strings stays Engl
   const s = await start({ settings: { smartEngine: 'claude-haiku', autoTranslate: true, language: 'he', mirrorMode: 'smart' } })
   try {
     const win = await openWindow(s)
+    await post(s, '/settings', { autoTranslate: true })
     await modPost(s, '/mirror', { session: 'test-session', blocks: [card('c1', 'tu1')] })
     assert.ok(await waitFor(() => s.lines.some(l => l.type === 'haiku')))
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'c1' && f.data.isTranslating === false)))
@@ -991,7 +993,8 @@ test('explain simply calls the Smart engine, even for English', async () => {
   const s = await start({ settings: { smartEngine: 'test' } })
   try {
     const win = await openWindow(s)
-    await post(s, '/settings', { autoTranslate: true, style: 'explain-simply' })
+    await post(s, '/settings', { style: 'explain-simply' })
+    await post(s, '/settings', { autoTranslate: true })
     const before = api.requests.length
     await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed it.')] })
     await translated(win, 'r1')
@@ -1028,7 +1031,8 @@ test('Ask and mirror prompts name the target language and style, and what is in 
   const s = await start({ settings: { askEngine: 'test', smartEngine: 'test' } })
   try {
     const win = await openWindow(s)
-    await post(s, '/settings', { language: 'Hebrew', style: 'explain-simply', autoTranslate: true })
+    await post(s, '/settings', { language: 'Hebrew', style: 'explain-simply' })
+    await post(s, '/settings', { autoTranslate: true })
     await post(s, '/ask', { question: 'what happened?' })
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'msg' && f.data.kind === 'answer' && f.data.done)))
     const system = api.requests.at(-1).body.messages[0].content
@@ -1081,9 +1085,12 @@ const appleEnv = (extra = {}) => {
 }
 const stubLog = log => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [])
 // Fast as the window sees it, once the eligibility check has settled.
-async function settledFast(s) {
+async function settledFast(win) {
   let fast
-  await waitFor(async () => (fast = (await snapshotOf(s)).fast).state !== 'checking')
+  assert.ok(await waitFor(() => {
+    fast = win.frames().findLast(f => f.data?.fast)?.data.fast
+    return fast?.state === 'ready' || fast?.state === 'disabled'
+  }, 30_000), 'the window received a settled Fast eligibility result')
   return fast
 }
 
@@ -1099,17 +1106,19 @@ test('each Fast eligibility failure disables Fast with its own reason and fix, c
   for (const c of cases) {
     const { log, env } = appleEnv(c.env)
     const s = await start({ settings: { language: 'he' }, env })
+    const win = await openWindow(s)
     try {
-      const fast = await settledFast(s)
+      const fast = await settledFast(win)
       assert.equal(fast.state, 'disabled', JSON.stringify(c.env))
       assert.match(fast.reason, c.reason)
       assert.match(fast.fix, c.fix)
       assert.equal(stubLog(log).filter(l => l.startsWith('start')).length, c.helperStarts, `helper starts for ${JSON.stringify(c.env)}`)
-    } finally { s.parent.kill('SIGKILL') }
+    } finally { await win.close(); s.parent.kill('SIGKILL') }
   }
   const { env } = appleEnv()
   const s = await start({ settings: { language: 'he' }, env })
-  try { assert.deepEqual(await settledFast(s), { state: 'ready', target: 'he' }) } finally { s.parent.kill('SIGKILL') }
+  const win = await openWindow(s)
+  try { assert.deepEqual(await settledFast(win), { state: 'ready', target: 'he' }) } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
 
 // A live reply block on the Fast mirror, as the open window sees it once it settles.
@@ -1126,7 +1135,7 @@ test('Fast translates prose on device, keeping code, inline code, URLs and paths
   const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    await settledFast(win)
     const before = api.requests.length
     const block = await fastBlock(s, win, REPLY)
     assert.equal(block.translation, 'FIXED IN `server.mjs` AND src/apple.mjs, SEE https://example.com/a AND ~/notes.\n\n```js\nconst x = 1\n```')
@@ -1144,7 +1153,7 @@ test('a masked span lost by Fast shows the block in English with Retry with Smar
   const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    await settledFast(win)
     const before = api.requests.length
     const block = await fastBlock(s, win, REPLY)
     assert.equal(block.translation, undefined, 'no corrupted translation is shown')
@@ -1166,7 +1175,7 @@ test('the Apple helper restarts after a crash, stops when idle and dies with the
     await new Promise(r => setTimeout(r, 500))
     assert.equal(helperPids(log).length, 0, 'nothing is built or started before a window opens')
     win = await openWindow(s)
-    await settledFast(s)
+    await settledFast(win)
     // The first helper dies under the request; a new one takes it over.
     const block = await fastBlock(s, win, 'Hello there.')
     assert.equal(block.translation, 'HELLO THERE.')
@@ -1206,7 +1215,7 @@ test('while Fast is disabled the Fast mirror leaves blocks in English and never 
   const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' } })
   const win = await openWindow(s)
   try {
-    assert.equal((await settledFast(s)).state, 'disabled')
+    assert.equal((await settledFast(win)).state, 'disabled')
     assert.equal(win.snapshot().settings.mirrorMode, 'fast', 'Fast is the default mirror')
     const before = api.requests.length
     await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Hello.')] })
@@ -1230,7 +1239,7 @@ test('Retry with Smart on a Fast block that lost a mask translates it with the S
   const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    await settledFast(win)
     const failed = await fastBlock(s, win, REPLY)
     assert.ok(failed.error)
     const before = api.requests.length
@@ -1245,7 +1254,7 @@ test('in Fast, an AskUserQuestion card is translated on device too, its option l
   const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
   const win = await openWindow(s)
   try {
-    await settledFast(s)
+    await settledFast(win)
     const before = api.requests.length
     const input = { questions: [{ header: 'Storage', question: 'Where to keep it?', options: [{ label: 'cookie', description: 'Per port.' }] }] }
     await modPost(s, '/mirror', { session: 'test-session', blocks: [{ kind: 'ask', uuid: 'c1', index: 0, toolUseId: 'tu1', input }] })
@@ -1256,5 +1265,145 @@ test('in Fast, an AskUserQuestion card is translated on device too, its option l
     assert.equal(card.via, 'fast')
     assert.equal(api.requests.length, before, 'no paid call')
     assert.ok(stubLog(log).includes('translate en>he'))
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('free mirror starts on, switching to paid needs fresh consent', async () => {
+  const s = await start()
+  try {
+    assert.equal((await snapshotOf(s)).settings.autoTranslate, true)
+    await post(s, '/settings', { style: 'explain-simply', autoTranslate: true })
+    const snapshot = await snapshotOf(s)
+    assert.equal(snapshot.settings.autoTranslate, false)
+    assert.match(snapshot.mirrorNotice, /auto-mirror/i)
+    await post(s, '/settings', { autoTranslate: true })
+    assert.equal((await snapshotOf(s)).settings.autoTranslate, true)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('Smart retranslates the latest turn once and rejects changed fenced code', async () => {
+  const { env } = appleEnv()
+  const s = await start({ settings: { language: 'es' }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(win)
+    const blocks = [prompt('p1', 'Earlier'), reply('r1', 'Earlier reply'), prompt('p2', 'Latest'), reply('r2', 'Run this:\n- ~~~sh\n  echo ok\n  ~~~')]
+    await modPost(s, '/mirror', { blocks, isOpening: true })
+    await post(s, '/settings', { mirrorMode: 'smart' })
+    assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'r2' && f.data.error)))
+    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 1)
+    const snapshot = await snapshotOf(s)
+    assert.equal(snapshot.settings.autoTranslate, false)
+    assert.equal(snapshot.mirror.blocks[0].translation, undefined)
+    assert.equal(snapshot.mirror.blocks[1].translation, undefined)
+    assert.equal(snapshot.mirror.blocks[2].translation, undefined, 'a paid prompt waits for Translate')
+    assert.equal(snapshot.mirror.blocks[3].translation, undefined)
+    assert.match(snapshot.mirror.blocks[3].error, /code/i)
+    assert.equal(snapshot.mirror.blocks[3].via, 'smart')
+    await post(s, '/translate', { keys: [snapshot.mirror.blocks[2].key] })
+    assert.equal((await translated(win, 'p2')).translation, 'claude haiku answer')
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('switching settings restores the matching translation cache', async () => {
+  const s = await start({ settings: { mirrorMode: 'smart' } })
+  const win = await openWindow(s)
+  try {
+    await modPost(s, '/mirror', { blocks: [reply('cached', 'Read me')] })
+    await translated(win, 'cached')
+    await post(s, '/settings', { language: 'es' })
+    const block = (await snapshotOf(s)).mirror.blocks[0]
+    assert.equal(block.translation, undefined)
+    const calls = () => s.lines.filter(l => l.type === 'haiku').length
+    const before = calls()
+    await post(s, '/translate', { keys: [block.key] })
+    assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'cached' && f.data.lang === 'es')))
+    await post(s, '/settings', { language: 'en' })
+    assert.equal((await snapshotOf(s)).mirror.blocks[0].translation, 'Read me')
+    await post(s, '/settings', { language: 'es' })
+    assert.equal((await snapshotOf(s)).mirror.blocks[0].lang, 'es')
+    assert.equal(calls(), before + 1)
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('revoking paid consent while the first call runs drops queued automatic work', async () => {
+  const s = await start({ settings: { language: 'he', mirrorMode: 'smart', autoTranslate: true } })
+  const win = await openWindow(s)
+  try {
+    const first = win.snapshot()
+    assert.equal(first.settings.autoTranslate, false)
+    assert.match(first.mirrorNotice, /quota/)
+    await post(s, '/settings', { autoTranslate: true, mirrorRoute: first.mirrorRoute })
+    await modPost(s, '/mirror', { blocks: [prompt('p', 'private prompt'), reply('a', 'SLOW'), reply('b', 'queued')] })
+    assert.ok(await waitFor(() => s.lines.some(l => l.type === 'haiku')))
+    await post(s, '/settings', { autoTranslate: false })
+    assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'b' && f.data.isTranslating === false)))
+    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 1)
+    assert.equal((await snapshotOf(s)).mirror.blocks[0].translation, undefined)
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('delayed Fast eligibility cannot carry an old window’s consent to a paid route', async () => {
+  const { env } = appleEnv({ STUB_APPLE_DELAY: '400', STUB_APPLE_STATUS: 'unsupported' })
+  const s = await start({ settings: { autoTranslate: false }, env })
+  const win = await openWindow(s)
+  try {
+    const first = win.snapshot()
+    assert.equal(first.settings.autoTranslate, false, 'retain the saved free-path Off')
+    await post(s, '/settings', { autoTranslate: true })
+    await post(s, '/settings', { language: 'he' })
+    await modPost(s, '/mirror', { blocks: [reply('checking', 'Check')] })
+    await post(s, '/settings', { autoTranslate: true, mirrorRoute: first.mirrorRoute })
+    assert.ok(await waitFor(() => win.frames().some(f => f.data.fast?.state === 'disabled')))
+    await post(s, '/settings', { mirrorMode: 'smart', smartRouteKey: first.smartRouteKey })
+    const paid = await snapshotOf(s)
+    assert.equal(paid.settings.autoTranslate, false)
+    assert.match(paid.mirrorNotice, /quota/)
+    assert.equal(paid.settings.mirrorMode, 'fast', 'a stale Smart click cannot spend')
+    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('selecting already-active Smart cannot spend quota', async () => {
+  for (const style of ['as-written', 'explain-simply']) {
+    const env = style === 'explain-simply' ? appleEnv().env : {}
+    const s = await start({ settings: { language: 'es', style }, env })
+    const win = await openWindow(s)
+    try {
+      assert.equal((await settledFast(win)).state, style === 'explain-simply' ? 'ready' : 'disabled')
+      await modPost(s, '/mirror', { blocks: [reply('r', 'Earlier reply')], isOpening: true })
+      await post(s, '/settings', { mirrorMode: 'smart' })
+      const block = (await snapshotOf(s)).mirror.blocks[0]
+      assert.ok(!block.isTranslating && block.translation === undefined)
+      assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
+    } finally { await win.close(); s.parent.kill('SIGKILL') }
+  }
+})
+
+test('Fast mirrors live prompts and translates prose after an inline backtick span', async () => {
+  const { env } = appleEnv()
+  const s = await start({ settings: { language: 'es' }, env })
+  const win = await openWindow(s)
+  try {
+    assert.deepEqual(await settledFast(win), { state: 'ready', target: 'es' })
+    await modPost(s, '/mirror', { blocks: [prompt('p', '```code```\ntranslate this')] })
+    const block = await translated(win, 'p')
+    assert.equal(block.translation, '```code```\nTRANSLATE THIS')
+    assert.equal(block.via, 'fast')
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('Fast rejects a fence introduced by the translator and keeps English for Retry with Smart', async () => {
+  const { env } = appleEnv({ STUB_APPLE_MODE: 'add-fence' })
+  const s = await start({ settings: { language: 'es' }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(win)
+    const block = await fastBlock(s, win, REPLY)
+    assert.equal(block.text, REPLY)
+    assert.equal(block.translation, undefined)
+    assert.match(block.error, /fenced code/)
+    assert.equal(block.via, 'fast')
+    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
   } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
