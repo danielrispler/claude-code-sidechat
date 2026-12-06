@@ -58,6 +58,8 @@ test('a fork with nothing to fork reports that reason to the server, so Ask can 
 })
 
 test('/sidechat with a window already connected prints where it is and launches nothing', async ($, on) => {
+  let state = 'already-open'
+  let codes = 0
   const runs: string[][] = []
   const posted: string[] = []
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -75,7 +77,9 @@ test('/sidechat with a window already connected prints where it is and launches 
   })
   on('http.fetch', (_, e) => {
     posted.push(e.url)
-    const text = e.url.endsWith('/open') ? '{"state":"already-open","url":"http://127.0.0.1:5555"}' : ''
+    let text = ''
+    if (e.url.endsWith('/open')) text = JSON.stringify({ state, url: 'http://127.0.0.1:5555' })
+    if (e.url.endsWith('/launch-code')) text = `http://127.0.0.1:5555/?code=${++codes}`
     return { value: { status: text ? 200 : 204, ok: true, headers: {}, text } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -85,5 +89,11 @@ test('/sidechat with a window already connected prints where it is and launches 
   expect(shown.isTextDisplayOnly).toBe(true)
   expect(shown.text).toBe('sidechat window is already open: http://127.0.0.1:5555')
   expect(posted).toContain('http://127.0.0.1:5555/open')
+  expect(codes).toBe(0)
+  state = 'failed'
+  for (const code of [1, 2]) {
+    const manual = await $.command.run({ command: 'sidechat', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+    expect(manual.text).toBe(`sidechat: could not open a browser; open http://127.0.0.1:5555/?code=${code} yourself.`)
+  }
   expect(runs).toEqual([])
 })
