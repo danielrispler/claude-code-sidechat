@@ -62,6 +62,32 @@ const hunks = (diff) => {
   return out;
 };
 
+// Read both issue facts from the same response. A missing field stays unknown.
+export const readIssue = (number, run) => {
+  let json;
+  try {
+    json = run("gh", ["api", `repos/{owner}/{repo}/issues/${number}`], { timeout: 30_000 });
+  } catch (error) {
+    if (error.code === "ETIMEDOUT") return { error: "gh timed out" };
+    if (error.code === "ENOENT") return { error: "gh is not installed" };
+    const detail = error.stderr?.toString().trim().split(/\r?\n/)[0].slice(0, 200);
+    return { error: detail || "gh api failed" };
+  }
+  try {
+    const issue = JSON.parse(json);
+    const body = issue?.body;
+    const count = issue?.sub_issues_summary?.total;
+    const subIssues = Number.isInteger(count) && count >= 0 ? count : undefined;
+    const route = typeof body === "string" ? body.split("\n").find((line) => line.includes("**Route:**")) ?? "" : undefined;
+    const facts = { subIssues, route: body === null ? "" : route };
+    if (subIssues === undefined) return { ...facts, error: "invalid or missing sub_issues_summary.total" };
+    if (facts.route === undefined) return { ...facts, error: "invalid or missing body" };
+    return facts;
+  } catch {
+    return { error: "invalid JSON from gh" };
+  }
+};
+
 // Why this diff gets a review, or that it gets none. `facts.issue()` reads the branch's issue
 // (its sub-issue count and its `Route:` line); it is asked last, and only on an `issue-<n>-…` branch.
 export const decide = (opts, facts) => {
@@ -79,6 +105,9 @@ export const decide = (opts, facts) => {
       const issue = facts.issue(number);
       if (issue.subIssues > 0) why.add(`issue #${number} is a spec`);
       else if (/risk area/i.test(issue.route)) why.add(`issue #${number}'s route names a risk area`);
+      else if (issue.error) {
+        return { review: false, line: `review unavailable: GitHub lookup for issue #${number}: ${issue.error}` };
+      }
     }
   }
   return why.size ? { review: true, why: [...why].join("; ") } : { review: false, line: SKIPPED };
@@ -260,10 +289,7 @@ const main = async (opts) => {
   const skip = (line) => console.log([line, ...notes].join("\n"));
   const diff = git("-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, head);
   if (!diff) return skip(`skipped: no change between ${base.slice(0, 9)} and HEAD`);
-  const issue = (number) => ({
-    subIssues: Number(safe(() => run("gh", ["api", `repos/{owner}/{repo}/issues/${number}`, "--jq", ".sub_issues_summary.total // 0"], { timeout: 30_000 }), "0")) || 0,
-    route: safe(() => run("gh", ["issue", "view", number, "--json", "body", "--jq", ".body"], { timeout: 30_000 }), "").split("\n").find((l) => l.includes("**Route:**")) ?? "",
-  });
+  const issue = (number) => readIssue(number, run);
   const decision = decide(opts, { diff, branch: git("rev-parse", "--abbrev-ref", "HEAD"), issue });
   if (!decision.review) return skip(decision.line);
   notes.push(`why: ${decision.why}`);
