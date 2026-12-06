@@ -5,7 +5,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
-<style>
+<style nonce="__NONCE__">
   :root {
     color-scheme: dark;
     --bg: #262624; --panel: #1f1e1d; --line: #43423e; --text: #f5f4ee; --dim: #b0ada3;
@@ -118,11 +118,11 @@
     <button id="send" data-str="send"></button>
   </div>
 </footer>
-<script>
-const TOKEN = new URLSearchParams(location.search).get('t')
+<script nonce="__NONCE__">
+if (location.search) history.replaceState(null, '', '/')
 const $ = id => document.getElementById(id)
 const post = (path, body) => fetch(path, {
-  method: 'POST', headers: { 'content-type': 'application/json', 'x-sidechat-token': TOKEN }, body: JSON.stringify(body),
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 })
 
 // ---- every string the window shows (SPEC: Window; English only in v1)
@@ -467,7 +467,7 @@ $('language').onchange = e => {
 }
 $('language-other').onchange = e => { if (e.target.value.trim()) save({ language: e.target.value.trim() }) }
 $('style').onchange = e => { save({ style: e.target.value }); showStyle() }
-$('new-chat').onclick = () => post('/reset', {})
+$('new-chat').onclick = () => post('/new-chat', {})
 const ask = async (q, isEnglish) => {
   if (!q.trim()) return false
   try { return (await post('/ask', { question: q.trim(), scope, isEnglish })).ok } catch { return false }
@@ -488,7 +488,7 @@ document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(ST
 function banner(text) { $('banner').textContent = text || ''; $('banner').classList.toggle('show', !!text) }
 
 // ---- live updates
-const events = new EventSource('/events?t=' + TOKEN)
+const events = new EventSource('/events')
 events.addEventListener('snapshot', e => {
   const s = JSON.parse(e.data)
   languages = s.languages

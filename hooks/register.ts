@@ -246,7 +246,13 @@ export const register: Register = on => {
     if (opened?.state === 'already-open') return shown(`sidechat window is already open: ${opened.url}`)
     if (opened?.state === 'app') return shown('sidechat: opened the window.')
     if (opened?.state === 'browser') return shown('sidechat: opened the window in your default browser.')
-    return shown(`sidechat: could not open a browser; open ${ready.url}/?t=${ready.token} yourself.`)
+    if (opened?.state === 'failed') {
+      const manual = await post($, '/launch-code', {})
+      if (manual?.ok && manual.text) {
+        return shown(`sidechat: could not open a browser; open ${manual.text} yourself.`)
+      }
+    }
+    return shown('sidechat: could not open a browser; run /sidechat to try again.')
   })
 
   on('session.end', async ($, e, next) => {

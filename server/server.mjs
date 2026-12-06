@@ -625,20 +625,45 @@ const readJson = req =>
 
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 
+const browserSecret = randomBytes(32).toString('hex')
+const launchCodes = new Map()
+const modPosts = new Set(['/launch-code', '/open', '/shutdown', '/transcript', '/mirror', '/model-result', '/reset'])
+const browserPosts = new Set(['/ask', '/cancel', '/settings', '/translate', '/new-chat'])
+
+function launchUrl(base) {
+  const code = randomBytes(32).toString('hex')
+  launchCodes.set(code, Date.now() + 60_000)
+  setTimeout(() => launchCodes.delete(code), 60_000).unref()
+  return `${base}/?code=${code}`
+}
+
 let port = 0
 const server = createServer(async (req, res) => {
   // Defense against DNS rebinding: only our own address.
   if (req.headers.host !== `127.0.0.1:${port}`) { res.writeHead(403).end('forbidden'); return }
-  const url = new URL(req.url, 'http://127.0.0.1')
-  const token = req.headers['x-sidechat-token'] ?? url.searchParams.get('t')
-  if (token !== TOKEN) { res.writeHead(403).end('forbidden'); return }
+  const base = `http://127.0.0.1:${port}`
+  const url = new URL(req.url, base)
+  const cookie = `sidechat_${port}=${browserSecret}`
+  const hasCookie = req.headers.cookie?.split(';').some(part => part.trim() === cookie)
+  const forbidden = () => res.writeHead(403).end('forbidden')
 
   if (req.method === 'GET' && url.pathname === '/') {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
-    res.end(UI.replaceAll('__TITLE__', () => escapeHtml(title)))
+    const code = url.searchParams.get('code')
+    if (code !== null) {
+      const expires = launchCodes.get(code)
+      if (!launchCodes.delete(code) || expires <= Date.now()) return forbidden()
+      res.setHeader('set-cookie', `${cookie}; Path=/; HttpOnly; SameSite=Lax`)
+    } else if (!hasCookie) return forbidden()
+    const nonce = randomBytes(16).toString('base64')
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+      'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+    })
+    res.end(UI.replaceAll('__NONCE__', nonce).replaceAll('__TITLE__', () => escapeHtml(title)))
     return
   }
   if (req.method === 'GET' && url.pathname === '/events') {
+    if (!hasCookie) return forbidden()
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
     clients.add(res)
     checkFast()
@@ -647,6 +672,13 @@ const server = createServer(async (req, res) => {
     return
   }
   if (req.method !== 'POST') { res.writeHead(404).end(); return }
+
+  if (modPosts.has(url.pathname)) {
+    if (req.headers['x-sidechat-token'] !== TOKEN) return forbidden()
+  } else if (browserPosts.has(url.pathname)) {
+    const sameOrigin = req.headers.origin === undefined ? req.headers['sec-fetch-site'] === 'same-origin' : req.headers.origin === base
+    if (!hasCookie || !sameOrigin) return forbidden()
+  } else { res.writeHead(404).end(); return }
 
   const body = await readJson(req)
   switch (url.pathname) {
@@ -700,6 +732,7 @@ const server = createServer(async (req, res) => {
       log(`settings: ${JSON.stringify(settings)}`)
       break
     }
+    case '/new-chat':
     case '/reset':
       chat = []
       send('snapshot', snapshot())
@@ -707,12 +740,14 @@ const server = createServer(async (req, res) => {
     case '/model-result':
       receiveModelResult(body)
       break
+    case '/launch-code':
+      res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(launchUrl(base))
+      return
     case '/open': {
       // One window per session: a connected one is never duplicated.
-      const base = `http://127.0.0.1:${port}`
       let state = 'failed'
       if ([...clients].some(c => !c.destroyed)) state = 'already-open'
-      else for (const cmd of launchCommands(`${base}/?t=${TOKEN}`)) if (await launch(cmd)) { state = cmd.kind; break }
+      else for (const cmd of launchCommands(launchUrl(base))) if (await launch(cmd)) { state = cmd.kind; break }
       log(`open: ${state}`)
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ state, url: base }))
       return
