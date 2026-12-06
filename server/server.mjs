@@ -282,7 +282,11 @@ const runClaude = (kind, { prompt, system, signal }) =>
     const finish = r => {
       if (!pendingModel.delete(id)) return
       signal?.removeEventListener('abort', cancel)
-      if (!r.ok) { reject(Object.assign(new Error(r.reason ?? r.error ?? 'failed'), { reason: r.reason })); return }
+      if (!r.ok) {
+        const denied = /budget/i.test([r.reason, r.error].join(' '))
+        reject(Object.assign(new Error(denied ? 'claudeBudgetDenied' : r.reason ?? r.error ?? 'failed'), { reason: r.reason }))
+        return
+      }
       resolve({ text: r.text, tokens: tokensOf(r.usage), claudeQuota: claudeQuotaOf(r.usage) })
     }
     const cancel = () => finish({ ok: false, error: 'cancelled' })
@@ -337,8 +341,11 @@ async function runCli(p, prompt, signal) {
 // A mod call's result, on time or late: its usage always counts; its text only while the call is pending.
 function receiveModelResult(r) {
   if (!unreported.delete(r.id)) return
-  const spent = claudeQuotaOf(r.ok ? r.usage : undefined)
-  if (spent) usage = { claudeQuota: usage.claudeQuota + spent }
+  const spent = claudeQuotaOf(r.usage)
+  if (spent) {
+    usage = { claudeQuota: usage.claudeQuota + spent }
+    send('usage', usage)
+  }
   pendingModel.get(r.id)?.(r)
 }
 
@@ -563,7 +570,10 @@ async function translateCard(block, id, target, style, isCurrent) {
       block.translation = block.questions.map(q => ({ header: out[i++], question: out[i++], options: q.options.map(() => out[i++]) }))
       Object.assign(block, { meta: r.footer, via: 'smart', error: undefined }, written(target, out.join('\n')))
     }
-  } catch (err) { log(`card ${block.key} failed: ${err}`) }
+  } catch (err) {
+    if (isCurrent()) Object.assign(block, { error: String(err.message ?? err), via: 'smart' })
+    log(`card ${block.key} failed: ${err}`)
+  }
   if (isCurrent()) { block.isTranslating = false; showBlock(block) }
 }
 

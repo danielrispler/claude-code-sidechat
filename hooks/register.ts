@@ -160,7 +160,7 @@ async function runClaude($: EngineInterface, m: Line) {
       : await $.model.complete({ model: 'haiku', prompt: m.prompt ?? '', system: m.system })
     await post($, '/model-result', r.isAnswered
       ? { id: m.id, ok: true, text: r.text, usage: r.usage }
-      : { id: m.id, ok: false, reason: r.reason })
+      : { id: m.id, ok: false, reason: r.reason, ...('usage' in r && { usage: r.usage }), ...('error' in r && { error: r.error }) })
   } catch (err) {
     await post($, '/model-result', { id: m.id, ok: false, error: String(err) }).catch(() => undefined)
   }

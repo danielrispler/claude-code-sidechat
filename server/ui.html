@@ -107,6 +107,7 @@
   <label><input type="checkbox" id="auto"> <span id="auto-label" data-str="auto"></span></label>
   <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
   <button id="new-chat" data-str="newChat"></button>
+  <span id="budget" role="status" class="warn"></span>
 </header>
 <details id="profile-editor">
   <summary data-str="profiles"></summary>
@@ -164,6 +165,9 @@ const STR = {
   question: 'Question', placeholder: 'Ask about the session… (Enter to send, Shift+Enter for a new line)', send: 'Ask',
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
   user: 'You', answer: 'Answer', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
+  budgetDenied: 'Claude declined this call because its budget was reached.',
+  switchTo: 'Switch to', setupEngine: 'Set up an engine',
+  budgetWarning: 'Claude usage has reached 80% of the estimated 2M-token budget for this Sidechat server lifetime.',
   engineChanged: 'The engine changed. Check the selected engine and try again.',
   error: 'Error', claudeTokens: 'Claude tokens', cancel: 'Cancel', cancelled: 'Cancelled',
   mirrorTag: 'MIRROR', youToClaude: 'You → Claude', claude: 'Claude', toolStep: 'tool step', toolSteps: 'tool steps',
@@ -261,7 +265,21 @@ const isTranslated = b => b.translation !== undefined && b.via !== 'pass-through
 // A Fast block that failed (a lost mask) stays English, and offers Smart too.
 const retry = b => (isTranslated(b) || b.error) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
 const translating = b => b.isTranslating ? `<span class="working">${STR.translating}</span>` : ''
-const failed = b => b.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(b.error === 'engineChanged' ? STR.engineChanged : b.error)}</div>` : ''
+function failed(item) {
+  if (!item.error) return ''
+  let message = esc(item.error === 'engineChanged' ? STR.engineChanged : item.error)
+  if (item.error === 'claudeBudgetDenied') {
+    const setting = item.kind === 'answer' ? 'askEngine' : 'smartEngine'
+    const alternate = engines.find(e => !e.usesClaudeQuota && (!e.isAskOnly || setting === 'askEngine'))
+    message = STR.budgetDenied
+    if (engines.find(e => e.id === settings[setting])?.usesClaudeQuota) {
+      message += ' ' + (alternate
+        ? button('data-' + (setting === 'askEngine' ? 'switch-ask' : 'switch-smart'), alternate.id, STR.switchTo + ' ' + alternate.label)
+        : button('data-setup', '', STR.setupEngine))
+    }
+  }
+  return `<div class="error" dir="ltr">${STR.error}: ${message}</div>`
+}
 
 // Every mirror message has Copy; a translated one ({ html, lang, dir }) also has Show Original, which needs no call.
 function message(id, englishHtml, translated, extra = '') {
@@ -387,7 +405,13 @@ function paint() {
 $('log').addEventListener('click', e => {
   const b = e.target.closest('button')
   if (!b) return
-  if (b.dataset.translate !== undefined) {
+  if (b.dataset.setup !== undefined) {
+    $('profile-editor').open = true
+    $('profile-choice').focus()
+  } else if (b.dataset.switchAsk || b.dataset.switchSmart) {
+    const patch = b.dataset.switchAsk ? { askEngine: b.dataset.switchAsk } : { smartEngine: b.dataset.switchSmart }
+    post('/settings', patch).then(r => { if (!r.ok) banner(STR.down) }).catch(() => banner(STR.down))
+  } else if (b.dataset.translate !== undefined) {
     engineAction('/translate', 'smartEngine', { keys: untranslated(b.dataset.translate).map(x => x.key) })
   } else if (b.dataset.retry !== undefined) engineAction('/translate', 'smartEngine', { keys: [b.dataset.retry], retry: true })
   else if (b.dataset.original !== undefined) {
@@ -577,8 +601,14 @@ function banner(text) { $('banner').textContent = text || ''; $('banner').classL
 
 // ---- live updates
 const events = new EventSource('/events')
+function showUsage(usage) {
+  const warning = usage?.claudeQuota >= 1_600_000 ? STR.budgetWarning : ''
+  if ($('budget').textContent !== warning) $('budget').textContent = warning
+}
+events.addEventListener('usage', e => showUsage(JSON.parse(e.data)))
 events.addEventListener('snapshot', e => {
   const s = JSON.parse(e.data)
+  showUsage(s.usage)
   languages = s.languages
   shownLanguage = undefined
   $('language').innerHTML = [...languages.map(l => `<option value="${esc(l.code)}" lang="${esc(l.code)}">${esc(l.native)}</option>`), `<option value="">${STR.otherLanguage}</option>`].join('')
@@ -604,6 +634,7 @@ events.addEventListener('profiles', e => {
   showPreferences(s)
   fillProfiles()
   fillEngines()
+  paint()
 })
 events.addEventListener('settings', e => {
   showPreferences(JSON.parse(e.data))
@@ -611,6 +642,7 @@ events.addEventListener('settings', e => {
   $('smart-engine').value = settings.smartEngine
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
   showScope()
+  paint()
 })
 events.addEventListener('msg', e => { const m = JSON.parse(e.data); view.chat.set(m.id, m); if (m.kind === 'answer') followDirection(m, m.text); paint() })
 events.addEventListener('block', e => { const b = JSON.parse(e.data); view.blocks.set(b.key, b); followDirection(b, b.translation); paint() })
