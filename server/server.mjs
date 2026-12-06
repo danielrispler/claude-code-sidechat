@@ -7,11 +7,12 @@ import { execFile } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { basename, dirname, join } from 'node:path'
+import { isAbsolute, basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApple } from './apple.mjs'
 import { cliCommand, readCliProfile } from './cli.mjs'
 import { directionOf, isLanguage, LANGUAGES, normalizeLanguage, targetOf } from './language.mjs'
+import { investigate } from './investigate.mjs'
 import { keepsFences, splitMarkdown } from './markdown.mjs'
 import { profileStore, validEndpoint } from './profile-store.mjs'
 import { chatCompletion, PRESETS, validApiKey } from './openai.mjs'
@@ -128,7 +129,14 @@ const helpers = new Set() // child processes the server owns; each dies with it,
 const pendingModel = new Map() // id -> resolve, for Claude calls run by the mod
 // Every mod call whose result hasn't come back, settled or not: a cancelled or
 // timed-out call's late result still spends Claude quota, and is counted.
-const unreported = new Set()
+const unreported = new Map()
+let latestInput
+let pendingQuote
+let sessionDirectory = CWD
+const currentQuote = quote => quote?.session === sessionId && quote.start === threadStart && quote.cwd === sessionDirectory
+function rememberInput(usage) {
+  if (Number.isFinite(usage?.input_tokens)) latestInput = usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
+}
 let usage = { claudeQuota: 0, estimatedBudgetTokens: 0 } // Claude tokens sidechat's mod calls spent while this server ran
 let askQueue = Promise.resolve()
 let running // the answer being written: { id, controller }; Cancel aborts its controller
@@ -292,7 +300,7 @@ const runClaude = (kind, { prompt, system, signal }) =>
     const cancel = () => finish({ ok: false, error: 'cancelled' })
     if (signal?.aborted) { reject(new Error('cancelled')); return }
     pendingModel.set(id, finish)
-    unreported.add(id)
+    unreported.set(id, sessionId)
     signal?.addEventListener('abort', cancel, { once: true })
     setTimeout(() => finish({ ok: false, error: 'timed out' }), CALL_TIMEOUT_MS).unref()
     process.stdout.write(`${JSON.stringify({ type: kind, id, prompt, system })}\n`)
@@ -340,7 +348,9 @@ async function runCli(p, prompt, signal) {
 
 // A mod call's result, on time or late: its usage always counts; its text only while the call is pending.
 function receiveModelResult(r) {
+  const callSession = unreported.get(r.id)
   if (!unreported.delete(r.id)) return
+  if (callSession === sessionId) rememberInput(r.usage)
   const spent = claudeQuotaOf(r.usage)
   if (spent) {
     // The historical mod meter settled input plus output. Keep cache usage in the full total.
@@ -393,9 +403,10 @@ async function answerInto(msg, id, target, run, { signal }) {
   } catch (err) {
     const isCancelled = signal?.aborted === true
     if (!isCancelled) msg.error = String(err.message ?? err)
-    msg.meta = { engine: profiles[id]?.label ?? id, latencyMs: Date.now() - started, claudeQuota: profiles[id]?.type.startsWith('claude-') ? undefined : 0, ...(isCancelled && { isCancelled }) }
+    msg.meta = { engine: profiles[id]?.label ?? id, latencyMs: Date.now() - started, claudeQuota: msg.files || profiles[id]?.type.startsWith('claude-') ? undefined : 0, ...(isCancelled && { isCancelled }) }
     if (!isCancelled) log(`${id} failed: ${err}`)
   }
+  delete msg.activity
   msg.done = true
   send('msg', msg)
 }
@@ -422,19 +433,19 @@ const askRequest = (id, scope, tutor, sideChat) =>
         ],
       }
 
-function queueAsk({ question, isEnglish, scope, engine: id, revision, language, style }) {
+function queueAsk({ question, isEnglish, scope, engine: id, revision, language, style, quote }) {
   const target = targetOf(language)
   const tutor = tutorPrompt(target, style)
   const start = threadStart
   const end = chat.length
   // A question the window itself wrote is English, whatever the target.
-  appendChat({ id: randomUUID(), seq: ++seq, kind: 'user', text: question, done: true, ...(isEnglish ? { lang: 'en', dir: 'ltr' } : written(target, question)) })
+  appendChat({ id: randomUUID(), seq: ++seq, kind: 'user', text: question, ...(quote && { investigate: true }), done: true, ...(isEnglish ? { lang: 'en', dir: 'ltr' } : written(target, question)) })
   if (profiles[id]?.type === 'cli' && !cliNoticeShown) {
     cliNoticeShown = true
     savePrefs()
     appendChat({ id: randomUUID(), seq: ++seq, kind: 'notice', text: CLI_NOTICE, done: true, lang: 'en', dir: 'ltr' })
   }
-  const msg = { id: randomUUID(), seq: ++seq, kind: 'answer', text: '', done: false, queued: true, ...written(target, '') }
+  const msg = { id: randomUUID(), seq: ++seq, kind: 'answer', text: '', done: false, queued: true, ...(quote && { investigate: true, files: [] }), ...written(target, '') }
   appendChat(msg)
   askQueue = askQueue.then(async () => {
     const sideChat = [...sideTurns(start, end), { role: 'user', content: question }]
@@ -444,6 +455,21 @@ function queueAsk({ question, isEnglish, scope, engine: id, revision, language, 
     send('msg', msg)
     try {
       await answerInto(msg, id, target, async onChunk => {
+        if (quote) {
+          if (!currentQuote(quote)) throw Error('staleInvestigate')
+          const started = Date.now()
+          const result = await investigate({ session: sessionId, cwd: sessionDirectory, prompt: withInstruction(tutor, sideChat),
+            startHelper, signal, onChunk, timeoutMs: Math.min(Number(process.env.SIDECHAT_INVESTIGATE_TIMEOUT_MS) || CALL_TIMEOUT_MS, CALL_TIMEOUT_MS),
+            onActivity(path) { msg.activity = path; send('msg', msg) },
+            onFiles(paths) {
+              msg.files = [...new Set([...msg.files, ...paths])]
+              delete msg.activity
+              send('msg', msg)
+            },
+          })
+          if (sessionId === quote.session) rememberInput(result.usage)
+          return { text: result.result, footer: { engine: id, latencyMs: Date.now() - started, tokens: tokensOf(result.usage), claudeQuota: claudeQuotaOf(result.usage) } }
+        }
         try {
           refreshProfiles()
           if (!profiles[id] || profiles[id].revision !== revision) throw Error('engineChanged')
@@ -476,8 +502,8 @@ const questionsOf = input => list(input?.questions).map(q => ({
 // Merges blocks from the mod. A block already held is skipped, so a re-sent
 // buffer never overwrites a translation or translates twice. Blocks of the
 // opening load, or that land while no window is open, stay untranslated.
-function receiveMirror({ session, blocks, history, isOpening }) {
-  followSession(session)
+function receiveMirror({ session, cwd, blocks, history, isOpening }) {
+  followSession(session, cwd)
   if (Array.isArray(history) && history.length) mirror.history = history
   for (const b of Array.isArray(blocks) ? blocks : []) {
     const key = blockKey(b)
@@ -638,14 +664,17 @@ async function translateFast(block, target, isCurrent) {
 
 // A new session id from the mod (a /clear or a resume): the transcript and
 // mirror start over, and the Ask thread gets a divider.
-function followSession(session) {
+function followSession(session, cwd) {
+  if (typeof session === 'string' && (session !== sessionId || cwd)) sessionDirectory = typeof cwd === 'string' && isAbsolute(cwd) ? cwd : undefined
   if (typeof session !== 'string' || session === sessionId) return
   log(`session changed: ${sessionId} -> ${session}`)
   sessionId = session
+  latestInput = pendingQuote = undefined
   messages = []
   mirror = { blocks: [], history: [] }
   blockKeys = new Set()
   chat.push({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new session', done: true })
+  threadStart = chat.length
   send('snapshot', snapshot())
 }
 
@@ -667,7 +696,7 @@ const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;',
 const browserSecret = randomBytes(32).toString('hex')
 const launchCodes = new Map()
 const modPosts = new Set(['/launch-code', '/open', '/shutdown', '/transcript', '/mirror', '/model-result', '/reset'])
-const browserPosts = new Set(['/ask', '/cancel', '/settings', '/translate', '/new-chat', '/profiles', '/models'])
+const browserPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/new-chat', '/profiles', '/models'])
 
 function launchUrl(base) {
   const code = randomBytes(32).toString('hex')
@@ -751,7 +780,7 @@ const server = createServer(async (req, res) => {
       } catch { return res.writeHead(502).end() }
     }
     case '/transcript':
-      followSession(body.session)
+      followSession(body.session, body.cwd)
       if (Array.isArray(body.messages)) messages = body.messages
       log(`transcript: ${messages.length} messages`)
       // The mod pushes the transcript when a turn finishes: the branch may have moved.
@@ -764,6 +793,21 @@ const server = createServer(async (req, res) => {
       if (body.keys?.length && !matchesEngine(body.engine, settings.smartEngine)) return res.writeHead(409).end()
       translateKeys(body)
       break
+    case '/investigate': {
+      const question = typeof body.question === 'string' && body.question.trim()
+      if (!question) return res.writeHead(400).end()
+      if (!sessionDirectory) return res.writeHead(409).end()
+      if (body.confirmation === undefined) {
+        const estimate = latestInput ?? Math.ceil(messages.reduce((n, m) => n + (m.text?.length ?? 0) + (m.tools ?? []).join('').length, 0) / 4)
+        pendingQuote = { question, confirmation: randomUUID(), session: sessionId, start: threadStart, cwd: sessionDirectory }
+        return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ estimate, confirmation: pendingQuote.confirmation }))
+      }
+      const quote = pendingQuote
+      if (!quote || quote.confirmation !== body.confirmation || quote.question !== question || !currentQuote(quote)) return res.writeHead(409).end()
+      pendingQuote = undefined
+      queueAsk({ question, engine: 'Investigate', language: settings.language, style: settings.style, quote })
+      break
+    }
     case '/ask':
       if (typeof body.question === 'string' && body.question.trim()) {
         // The choices as they were when it was asked, even if they change while it waits.

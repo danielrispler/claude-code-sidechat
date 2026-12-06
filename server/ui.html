@@ -84,6 +84,8 @@
   #profile-editor summary { cursor: pointer; }
   #profile-form { display: grid; gap: 6px; padding: 8px 0; }
   #gemini-warning { color: var(--warn); }
+  dialog:modal { background: var(--panel); color: inherit; max-width: 32em; overscroll-behavior: contain; }
+  dialog::backdrop { background: #0009; overflow: hidden; overscroll-behavior: contain; }
 </style>
 </head>
 <body>
@@ -137,9 +139,16 @@
   </div>
   <div class="row">
     <textarea id="input" rows="2" dir="ltr" data-str-label="question" data-str-placeholder="placeholder"></textarea>
+    <button id="investigate" data-str="investigate"></button>
     <button id="send" data-str="send"></button>
   </div>
 </footer>
+<dialog id="investigate-dialog" aria-labelledby="investigate-title" aria-describedby="investigate-estimate">
+  <h1 id="investigate-title" data-str="investigate"></h1>
+  <p id="investigate-estimate"></p>
+  <form method="dialog"><button autofocus data-str="decline"></button>
+    <button type="button" id="confirm-investigate" data-str="runAnyway"></button></form>
+</dialog>
 <script nonce="__NONCE__">
 if (location.search) history.replaceState(null, '', '/')
 const $ = id => document.getElementById(id)
@@ -160,6 +169,13 @@ const STR = {
   mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', smartPaid: 'Smart (uses quota or API credit)', autoPaid: 'Auto-mirror (uses quota or API credit)', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
   scope: 'Context scope', scopeLast: 'Latest turn', scopeFull: 'Whole session',
   scopeLastTitle: "The latest turn and the session's first request", scopeFullTitle: 'The full session transcript',
+  investigate: 'Investigate in repo', decline: 'Don’t run', runAnyway: 'Run anyway',
+  estimate: 'This fork cannot reuse the session cache. Approximate Claude input tokens:',
+  investigateTimeout: 'Investigate timed out.', investigateStream: 'Claude returned an invalid event.',
+  investigateStepLimit: 'Investigate reached its tool-step limit.', investigateNoAnswer: 'Investigate ended without an answer.',
+  investigateExecutable: 'Claude Code could not be found outside the session directory.',
+  activity: 'Checking', staleInvestigate: 'The session, thread or confirmation changed. Request a fresh estimate.',
+  savedTurn: 'Based on the session up to its last saved turn.',
   askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
   question: 'Question', placeholder: 'Ask about the session… (Enter to send, Shift+Enter for a new line)', send: 'Ask',
@@ -267,7 +283,7 @@ const retry = b => (isTranslated(b) || b.error) && !b.isTranslating ? button('da
 const translating = b => b.isTranslating ? `<span class="working">${STR.translating}</span>` : ''
 function failed(item) {
   if (!item.error) return ''
-  let message = esc(item.error === 'engineChanged' ? STR.engineChanged : item.error)
+  let message = esc(Object.hasOwn(STR, item.error) ? STR[item.error] : item.error)
   if (item.error === 'claudeBudgetDenied') {
     const setting = item.kind === 'answer' ? 'askEngine' : 'smartEngine'
     const alternate = engines.find(e => e.isConfigured && !e.usesClaudeQuota && (!e.isAskOnly || setting === 'askEngine'))
@@ -323,7 +339,10 @@ const askHtml = m => {
   if (m.kind === 'divider') return `<div class="tag">${m.text === 'new thread' ? STR.newChat : STR.divider}</div>`
   if (m.queued) return `<div class="tag">${STR.answer} · ${STR.queued}</div>`
   const body = `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
-  return `<div class="tag">${STR[m.kind]}</div>${body}${failed(m)}${m.done ? foot(m.meta) : ''}`
+  const files = m.files?.map(path => `<div dir="ltr"><code>${esc(path)}</code></div>`).join('') ?? ''
+  const activity = m.activity ? `<div dir="ltr">${STR.activity}: <code>${esc(m.activity)}</code></div>` : ''
+  const saved = m.files && m.done ? `<div class="foot" dir="ltr">${STR.savedTurn}</div>` : ''
+  return `<div class="tag">${m.files ? STR.investigate : STR[m.kind]}</div>${files}${activity}${body}${saved}${failed(m)}${m.done ? foot(m.meta) : ''}`
 }
 // A language the server doesn't know: the input follows what was last written in it.
 const followDirection = (it, text) => { if (!it.lang && !it.error && text && !target.dir) setInputDirection(it.dir) }
@@ -586,6 +605,26 @@ async function engineAction(path, setting, body) {
   } catch { banner(STR.down); return false }
 }
 const ask = (q, isEnglish) => q.trim() && engineAction('/ask', 'askEngine', { question: q.trim(), scope, isEnglish })
+const investigateDialog = $('investigate-dialog')
+$('investigate').onclick = async () => {
+  const question = $('input').value.trim()
+  if (!question) { $('input').focus(); return }
+  try {
+    const response = await post('/investigate', { question })
+    if (!response.ok) { banner(response.status === 409 ? STR.staleInvestigate : STR.down); return }
+    const { estimate, confirmation } = await response.json()
+    $('investigate-estimate').textContent = STR.estimate + ' ' + estimate.toLocaleString()
+    $('confirm-investigate').onclick = async () => {
+      investigateDialog.close()
+      try {
+        const result = await post('/investigate', { question, confirmation })
+        if (!result.ok) banner(result.status === 409 ? STR.staleInvestigate : STR.down)
+        else if ($('input').value.trim() === question) $('input').value = ''
+      } catch { banner(STR.down) }
+    }
+    investigateDialog.showModal()
+  } catch { banner(STR.down) }
+}
 $('send').onclick = async () => {
   const q = $('input').value
   if (await ask(q) && $('input').value === q) $('input').value = ''

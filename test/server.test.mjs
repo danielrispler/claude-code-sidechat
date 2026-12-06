@@ -1640,3 +1640,64 @@ test('budget validation errors retain their reason and incomplete profiles canno
     assert.equal(engines.find(e => e.id === 'test').isConfigured, true)
   } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
+
+test('Investigate quotes transcript size and binds confirmation to the question and Ask thread', async () => {
+  const s = await start()
+  try {
+    await modPost(s, '/transcript', { session: 'test-session', messages: [{ role: 'user', text: '12345678' }] })
+    const question = 'Which files?'
+    const quote = await post(s, '/investigate', { question })
+    assert.equal(quote.status, 200)
+    const { estimate, confirmation } = await quote.json()
+    assert.equal(estimate, 2)
+    assert.ok(confirmation)
+    assert.equal((await snapshotOf(s)).chat.length, 0)
+    assert.equal((await post(s, '/investigate', { question: 'different', confirmation })).status, 409)
+    await post(s, '/new-chat', {})
+    assert.equal((await post(s, '/investigate', { question, confirmation })).status, 409)
+  } finally { s.parent.kill() }
+})
+
+for (const mode of ['success', 'cancel', 'step limit', 'timeout']) {
+  test('Investigate restricted fork · ' + mode, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'sidechat-investigate-'))
+    const pids = join(cwd, 'tree.json')
+    const env = { SIDECHAT_STUB_CLAUDE: join(here, 'stub-investigate.mjs') }
+    if (mode !== 'success') env.SIDECHAT_TREE_PIDS = pids
+    if (mode === 'step limit') env.SIDECHAT_CAP = '1'
+    if (mode === 'timeout') env.SIDECHAT_INVESTIGATE_TIMEOUT_MS = '700'
+    const s = await start({ env, settings: { askEngine: 'test' } })
+    const win = await watch(s)
+    try {
+      await modPost(s, '/mirror', { session: 'second-session', cwd })
+      const question = '-Explain notes'
+      const { confirmation } = await (await post(s, '/investigate', { question })).json()
+      assert.equal((await post(s, '/investigate', { question, confirmation })).status, 204)
+      const { msg } = await win.find(m => m.files?.includes('notes.md') && !m.done || m.done && m.error, 'file activity')
+      assert.deepEqual(msg.files, ['notes.md'])
+      const invocation = JSON.parse(readFileSync(join(cwd, 'invocation.json')))
+      assert.deepEqual(invocation.args, ['-p', '--resume', 'second-session', '--fork-session', '--no-session-persistence', '--restricted', '--tools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk', '--strict-mcp-config', '--output-format', 'stream-json', '--verbose'])
+      assert.ok(invocation.prompt.includes(question))
+      if (mode === 'cancel') {
+        await post(s, '/ask', { question: 'next question' })
+        await post(s, '/cancel', { id: msg.id })
+      }
+      const { msg: answer } = await win.until('answer')
+      if (mode === 'success') {
+        assert.equal(answer.text, 'Final answer')
+        assert.equal(answer.investigate, true)
+        assert.deepEqual(answer.files, ['notes.md'])
+        assert.equal((await (await post(s, '/investigate', { question })).json()).estimate, 4)
+      }
+      else {
+        assert.equal(answer.text, 'Partial answer')
+        if (mode === 'cancel') {
+          assert.ok(answer.meta.isCancelled)
+          await win.find(m => m.kind === 'answer' && m.done && m.id !== msg.id, 'queued answer')
+        } else assert.match(answer.error, mode === 'timeout' ? /timeout/i : /stepLimit/i)
+        const { child, grandchild } = JSON.parse(readFileSync(pids))
+        assert.ok(await waitFor(() => !isAlive(child) && !isAlive(grandchild)))
+      }
+    } finally { await win.close(); s.parent.kill() }
+  })
+}
