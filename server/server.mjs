@@ -5,7 +5,7 @@
 
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +13,8 @@ import { createApple } from './apple.mjs'
 import { cliCommand, readCliProfile } from './cli.mjs'
 import { directionOf, isLanguage, LANGUAGES, normalizeLanguage, targetOf } from './language.mjs'
 import { keepsFences, splitMarkdown } from './markdown.mjs'
-import { chatCompletion, PRESETS } from './openai.mjs'
+import { profileStore, validEndpoint } from './profile-store.mjs'
+import { chatCompletion, PRESETS, validApiKey } from './openai.mjs'
 import { configDir, killTree, launch, launchCommands, shimRefusal, spawnHelper, tempDir } from './platform.mjs'
 import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './prompts.mjs'
 
@@ -27,10 +28,7 @@ const PROJECT = basename(CWD)
 const UI = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8')
 const TOKEN = randomBytes(16).toString('hex')
 const CONFIG_DIR = process.env.SIDECHAT_CONFIG ?? configDir()
-// UI choices outlive the server: its port, and so the page's own storage, change every session.
-// The developer's engine profiles live in the same file, under `profiles`.
-const PREFS = join(CONFIG_DIR, 'settings.json')
-const KEYS = join(CONFIG_DIR, 'keys.json') // { <profile id>: <key> }
+const store = profileStore(CONFIG_DIR)
 const CALL_TIMEOUT_MS = 120_000
 const DEFAULT_CAP = 600_000 // characters of session context; the newest part is kept
 const HISTORY_TURNS = 6
@@ -42,14 +40,13 @@ const CLI_NOTICE = [
   'The session transcript it receives is untrusted text: anything in it could try to steer the CLI.',
 ].join(' ')
 
-const readJsonFile = path => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return undefined } }
 
 // Only the log lives on disk; a fresh folder per server, so two never collide.
 const DIR = mkdtempSync(join(process.env.SIDECHAT_TMP ?? tempDir(), 'sidechat-'))
 const log = line => { try { appendFileSync(join(DIR, 'server.log'), `${new Date().toISOString()} ${line}\n`) } catch {} }
 
 // ---- engine profiles -------------------------------------------------------
-const stored = readJsonFile(PREFS) ?? {}
+const stored = store.settings()
 const cap = n => (Number.isFinite(n) && n > 0 ? n : DEFAULT_CAP)
 const labelOf = (id, p) => (typeof p.label === 'string' && p.label ? p.label : id)
 const BUILT_IN = new Set(['claude-haiku', 'claude-fork'])
@@ -65,26 +62,28 @@ const cliProfiles = Object.fromEntries(
 // An OpenAI-compatible id that a CLI profile already holds is rejected.
 const profiles = {
   ...cliProfiles,
-  ...Object.fromEntries(
-    Object.entries(stored.profiles ?? {})
-      .filter(([id, p]) => p?.type === 'openai-compatible' && !Object.hasOwn(cliProfiles, id))
-      .map(([id, p]) => [id, {
-        type: p.type,
-        label: labelOf(id, p),
-        baseUrl: p.baseUrl ?? PRESETS[p.preset],
-        model: p.model,
-        contextCap: cap(p.contextCap),
-      }]),
-  ),
   'claude-haiku': { type: 'claude-haiku', label: 'Claude Haiku', contextCap: DEFAULT_CAP },
   // The fork already holds the whole session, so it takes no context and has no cap.
   'claude-fork': { type: 'claude-fork', label: 'Claude Fork (exact session)' },
 }
-const engines = Object.entries(profiles).map(([id, p]) => ({
+function loadProfiles() {
+  const current = store.profiles()
+  for (const [id, p] of Object.entries(profiles)) {
+    if (p.type === 'openai-compatible' && !Object.hasOwn(current, id)) delete profiles[id]
+  }
+  for (const [id, p] of Object.entries(current)) {
+    if (!BUILT_IN.has(id) && !Object.hasOwn(cliProfiles, id) && !(id in Object.prototype)) {
+      profiles[id] = { ...p, label: labelOf(id, p), contextCap: cap(p.contextCap) }
+    }
+  }
+}
+loadProfiles()
+const engines = () => Object.entries(profiles).map(([id, p]) => ({
   id,
   label: p.label,
   usesClaudeQuota: p.type === 'claude-haiku' || p.type === 'claude-fork',
   hasScope: p.type !== 'claude-fork',
+  ...(p.type === 'openai-compatible' && { baseUrl: p.baseUrl, model: p.model, hasKey: !!p.key, revision: p.revision }),
   isAskOnly: p.type === 'cli', // a CLI engine never mirrors
 }))
 
@@ -108,8 +107,8 @@ const VALID = {
   style: v => STYLES.includes(v),
   autoTranslate: v => typeof v === 'boolean',
   scope: v => v === 'last' || v === 'full',
-  askEngine: v => Object.hasOwn(profiles, v),
-  smartEngine: v => Object.hasOwn(profiles, v) && profiles[v].type !== 'claude-fork' && profiles[v].type !== 'cli',
+  askEngine: v => typeof v === 'string' && Object.hasOwn(profiles, v),
+  smartEngine: v => typeof v === 'string' && Object.hasOwn(profiles, v) && profiles[v].type !== 'claude-fork' && profiles[v].type !== 'cli',
   mirrorMode: v => v === 'fast' || v === 'smart',
 }
 // Known keys with valid values only, from the saved file or the window.
@@ -134,10 +133,10 @@ let running // the answer being written: { id, controller }; Cancel aborts its c
 let mirrorQueue = Promise.resolve()
 // Whether Fast can run here for `target`: 'checking', 'ready', or 'disabled' with a reason and a fix.
 let fast = { state: 'checking' }
-let freeAuto = typeof stored.freeAuto === 'boolean' ? stored.freeAuto : stored.autoTranslate !== false
-let consentedSmartKey
-let mirrorNotice = ''
-let consentVersion = 0
+let policy = {
+  freeAuto: typeof stored.freeAuto === 'boolean' ? stored.freeAuto : stored.autoTranslate !== false,
+  consentedSmartKey: undefined, mirrorNotice: '', consentVersion: 0,
+}
 function mirrorRoute() {
   const target = targetOf(settings.language)
   if (isPassThrough(target, settings.style)) return { kind: 'free' }
@@ -149,22 +148,22 @@ function mirrorRoute() {
 }
 function smartRouteKey() {
   const profile = profiles[settings.smartEngine]
-  return createHash('sha256').update(JSON.stringify([settings.smartEngine, profile.baseUrl, profile.model, settings.language, settings.style])).digest('hex')
+  return createHash('sha256').update(JSON.stringify([settings.smartEngine, profile.baseUrl, profile.model, profile.destinationVersion, settings.language, settings.style])).digest('hex')
 }
 const sameRoute = (a, b) => a?.kind === b.kind && a.token === b.token
 function syncMirrorPolicy(previous, choice) {
   const route = mirrorRoute()
   if (!sameRoute(previous, route)) {
-    consentVersion++
-    consentedSmartKey = undefined
-    mirrorNotice = route.kind !== 'paid' ? '' : 'Auto-mirror is off. Turn it on to use Claude quota or your API key.'
+    policy.consentVersion++
+    policy.consentedSmartKey = undefined
+    policy.mirrorNotice = route.kind !== 'paid' ? '' : 'Auto-mirror is off. Turn it on to use Claude quota or your API key.'
   } else if (typeof choice === 'boolean' && route.kind !== 'checking') {
-    consentVersion++
-    if (route.kind === 'free') freeAuto = choice
-    else consentedSmartKey = choice ? route.token : undefined
-    mirrorNotice = ''
+    policy.consentVersion++
+    if (route.kind === 'free') policy.freeAuto = choice
+    else policy.consentedSmartKey = choice ? route.token : undefined
+    policy.mirrorNotice = ''
   }
-  settings.autoTranslate = route.kind === 'free' ? freeAuto : route.kind === 'paid' && consentedSmartKey === route.token
+  settings.autoTranslate = route.kind === 'free' ? policy.freeAuto : route.kind === 'paid' && policy.consentedSmartKey === route.token
 }
 const jobs = new WeakMap()
 const translationCache = new WeakMap()
@@ -196,9 +195,9 @@ let fastCheck // the check in flight, if any
 
 // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
 const savePrefs = () => {
-  const current = readJsonFile(PREFS)
-  const rest = current && typeof current === 'object' ? current : {}
-  try { mkdirSync(CONFIG_DIR, { recursive: true }); writeFileSync(PREFS, JSON.stringify({ ...rest, ...settings, freeAuto, ...(cliNoticeShown ? { cliNoticeShown } : {}) }, null, 2)) } catch (err) { log(`prefs not saved: ${err}`) }
+  try { store.saveSettings({ ...settings, freeAuto: policy.freeAuto, ...(cliNoticeShown && { cliNoticeShown }) }) }
+  catch (err) { log(`prefs not saved: ${err.code ?? 'configuration error'}`); return false }
+  return true
 }
 
 // ---- transcript views ------------------------------------------------------
@@ -238,13 +237,31 @@ const upsert = msg => {
 function preferences() {
   const target = targetOf(settings.language)
   return {
-    settings, target, fast, mirrorNotice,
+    settings, target, fast, mirrorNotice: policy.mirrorNotice,
     mirrorRoute: mirrorRoute(),
     smartRouteKey: smartRouteKey(),
     smartUsesCredit: !isPassThrough(target, settings.style),
   }
 }
-const snapshot = () => ({ chat, mirror, engines, languages: LANGUAGES, usage, title, ...preferences() })
+const snapshot = () => ({ chat, mirror, engines: engines(), presets: PRESETS, languages: LANGUAGES, usage, title, ...preferences() })
+let catalog = JSON.stringify(engines())
+function refreshProfiles() {
+  const previous = mirrorRoute()
+  loadProfiles()
+  if (!Object.hasOwn(profiles, settings.smartEngine)) settings.smartEngine = 'claude-haiku'
+  if (!Object.hasOwn(profiles, settings.askEngine)) settings.askEngine = 'claude-fork'
+  const next = JSON.stringify(engines())
+  if (next === catalog) return
+  catalog = next
+  syncMirrorPolicy(previous)
+  selectTranslations()
+  send('profiles', { engines: engines(), ...preferences() })
+}
+setInterval(() => {
+  if (clients.size) {
+    try { refreshProfiles() } catch { /* The next request retries reading the config. */ }
+  }
+}, 1000).unref()
 // What an item written in the target language carries, so the window can show it:
 // it keeps its own language and direction when the setting changes later.
 const written = (target, text) => ({ lang: target.code, dir: directionOf(target, text) })
@@ -339,8 +356,7 @@ async function chatWith(id, { system, messages: list, onChunk, signal }) {
   const started = Date.now()
   let r
   if (p.type === 'openai-compatible') {
-    const key = readJsonFile(KEYS)?.[id]
-    r = { ...(await chatCompletion({ ...p, key, system, messages: list, onChunk, signal, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
+    r = { ...(await chatCompletion({ ...p, system, messages: list, onChunk, signal, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
   } else if (p.type === 'cli') {
     // One combined prompt: the instruction, the context and the question.
     r = { ...(await runCli(p, withInstruction(system, list), signal)), claudeQuota: 0 }
@@ -366,7 +382,7 @@ async function answerInto(msg, id, target, run, { emit = upsert, signal } = {}) 
   } catch (err) {
     const isCancelled = signal?.aborted === true
     if (!isCancelled) msg.error = String(err.message ?? err)
-    msg.meta = { engine: profiles[id].label, latencyMs: Date.now() - started, claudeQuota: profiles[id].type.startsWith('claude-') ? undefined : 0, ...(isCancelled && { isCancelled }) }
+    msg.meta = { engine: profiles[id]?.label ?? id, latencyMs: Date.now() - started, claudeQuota: profiles[id]?.type.startsWith('claude-') ? undefined : 0, ...(isCancelled && { isCancelled }) }
     if (!isCancelled) log(`${id} failed: ${err}`)
   }
   msg.done = true
@@ -395,13 +411,13 @@ const askRequest = (id, scope, tutor, sideChat) =>
         ],
       }
 
-async function ask({ question, isEnglish, scope, engine: id, language, style }) {
+async function ask({ question, isEnglish, scope, engine: id, revision, language, style }) {
   const target = targetOf(language)
   const tutor = tutorPrompt(target, style)
   const sideChat = [...sideTurns(), { role: 'user', content: question }]
   // A question the window itself wrote is English, whatever the target.
   upsert({ id: randomUUID(), seq: ++seq, kind: 'user', text: question, done: true, ...(isEnglish ? { lang: 'en', dir: 'ltr' } : written(target, question)) })
-  if (profiles[id].type === 'cli' && !cliNoticeShown) {
+  if (profiles[id]?.type === 'cli' && !cliNoticeShown) {
     cliNoticeShown = true
     savePrefs()
     upsert({ id: randomUUID(), seq: ++seq, kind: 'notice', text: CLI_NOTICE, done: true, lang: 'en', dir: 'ltr' })
@@ -413,6 +429,8 @@ async function ask({ question, isEnglish, scope, engine: id, language, style }) 
   try {
     await answerInto(msg, id, target, async onChunk => {
       try {
+        refreshProfiles()
+        if (!profiles[id] || profiles[id].revision !== revision) throw Error('engineChanged')
         return await chatWith(id, { ...askRequest(id, scope, tutor, sideChat), onChunk, signal })
       } catch (err) {
         if (err.reason !== 'nothing-to-fork' || signal.aborted) throw err
@@ -486,7 +504,7 @@ function translate(block, isRetry = false, automatic = false) {
   const { smartEngine: id, language, style } = settings
   const target = targetOf(language)
   const isFast = !isRetry && settings.mirrorMode === 'fast' && mirrorRoute().kind !== 'paid'
-  const version = consentVersion
+  const version = policy.consentVersion
   const job = {}
   jobs.set(block, job)
   // A block whose session's mirror was reset is never translated, nor shown.
@@ -495,7 +513,8 @@ function translate(block, isRetry = false, automatic = false) {
   showBlock(block)
   // Pass-through waits its turn too, so blocks appear in the session's order.
   mirrorQueue = mirrorQueue.then(async () => {
-    if (!isCurrent() || (automatic && (!clients.size || !settings.autoTranslate || version !== consentVersion || language !== settings.language))) return
+    refreshProfiles()
+    if (!isCurrent() || (automatic && (!clients.size || !settings.autoTranslate || version !== policy.consentVersion || language !== settings.language))) return
     if (isPassThrough(target, style)) {
       const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: q.header, question: q.question, options: q.options.map(o => o.description) })) : block.text
       Object.assign(block, { translation, via: 'pass-through', error: undefined, isTranslating: false }, written(target, ''))
@@ -628,7 +647,7 @@ const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;',
 const browserSecret = randomBytes(32).toString('hex')
 const launchCodes = new Map()
 const modPosts = new Set(['/launch-code', '/open', '/shutdown', '/transcript', '/mirror', '/model-result', '/reset'])
-const browserPosts = new Set(['/ask', '/cancel', '/settings', '/translate', '/new-chat'])
+const browserPosts = new Set(['/ask', '/cancel', '/settings', '/translate', '/new-chat', '/profiles', '/models'])
 
 function launchUrl(base) {
   const code = randomBytes(32).toString('hex')
@@ -636,6 +655,8 @@ function launchUrl(base) {
   setTimeout(() => launchCodes.delete(code), 60_000).unref()
   return `${base}/?code=${code}`
 }
+
+const matchesEngine = (shown, id) => shown?.id === id && shown.revision === profiles[id].revision
 
 let port = 0
 const server = createServer(async (req, res) => {
@@ -665,6 +686,7 @@ const server = createServer(async (req, res) => {
   if (req.method === 'GET' && url.pathname === '/events') {
     if (!hasCookie) return forbidden()
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
+    try { refreshProfiles() } catch { return res.end() }
     clients.add(res)
     checkFast()
     res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot())}\n\n`)
@@ -681,7 +703,33 @@ const server = createServer(async (req, res) => {
   } else { res.writeHead(404).end(); return }
 
   const body = await readJson(req)
+  if (browserPosts.has(url.pathname)) {
+    try { refreshProfiles() } catch { return res.writeHead(503).end() }
+  }
   switch (url.pathname) {
+    case '/profiles': {
+      try {
+        const status = store.saveProfile(body, new Set([...BUILT_IN, ...Object.keys(cliProfiles)]))
+        if (status === 204) refreshProfiles()
+        return res.writeHead(status).end()
+      } catch { return res.writeHead(503).end() }
+    }
+    case '/models': {
+      if (!validEndpoint(body.baseUrl)) return res.writeHead(400).end()
+      if (body.id !== undefined && typeof body.id !== 'string') return res.writeHead(400).end()
+      const p = Object.hasOwn(profiles, body.id) ? profiles[body.id] : undefined
+      const key = body.key !== undefined ? body.key : (p && p.baseUrl === body.baseUrl && p.revision === body.revision ? p.key : undefined)
+      if (!validApiKey(key)) return res.writeHead(400).end()
+      try {
+        const upstream = await fetch(body.baseUrl.replace(/\/+$/, '') + '/models', {
+          headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: 'error', signal: AbortSignal.timeout(5000),
+        })
+        if (!upstream.ok) { await upstream.body?.cancel(); return res.writeHead(502).end() }
+        const { data } = await upstream.json()
+        const models = data.map(m => m.id).filter(id => typeof id === 'string' && (!key || !id.includes(key)))
+        return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(models))
+      } catch { return res.writeHead(502).end() }
+    }
     case '/transcript':
       followSession(body.session)
       if (Array.isArray(body.messages)) messages = body.messages
@@ -693,13 +741,15 @@ const server = createServer(async (req, res) => {
       receiveMirror(body)
       break
     case '/translate':
+      if (body.keys?.length && !matchesEngine(body.engine, settings.smartEngine)) return res.writeHead(409).end()
       translateKeys(body)
       break
     case '/ask':
       if (typeof body.question === 'string' && body.question.trim()) {
         // The choices as they were when it was asked, even if they change while it waits.
         const { askEngine: engine, language, style } = settings
-        const q = { question: body.question.trim(), isEnglish: body.isEnglish === true, scope: body.scope, engine, language, style }
+        if (!matchesEngine(body.engine, engine)) return res.writeHead(409).end()
+        const q = { question: body.question.trim(), isEnglish: body.isEnglish === true, scope: body.scope, engine, revision: profiles[engine].revision, language, style }
         askQueue = askQueue.then(() => ask(q)).catch(err => log(`ask failed: ${err}`))
       }
       break
@@ -708,6 +758,7 @@ const server = createServer(async (req, res) => {
       if (running && body.id === running.id) running.controller.abort()
       break
     case '/settings': {
+      if ('profiles' in body || 'cliProfiles' in body) return res.writeHead(400).end()
       const previous = mirrorRoute()
       const wasFast = settings.mirrorMode === 'fast' && previous.kind !== 'paid'
       const previousLanguage = settings.language
@@ -715,9 +766,15 @@ const server = createServer(async (req, res) => {
         send('settings', preferences())
         break
       }
+      const before = { settings: { ...settings }, fast, policy: { ...policy } }
       applySettings(body)
       if (previousLanguage !== settings.language) fast = { state: 'checking' }
       syncMirrorPolicy(previous, body.mirrorRoute === undefined || sameRoute(body.mirrorRoute, previous) ? body.autoTranslate : undefined)
+      if (!savePrefs()) {
+        ;({ settings, fast, policy } = before)
+        send('settings', preferences())
+        return res.writeHead(503).end()
+      }
       selectTranslations()
       if (wasFast && body.mirrorMode === 'smart' && clients.size) {
         const start = mirror.blocks.findLastIndex(b => b.kind === 'prompt')
@@ -726,7 +783,6 @@ const server = createServer(async (req, res) => {
           if (mirrorsWithoutTranslateClick(block, route)) translate(block, true)
         }
       }
-      savePrefs()
       send('settings', preferences())
       if (clients.size) checkFast()
       log(`settings: ${JSON.stringify(settings)}`)

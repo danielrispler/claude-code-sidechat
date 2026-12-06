@@ -18,7 +18,7 @@ function openUi(snapshot) {
     constructor() { events = this; this.on = {} }
     addEventListener(name, fn) { this.on[name] = fn }
   }
-  const fetch = async (path, init) => { posts.push([path, JSON.parse(init.body)]); return { ok: true } }
+  const fetch = async (path, init) => { posts.push([path, JSON.parse(init.body)]); return { ok: path !== '/models' } }
   new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1])(document, window.location, window.history, fetch, FakeEventSource)
   assert.equal(window.location.search, '')
   const emit = (name, data) => events.on[name]({ data: JSON.stringify(data) })
@@ -134,8 +134,8 @@ function openWindow() {
 }
 
 const snapshot = ({ blocks = [], chat = [], history = [], title = 'sidechat · repo · main' } = {}) => ({
-  chat, mirror: { blocks, history }, engines: [], title,
-  settings: { language: 'he', style: 'as-written', scope: 'last' }, target: { code: 'he', dir: 'rtl' },
+  chat, mirror: { blocks, history }, engines: [{ id: 'api', label: 'API', revision: 'v1' }], title,
+  settings: { language: 'he', style: 'as-written', scope: 'last', smartEngine: 'api' }, target: { code: 'he', dir: 'rtl' },
   languages: [{ code: 'en', native: 'English' }, { code: 'he', native: 'עברית' }],
 })
 const HE = { lang: 'he', dir: 'rtl' }
@@ -204,12 +204,12 @@ test('Translate and Retry post only when clicked; the retry label follows the mo
   assert.equal(w.posts.length, 0, 'drawing spends nothing')
 
   w.click(w.log.querySelector('[data-translate]'))
-  assert.deepEqual(w.posts, [{ path: '/translate', body: { keys: [p.key, r.key, c.key] } }], 'Translate sends the turn\'s untranslated blocks')
+  assert.deepEqual(w.posts, [{ path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys: [p.key, r.key, c.key] } }], 'Translate sends the turn\'s untranslated blocks')
 
   const retries = [...w.log.querySelectorAll('[data-retry]')]
   assert.deepEqual(retries.map(b => b.textContent), ['Retry', 'Retry with Smart'])
   w.click(retries[1])
-  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { keys: [fast.key], retry: true } })
+  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys: [fast.key], retry: true } })
 
   for (const x of [p, r, c]) w.emit('block', { ...x, isTranslating: true })
   assert.equal(w.log.querySelector('[data-translate]'), null, 'no second Translate while the turn is translating')
@@ -226,7 +226,7 @@ test('a turn the buffer joined mid-way gets its Translate on its first reply', (
   assert.equal(buttons.length, 2, 'one per turn')
   assert.equal(buttons[0].closest('[data-kind]').dataset.kind, 'reply')
   w.click(buttons[0])
-  assert.deepEqual(w.posts.at(-1).body, { keys: [r.key, c.key] })
+  assert.deepEqual(w.posts.at(-1).body, { engine: { id: 'api', revision: 'v1' }, keys: [r.key, c.key] })
 })
 
 test('the card\'s chrome and every action row read left to right', () => {
@@ -290,6 +290,7 @@ test('XSS payloads in replies, prompts, tool summaries and AskUserQuestion cards
     for (const name of el.getAttributeNames()) assert.doesNotMatch(name, /^on/i, `<${el.tagName}> has no ${name} handler`)
   }
   assert.ok(w.log.textContent.includes('<img src=x onerror='), 'the payload shows as text')
+  assert.equal(w.document.querySelectorAll('#profile-editor').length, 1)
   assert.equal(globalThis.pwned, undefined)
 })
 
@@ -322,7 +323,7 @@ test('a Fast block that lost a mask shows English, its error and Retry with Smar
   const retry = el.querySelector('[data-retry]')
   assert.equal(retry.textContent, 'Retry with Smart')
   w.click(retry)
-  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { keys: [r.key], retry: true } })
+  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys: [r.key], retry: true } })
 })
 
 test('a line starting with an inline triple-backtick span keeps the next paragraph outside code', () => {
@@ -332,4 +333,53 @@ test('a line starting with an inline triple-backtick span keeps the next paragra
   assert.ok(!body.querySelector('pre'))
   assert.equal(body.querySelector('code').textContent, 'code')
   assert.match(body.textContent, /Read this\./)
+})
+
+test('profile editor warns for Gemini and accepts a manual model after listing fails', async () => {
+  const ui = openUi({ presets: { gemini: 'https://example.test/v1' } })
+  assert.ok(ui.$('#profile-editor'))
+  ui.change('#profile-preset', 'gemini')
+  assert.equal(ui.$('#profile-url').value, 'https://example.test/v1')
+  assert.equal(ui.$('#gemini-warning').hidden, false)
+  await ui.$('#list-models').onclick()
+  assert.equal(ui.posts.at(-1)[0], '/models')
+  assert.equal(ui.$('#profile-status').textContent, 'Type a model ID manually.')
+  ui.$('#profile-name').value = 'Translation'
+  ui.$('#profile-model').value = 'manual-model'
+  ui.$('#profile-key').value = 'new-key'
+  await ui.$('#profile-form').onsubmit({ preventDefault() {} })
+  const [path, body] = ui.posts.at(-1)
+  assert.equal(path, '/profiles')
+  assert.equal(body.model, 'manual-model')
+  assert.equal(body.key, 'new-key')
+  assert.equal(ui.$('#profile-key').value, '')
+})
+
+test('edit a saved profile without reading its key and select Ask and Smart independently', async () => {
+  const profile = { id: 'api', label: 'Local API', baseUrl: 'http://localhost:11434/v1', model: 'original', revision: 'v1', hasKey: true }
+  const ui = openUi({ engines: [profile, { id: 'claude-haiku', label: 'Haiku', usesClaudeQuota: true }] })
+  ui.change('#ask-engine', 'claude-haiku')
+  ui.change('#smart-engine', 'api')
+  assert.deepEqual(ui.posts, [['/settings', { askEngine: 'claude-haiku' }], ['/settings', { smartEngine: 'api' }]])
+  ui.change('#profile-choice', 'api')
+  assert.equal(ui.$('#profile-key').value, '')
+  assert.match(ui.$('#key-state').textContent, /key saved/i)
+  ui.$('#profile-model').value = 'replacement'
+  await ui.$('#profile-form').onsubmit({ preventDefault() {} })
+  assert.deepEqual(ui.posts.at(-1), ['/profiles', {
+    id: 'api', revision: 'v1', baseUrl: profile.baseUrl, label: profile.label, model: 'replacement',
+  }])
+})
+
+test('restored settings reset both engine selectors and scope after a failed save', () => {
+  const settings = { language: 'en', style: 'as-written', askEngine: 'fork', smartEngine: 'hosted', scope: 'last' }
+  const ui = openUi({ settings, engines: [
+    { id: 'fork', label: 'Fork', hasScope: false }, { id: 'hosted', label: 'Hosted' }, { id: 'local', label: 'Local' },
+  ] })
+  ui.change('#ask-engine', 'local')
+  ui.change('#smart-engine', 'local')
+  ui.emit('settings', { settings, target: { code: 'en', dir: 'ltr' } })
+  assert.equal(ui.$('#ask-engine').value, 'fork')
+  assert.equal(ui.$('#smart-engine').value, 'hosted')
+  assert.equal(ui.$('#scope').hidden, true)
 })

@@ -1,8 +1,9 @@
 // The platform adapter: every OS-specific choice lives here, and nothing else
 // in sidechat branches on the OS (SPEC: Platform adapter).
 
+import { randomUUID } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { posix, win32 } from 'node:path'
 
@@ -34,9 +35,11 @@ export function macosVersion({ platform = process.platform } = {}) {
 // Writes a secret atomically, readable by its owner only. Windows has no chmod:
 // the file relies on the user profile's ACL (a documented caveat).
 export function writePrivateFile(path, text) {
-  const tmp = `${path}.${process.pid}.tmp`
-  writeFileSync(tmp, text, { mode: 0o600 })
-  renameSync(tmp, path)
+  const tmp = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 })
+    renameSync(tmp, path)
+  } finally { rmSync(tmp, { force: true }) }
 }
 
 // The commands that open `url`, tried in order until one starts: app-style

@@ -72,15 +72,26 @@ async function browserHeaders(s) {
 }
 
 async function post(s, path, body) {
+  if ((path === '/ask' || path === '/translate') && body && typeof body === 'object' && !Object.hasOwn(body, 'engine')) {
+    const state = await snapshotOf(s)
+    const id = state.settings[path === '/ask' ? 'askEngine' : 'smartEngine']
+    body = { ...body, engine: { id, revision: state.engines.find(e => e.id === id)?.revision } }
+  }
   return fetch(s.url + path, { method: 'POST', headers: await browserHeaders(s), body: JSON.stringify(body) })
 }
 
 // The first event a new window gets: the server's snapshot.
 async function snapshotOf(s) {
   const reader = (await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })).body.getReader()
-  const { value } = await reader.read()
+  const decoder = new TextDecoder()
+  let frame = ''
+  while (!frame.includes('\n\n')) {
+    const { value, done } = await reader.read()
+    if (done) throw Error('Stream closed before snapshot')
+    frame += decoder.decode(value, { stream: true })
+  }
   await reader.cancel()
-  return JSON.parse(new TextDecoder().decode(value).split('\n\n')[0].split('data: ')[1])
+  return JSON.parse(frame.split('\n\n')[0].slice('event: snapshot\ndata: '.length))
 }
 
 // Opens the window's event stream; `find(check)` resolves the first chat message
@@ -462,7 +473,8 @@ test('a CLI engine is never the mirror, and HTTP can neither add nor change one'
     assert.equal(piped.isAskOnly, true)
     assert.equal(piped.usesClaudeQuota, false)
 
-    await post(s, '/settings', { smartEngine: 'piped', cliProfiles: { evil: { command: 'sh', args: ['-c', '{prompt}'] } }, profiles: { evil: {} } })
+    const rejected = await post(s, '/settings', { smartEngine: 'piped', cliProfiles: { evil: { command: 'sh', args: ['-c', '{prompt}'] } }, profiles: { evil: {} } })
+    assert.equal(rejected.status, 400)
     snap = await snapshotOf(s)
     assert.equal(snap.settings.smartEngine, 'claude-haiku')
     assert.ok(!snap.engines.some(e => e.id === 'evil'))
@@ -1406,4 +1418,151 @@ test('Fast rejects a fence introduced by the translator and keeps English for Re
     assert.equal(block.via, 'fast')
     assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
   } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('profile edits bind write-only credentials and paid consent to the destination across sessions', async () => {
+  const first = await start({ settings: { language: 'he', mirrorMode: 'smart', smartEngine: 'test', cliProfiles: CLI_PROFILES } })
+  const second = await start({ tmp: first.tmp })
+  try {
+    const draft = { id: 'test', label: 'Edited', model: 'test-model', baseUrl: api.url, key: 'profile-secret' }
+    const engine = async s => (await snapshotOf(s)).engines.find(e => e.id === 'test')
+    const edit = async (s, fields) => post(s, '/profiles', { ...draft, revision: (await engine(s)).revision, ...fields })
+    assert.equal((await edit(first, {})).status, 204)
+    const original = await engine(second)
+    assert.equal(original.hasKey, true)
+    assert.ok(!JSON.stringify(await snapshotOf(second)).includes('profile-secret'))
+    const route = (await snapshotOf(second)).mirrorRoute
+    await post(second, '/settings', { autoTranslate: true, mirrorRoute: route })
+    assert.equal((await snapshotOf(second)).settings.autoTranslate, true)
+    assert.equal((await edit(first, { baseUrl: api.url + '/other', key: undefined })).status, 204)
+    const changed = await snapshotOf(second)
+    assert.equal(changed.settings.autoTranslate, false)
+    assert.equal(changed.engines.find(e => e.id === 'test').hasKey, false)
+    assert.equal((await post(second, '/profiles', { ...draft, revision: original.revision })).status, 409)
+    for (const fields of [{ id: 'piped' }, { type: 'cli' }, { cliProfiles: {} }, { id: 'claude-fork' }]) {
+      assert.equal((await post(first, '/profiles', { ...draft, ...fields })).status, 400)
+    }
+    const file = join(first.tmp, 'config', 'keys.json')
+    assert.ok(!readFileSync(file, 'utf8').includes('profile-secret'))
+    if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
+  } finally { first.parent.kill('SIGKILL'); second.parent.kill('SIGKILL') }
+})
+
+test('two windows list models and ask with the credential for the selected URL only', async () => {
+  const a = await start()
+  const b = await start({ tmp: a.tmp })
+  const chatApi = await startFakeOpenAI()
+  const requests = []
+  const provider = http.createServer((req, res) => {
+    requests.push([req.url, req.headers.authorization])
+    res.end(JSON.stringify({ data: [{ id: 'listed-model' }] }))
+  })
+  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
+  const baseUrl = 'http://127.0.0.1:' + provider.address().port
+  try {
+    for (const path of ['/profiles', '/models']) {
+      assert.equal((await modPost(a, path, {})).status, 403)
+      const { cookie } = await browserHeaders(a)
+      assert.equal((await fetch(a.url + path, { method: 'POST', headers: { cookie } })).status, 403)
+    }
+    const profile = { id: 'custom', label: 'Custom', model: 'listed-model', baseUrl }
+    assert.equal((await post(a, '/profiles', { ...profile, key: 'model-secret' })).status, 204)
+    const original = (await snapshotOf(b)).engines.find(e => e.id === profile.id)
+    const list = { id: original.id, revision: original.revision, baseUrl }
+    assert.deepEqual(await (await post(b, '/models', list)).json(), ['listed-model'])
+    assert.deepEqual(requests.at(-1), ['/models', 'Bearer model-secret'])
+    await post(b, '/models', { ...list, baseUrl: baseUrl + '/elsewhere' })
+    assert.deepEqual(requests.at(-1), ['/elsewhere/models', undefined])
+    await post(b, '/settings', { askEngine: 'custom' })
+    await post(a, '/profiles', { ...profile, revision: original.revision, baseUrl: chatApi.url, key: 'updated-secret' })
+    const stream = await watch(b)
+    try {
+      await post(b, '/ask', { question: 'hello' })
+      const { raw, msg } = await stream.until('answer')
+      assert.equal(msg.meta.engine, 'Custom')
+      assert.equal(msg.error, undefined)
+      assert.doesNotMatch(raw, /model-secret|updated-secret/)
+      assert.equal(chatApi.requests.at(-1).authorization, 'Bearer updated-secret')
+    } finally { await stream.close() }
+    for (const name of readdirSync(a.tmp).filter(n => n.startsWith('sidechat-'))) {
+      const log = join(a.tmp, name, 'server.log')
+      if (existsSync(log)) assert.doesNotMatch(readFileSync(log, 'utf8'), /model-secret|updated-secret/)
+    }
+  } finally { a.parent.kill('SIGKILL'); b.parent.kill('SIGKILL'); provider.close(); chatApi.close() }
+})
+
+test('a failed settings write preserves the current language and paid consent', async () => {
+  const s = await start({ settings: { language: 'he', mirrorMode: 'smart' } })
+  try {
+    const route = (await snapshotOf(s)).mirrorRoute
+    await post(s, '/settings', { autoTranslate: true, mirrorRoute: route })
+    mkdirSync(join(s.tmp, 'config', '.settings-lock'))
+    assert.equal((await post(s, '/settings', { language: 'es' })).status, 503)
+    const snapshot = await snapshotOf(s)
+    assert.equal(snapshot.settings.language, 'he')
+    assert.equal(snapshot.settings.autoTranslate, true)
+    assert.deepEqual(snapshot.mirrorRoute, route)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a legacy key is bound on first load and removed after a file-based destination edit', async () => {
+  const s = await start({ settings: { askEngine: 'test' } })
+  try {
+    const engine = async () => (await snapshotOf(s)).engines.find(e => e.id === 'test')
+    assert.equal((await engine()).hasKey, true)
+    const file = join(s.tmp, 'config', 'settings.json')
+    const config = JSON.parse(readFileSync(file, 'utf8'))
+    config.profiles.test.baseUrl += '/changed'
+    writeFileSync(file, JSON.stringify(config))
+    assert.equal((await engine()).hasKey, false)
+    assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(s.tmp, 'config', 'keys.json'), 'utf8')), 'test'), false)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('Ask and manual Translate reject the profile revision shown before another session edited it', async () => {
+  const s = await start({ settings: { askEngine: 'test', smartEngine: 'test' } })
+  const editor = await start({ tmp: s.tmp })
+  try {
+    const old = (await snapshotOf(s)).engines.find(e => e.id === 'test')
+    const engine = { id: old.id, revision: old.revision }
+    assert.equal((await post(editor, '/profiles', { ...engine, baseUrl: api.url + '/changed', label: 'Updated', model: 'next' })).status, 204)
+    for (const [path, body] of [['/ask', { question: 'hello' }], ['/translate', { keys: ['block'] }]]) {
+      assert.equal((await post(s, path, { ...body, engine })).status, 409, path)
+    }
+    assert.equal((await snapshotOf(s)).chat.length, 0)
+  } finally { s.parent.kill('SIGKILL'); editor.parent.kill('SIGKILL') }
+})
+
+test('model listing rejects invalid keys before contacting the provider', async () => {
+  const s = await start()
+  try {
+    assert.equal((await post(s, '/models', { baseUrl: api.url, key: 'invalid\nkey' })).status, 400)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('built-in engines stay available when a legacy key cannot be bound on disk', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'sidechat-migration-'))
+  const preload = join(tmp, 'read-only.cjs')
+  writeFileSync(preload, `const fs = require('node:fs')
+const rename = fs.renameSync
+fs.renameSync = (from, to) => {
+  if (require('node:path').basename(to) === 'keys.json') throw Object.assign(Error(), { code: 'EROFS' })
+  return rename(from, to)
+}
+require('node:module').syncBuiltinESMExports()`)
+  const s = await start({ tmp, env: { NODE_OPTIONS: `--import=${pathToFileURL(preload)}` } })
+  try {
+    const config = join(tmp, 'config')
+    mkdirSync(config, { recursive: true })
+    writeFileSync(join(config, 'settings.json'), JSON.stringify({ profiles: PROFILES }))
+    writeFileSync(join(config, 'keys.json'), JSON.stringify({ test: 'test-key' }))
+    const state = await snapshotOf(s)
+    assert.ok(state.engines.some(e => e.id === 'claude-fork'))
+    assert.equal(state.engines.find(e => e.id === 'test').hasKey, false)
+    const stream = await watch(s)
+    try {
+      assert.equal((await post(s, '/ask', { question: 'hello' })).status, 204)
+      assert.equal((await stream.until('answer')).msg.text, 'claude fork answer')
+    } finally { await stream.close() }
+  } finally { s.parent.kill('SIGKILL') }
 })

@@ -8,19 +8,23 @@ export const PRESETS = {
   ollama: 'http://localhost:11434/v1', // keyless
 }
 
+// Invalid header errors can quote the Authorization value, so validate before fetch.
+export const validApiKey = key => key === undefined || (typeof key === 'string' && !/[^\x20-\x7e]/.test(key))
+
 // Streams one answer, calling onChunk with each piece of text; aborting `signal`
 // ends the request at once. Resolves { text, tokens? }; tokens stay undefined
 // when the provider reports no usage.
 export async function chatCompletion({ baseUrl, model, key, system, messages, onChunk, signal, timeoutMs }) {
   if (!baseUrl) throw new Error('the profile has no base URL')
   if (!model) throw new Error('the profile has no model id')
+  if (!validApiKey(key)) throw new Error('Invalid API key')
   const body = {
     model,
     stream: true,
     messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages],
   }
   const call = withUsage => fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-    method: 'POST',
+    method: 'POST', redirect: 'error',
     headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
     body: JSON.stringify(withUsage ? { ...body, stream_options: { include_usage: true } } : body),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
@@ -31,7 +35,7 @@ export async function chatCompletion({ baseUrl, model, key, system, messages, on
     await res.body?.cancel()
     res = await call(false)
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`)
+  if (!res.ok) { await res.body?.cancel(); throw new Error(`HTTP ${res.status}`) }
 
   let text = ''
   let usage
