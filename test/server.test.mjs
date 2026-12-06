@@ -1566,3 +1566,43 @@ require('node:module').syncBuiltinESMExports()`)
     } finally { await stream.close() }
   } finally { s.parent.kill('SIGKILL') }
 })
+
+test('a late mod report crossing the estimate is delivered live and counted once', async () => {
+  const s = await start({ settings: { askEngine: 'claude-haiku' } })
+  const win = await openWindow(s)
+  try {
+    await post(s, '/ask', { question: 'one SLOW' })
+    assert.ok(await waitFor(() => s.lines.some(m => m.type === 'haiku')))
+    const running = (await snapshotOf(s)).chat.find(m => m.kind === 'answer')
+    await post(s, '/cancel', { id: running.id })
+    const { id } = s.lines.find(m => m.type === 'haiku')
+    const result = { id, ok: false, reason: 'empty-reply', usage: { input_tokens: 1599999, output_tokens: 1, cache_read_input_tokens: 50000 } }
+    await modPost(s, '/model-result', result)
+    await modPost(s, '/model-result', result)
+    assert.equal((await snapshotOf(s)).usage.claudeQuota, 1650000)
+    assert.ok(await waitFor(() => win.frames().some(f => f.event === 'usage' && f.data.estimatedBudgetTokens === 1600000)))
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('an actual mod budget denial reaches the answer before the estimate warns', async () => {
+  const s = await start({ settings: { askEngine: 'claude-fork' }, env: { SIDECHAT_FAKE_FORK: "$.model.complete: the session's model budget for this plugin is spent" } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'hello' })
+    const { msg } = await w.until('answer')
+    assert.equal(msg.error, 'claudeBudgetDenied')
+    assert.equal((await snapshotOf(s)).usage.claudeQuota, 0)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})
+
+test('budget validation errors retain their reason and incomplete profiles cannot recover a denial', async () => {
+  const s = await start({ settings: { askEngine: 'claude-fork' }, env: { SIDECHAT_FAKE_FORK: 'HooksError: p1: exceeded 10000ms budget' } })
+  const w = await watch(s)
+  try {
+    await post(s, '/ask', { question: 'hello' })
+    assert.equal((await w.until('answer')).msg.error, 'HooksError: p1: exceeded 10000ms budget')
+    const { engines } = await snapshotOf(s)
+    assert.equal(engines.find(e => e.id === 'broken').isConfigured, false)
+    assert.equal(engines.find(e => e.id === 'test').isConfigured, true)
+  } finally { await w.close(); s.parent.kill('SIGKILL') }
+})

@@ -383,3 +383,27 @@ test('restored settings reset both engine selectors and scope after a failed sav
   assert.equal(ui.$('#smart-engine').value, 'hosted')
   assert.equal(ui.$('#scope').hidden, true)
 })
+
+test('the header warns at 80% of estimated Claude usage, live and on reload', () => {
+  const ui = openUi({ usage: { estimatedBudgetTokens: 1599999 } })
+  assert.doesNotMatch(ui.$('header').textContent, /server lifetime/i)
+  assert.match(openUi({ usage: { estimatedBudgetTokens: 1600000 } }).$('header').textContent, /80%.*estimate.*server lifetime/i)
+  ui.emit('usage', { estimatedBudgetTokens: 1600000 })
+  assert.match(ui.$('header').textContent, /80%.*estimate.*server lifetime/i)
+})
+
+test('a Claude budget denial switches Ask, while Smart opens setup when only a CLI is configured', () => {
+  const ui = openUi({ settings: { askEngine: 'claude-fork', smartEngine: 'claude-haiku' }, engines: [
+    { id: 'claude-fork', label: 'Fork', usesClaudeQuota: true }, { id: 'claude-haiku', label: 'Haiku', usesClaudeQuota: true },
+    { id: 'broken', label: 'Incomplete API', isConfigured: false },
+    { id: 'cli', label: 'Local CLI', isAskOnly: true, isConfigured: true },
+  ] })
+  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: 'claudeBudgetDenied' })
+  assert.match(ui.$('#m-a .error').textContent, /Claude.*budget.*Local CLI/i)
+  ui.$('#m-a .error button').click()
+  assert.deepEqual(ui.posts, [['/settings', { askEngine: 'cli' }]])
+  ui.emit('block', { kind: 'reply', key: 'b', text: 'Hello', error: 'claudeBudgetDenied' })
+  ui.$('#m-b .error button').click()
+  assert.ok(ui.$('#profile-editor').open)
+  assert.equal(ui.posts.length, 1)
+})
