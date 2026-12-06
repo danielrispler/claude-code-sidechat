@@ -8,9 +8,9 @@ import { Window } from 'happy-dom'
 const UI = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
 
 function openUi(snapshot) {
-  const window = new Window({ url: 'http://127.0.0.1:1/?t=abc' })
+  const window = new Window({ url: 'http://127.0.0.1:1/?code=abc' })
   const { document } = window
-  document.write(UI.replace(/<script>[\s\S]*<\/script>/, ''))
+  document.write(UI.replace(/<script\b[^>]*>[\s\S]*<\/script>/, ''))
   const posts = []
   let events
   class FakeEventSource {
@@ -19,7 +19,8 @@ function openUi(snapshot) {
     addEventListener(name, fn) { this.on[name] = fn }
   }
   const fetch = async (path, init) => { posts.push([path, JSON.parse(init.body)]); return { ok: true } }
-  new Function('document', 'location', 'fetch', 'EventSource', UI.match(/<script>([\s\S]*)<\/script>/)[1])(document, window.location, fetch, FakeEventSource)
+  new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1])(document, window.location, window.history, fetch, FakeEventSource)
+  assert.equal(window.location.search, '')
   const emit = (name, data) => events.on[name]({ data: JSON.stringify(data) })
   emit('snapshot', {
     chat: [], mirror: { blocks: [], history: [] }, engines: [],

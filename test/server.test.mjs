@@ -55,11 +55,29 @@ function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, 
     })
   })
 }
-const post = (s, p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
+const modPost = (s, p, b) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'x-sidechat-token': s.token }, body: JSON.stringify(b) })
+
+async function freshLaunch(s) {
+  const res = await modPost(s, '/launch-code', {})
+  assert.equal(res.status, 200)
+  return res.text()
+}
+
+async function browserHeaders(s) {
+  if (!s.cookie) {
+    const page = await fetch(await freshLaunch(s))
+    s.cookie = page.headers.get('set-cookie').split(';')[0]
+  }
+  return { cookie: s.cookie, origin: s.url }
+}
+
+async function post(s, path, body) {
+  return fetch(s.url + path, { method: 'POST', headers: await browserHeaders(s), body: JSON.stringify(body) })
+}
 
 // The first event a new window gets: the server's snapshot.
 async function snapshotOf(s) {
-  const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
+  const reader = (await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })).body.getReader()
   const { value } = await reader.read()
   await reader.cancel()
   return JSON.parse(new TextDecoder().decode(value).split('\n\n')[0].split('data: ')[1])
@@ -69,7 +87,7 @@ async function snapshotOf(s) {
 // matching `check`, and `until(kind)` the first finished one of that kind, each
 // with the raw stream text seen so far.
 async function watch(s) {
-  const reader = (await fetch(`${s.url}/events?t=${s.token}`)).body.getReader()
+  const reader = (await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })).body.getReader()
   const decoder = new TextDecoder()
   let raw = ''
   // The first chat message matching `check`, from any frame seen so far or still to come.
@@ -97,16 +115,73 @@ const waitFor = async (check, ms = 6000) => {
   return false
 }
 
-test('refuses requests without the token', async () => {
+test('refuses a mod token in a browser URL', async () => {
   const s = await start()
   try {
     assert.equal((await fetch(`${s.url}/`)).status, 403)
-    assert.equal((await fetch(`${s.url}/?t=${s.token}`)).status, 200)
+    assert.equal((await fetch(`${s.url}/?t=${s.token}`)).status, 403)
+    await browserHeaders(s)
     const rebound = await new Promise(resolve => {
       const u = new URL(s.url)
-      http.get({ host: u.hostname, port: u.port, path: `/?t=${s.token}`, headers: { host: 'evil.example' } }, r => { r.resume(); resolve(r.statusCode) })
+      http.get({ host: u.hostname, port: u.port, path: '/', headers: { cookie: s.cookie, host: 'evil.example' } }, r => { r.resume(); resolve(r.statusCode) })
     })
     assert.equal(rebound, 403, 'a foreign Host header is refused')
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('windows exchange codes once and keep independent per-port sessions when reopened', async () => {
+  const servers = await Promise.all([start(), start()])
+  try {
+    const cookies = []
+    for (const s of servers) {
+      const url = await freshLaunch(s)
+      const page = await fetch(url)
+      assert.equal(page.status, 200)
+      const cookie = page.headers.get('set-cookie')
+      assert.match(cookie, new RegExp(`^sidechat_${new URL(s.url).port}=[^;]+; Path=/; HttpOnly; SameSite=Lax$`))
+      cookies.push(cookie.split(';')[0])
+      const csp = page.headers.get('content-security-policy')
+      const html = await page.text()
+      for (const tag of ['script', 'style']) {
+        const nonce = html.match(new RegExp(`<${tag} nonce="([^"]+)"`))[1]
+        assert.ok(csp.includes(`${tag}-src 'nonce-${nonce}'`))
+      }
+      assert.ok(!html.includes(s.token))
+      assert.equal((await fetch(url, { headers: { cookie } })).status, 403)
+      assert.equal((await fetch(await freshLaunch(s))).status, 200)
+    }
+    for (const [i, s] of servers.entries()) {
+      assert.equal((await fetch(s.url, { headers: { cookie: cookies[1 - i] } })).status, 403)
+      assert.equal((await fetch(s.url, { headers: { cookie: cookies.join('; ') } })).status, 200)
+    }
+  } finally { for (const s of servers) s.parent.kill('SIGKILL') }
+})
+
+test('an unused launch code expires within a minute', async () => {
+  const s = await start()
+  try {
+    const url = await freshLaunch(s)
+    await new Promise(resolve => setTimeout(resolve, 60_000))
+    assert.equal((await fetch(url)).status, 403)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('mod and browser endpoints require their own credentials', async () => {
+  const s = await start()
+  try {
+    const { cookie } = await browserHeaders(s)
+    const request = (path, headers) => fetch(s.url + path, { method: 'POST', headers })
+    for (const path of ['/transcript', '/mirror', '/model-result', '/reset', '/shutdown', '/open', '/launch-code']) {
+      assert.equal((await request(path, { cookie, origin: s.url })).status, 403, path)
+    }
+    for (const path of ['/ask', '/cancel', '/translate', '/new-chat', '/settings']) {
+      assert.equal((await modPost(s, path, {})).status, 403, path)
+      assert.equal((await request(path, { origin: s.url })).status, 403, path)
+      assert.equal((await request(path, { cookie })).status, 403, path)
+      assert.equal((await request(path, { cookie, origin: 'http://other.test', 'sec-fetch-site': 'same-origin' })).status, 403, path)
+      assert.equal((await request(path, { cookie, 'sec-fetch-site': 'same-origin' })).status, 204, path)
+    }
+    assert.equal((await fetch(s.url + '/events', { headers: { 'x-sidechat-token': s.token } })).status, 403)
   } finally { s.parent.kill('SIGKILL') }
 })
 
@@ -122,7 +197,7 @@ test('keeps its settings and temp folder under the sidechat name', async () => {
     parent.stdout.on('data', d => { out += d })
     assert.ok(await waitFor(() => /"ready".*\n/.test(out)), 'server is ready')
     const ready = JSON.parse(out.split('\n').find(l => l.includes('"ready"')))
-    const headers = { 'x-sidechat-token': ready.token }
+    const headers = await browserHeaders(ready)
     assert.equal((await fetch(`${ready.url}/settings`, { method: 'POST', headers, body: '{"scope":"full"}' })).status, 204)
     assert.ok(existsSync(join(config, 'settings.json')), 'settings saved in the sidechat config dir')
     assert.ok(readdirSync(home).some(n => n.startsWith('sidechat-')), 'session folder is named for sidechat')
@@ -140,7 +215,7 @@ test('asks an OpenAI-compatible engine: streamed, Hebrew intact across chunks, r
   const s = await start({ settings: { askEngine: 'test' } })
   const w = await watch(s)
   try {
-    await post(s, '/transcript', { messages: SESSION })
+    await modPost(s, '/transcript', { messages: SESSION })
     await post(s, '/ask', { question: 'מה קרה?', scope: 'last' })
     const { msg, raw } = await w.until('answer')
     assert.equal(msg.text, 'שלום `code`')
@@ -204,7 +279,7 @@ test('the whole-session scope is cut to the engine cap, keeping the newest part'
   const s = await start({ settings: { askEngine: 'tiny' } })
   const w = await watch(s)
   try {
-    await post(s, '/transcript', { messages: SESSION })
+    await modPost(s, '/transcript', { messages: SESSION })
     await post(s, '/ask', { question: 'hi', scope: 'full' })
     await w.until('answer')
     const sent = JSON.stringify(api.requests.at(-1).body.messages)
@@ -219,7 +294,7 @@ test('asks claude-haiku through the mod, with the session context and a Claude-q
   const s = await start({ settings: { askEngine: 'claude-haiku' } })
   const w = await watch(s)
   try {
-    await post(s, '/transcript', { messages: SESSION })
+    await modPost(s, '/transcript', { messages: SESSION })
     await post(s, '/ask', { question: 'what happened?', scope: 'last' })
     const { msg } = await w.until('answer')
     assert.equal(msg.text, 'claude haiku answer')
@@ -235,7 +310,7 @@ test('asks claude-fork with no system instruction and no transcript, the side ch
   const s = await start({ settings: { askEngine: 'claude-fork' } })
   const w = await watch(s)
   try {
-    await post(s, '/transcript', { messages: SESSION })
+    await modPost(s, '/transcript', { messages: SESSION })
     await post(s, '/ask', { question: 'first?' })
     await w.until('answer')
     await post(s, '/ask', { question: 'second?' })
@@ -252,7 +327,7 @@ test('nothing to fork falls back to claude-haiku with the transcript', async () 
   const s = await start({ settings: { askEngine: 'claude-fork' }, env: { SIDECHAT_FAKE_FORK: 'nothing-to-fork' } })
   const w = await watch(s)
   try {
-    await post(s, '/transcript', { messages: SESSION })
+    await modPost(s, '/transcript', { messages: SESSION })
     await post(s, '/ask', { question: 'what happened?' })
     const { msg } = await w.until('answer')
     assert.equal(msg.text, 'claude haiku answer')
@@ -274,7 +349,7 @@ const askCli = async (engine, question, transcript = SESSION, inspect = () => {}
   const s = await start({ settings: { cliProfiles: CLI_PROFILES, askEngine: engine } })
   const w = await watch(s)
   try {
-    await post(s, '/transcript', { messages: transcript })
+    await modPost(s, '/transcript', { messages: transcript })
     await post(s, '/ask', { question, scope: 'last' })
     const { msg, raw } = await w.until('answer')
     inspect(s)
@@ -410,7 +485,7 @@ test('the CLI responsibility notice shows once, across servers', async () => {
 
 // An open window: collects every SSE frame as it arrives.
 async function openWindow(s) {
-  const res = await fetch(`${s.url}/events?t=${s.token}`)
+  const res = await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let text = ''
@@ -428,8 +503,8 @@ test('auto-mirror translates each live reply block once; the opening load and a 
     const win = await openWindow(s)
     await post(s, '/settings', { autoTranslate: true })
     const before = api.requests.length
-    await post(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.')] })
-    await post(s, '/mirror', { session: 'test-session', blocks: [
+    await modPost(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [
       prompt('p2', 'and the test'),
       { kind: 'tool', uuid: 't1', index: 0, toolUseId: 'tu1', tool: 'Bash', input: '{"command":"git status"}' },
       reply('r2', 'The bug is fixed in `server.mjs`.'),
@@ -437,7 +512,7 @@ test('auto-mirror translates each live reply block once; the opening load and a 
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'r2' && f.data.translation && !f.data.isTranslating)), 'the live reply is translated')
     assert.doesNotMatch(win.raw(), /\uFFFD/, 'no broken Hebrew characters')
     // The buffer is sent again (a second /sidechat): nothing new to translate.
-    await post(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.'), prompt('p2', 'and the test'), reply('r2', 'The bug is fixed in `server.mjs`.')] })
+    await modPost(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.'), prompt('p2', 'and the test'), reply('r2', 'The bug is fixed in `server.mjs`.')] })
     await new Promise(r => setTimeout(r, 200))
     assert.equal(api.requests.length, before + 1, 'one translation in all')
     const sent = JSON.stringify(api.requests.at(-1).body.messages)
@@ -459,14 +534,14 @@ test('/sidechat new keeps the mirror; a new session id resets it and adds a divi
   const s = await start({ settings: { askEngine: 'test' } })
   try {
     const history = [{ kind: 'prompt', text: 'before the mod loaded' }]
-    await post(s, '/mirror', { session: 'test-session', isOpening: true, history, blocks: [prompt('p1', 'fix the bug')] })
-    await post(s, '/reset', {})
+    await modPost(s, '/mirror', { session: 'test-session', isOpening: true, history, blocks: [prompt('p1', 'fix the bug')] })
+    await modPost(s, '/reset', {})
     let win = await openWindow(s)
     assert.deepEqual(win.snapshot().mirror.blocks.map(b => b.uuid), ['p1'], 'the mirror outlives a new Ask thread')
     assert.deepEqual(win.snapshot().mirror.history, history, 'earlier turns are kept as read-only history')
     assert.equal(win.snapshot().mirror.history[0].key, undefined, 'history has no dedup key')
 
-    await post(s, '/mirror', { session: 'next-session', blocks: [prompt('p1', 'fix the bug')] })
+    await modPost(s, '/mirror', { session: 'next-session', blocks: [prompt('p1', 'fix the bug')] })
     assert.ok(await waitFor(() => win.snapshot().chat.some(m => m.kind === 'divider')), 'a new-session divider in the Ask thread')
     win.close()
     win = await openWindow(s)
@@ -488,8 +563,8 @@ test('Translate and Retry spend only when clicked, and a block already translate
   const s = await start({ settings: { smartEngine: 'test', language: 'he', mirrorMode: 'smart' } })
   try {
     const win = await openWindow(s)
-    await post(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.')] })
-    await post(s, '/mirror', { session: 'test-session', blocks: [prompt('p2', 'and the test'), reply('r2', 'Done.')] })
+    await modPost(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [prompt('p2', 'and the test'), reply('r2', 'Done.')] })
     const before = api.requests.length
     await quiet()
     assert.equal(api.requests.length, before, 'nothing is spent while auto-mirror is off')
@@ -518,7 +593,7 @@ test('a failed translation leaves the block in English, so Translate can run aga
   const s = await start({ settings: { smartEngine: 'broken', language: 'he' } })
   try {
     const win = await openWindow(s)
-    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Looking.')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Looking.')] })
     const key = keyOf(await snapshotOf(s), 'r1')
     await post(s, '/translate', { keys: [key] })
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.key === key && f.data.isTranslating === false)))
@@ -533,7 +608,7 @@ test('an AskUserQuestion card is translated as prose only: option labels stay En
   try {
     const win = await openWindow(s)
     const before = api.requests.length
-    await post(s, '/mirror', { session: 'test-session', blocks: [prompt('p1', 'pick storage'), card('c1', 'tu1')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [prompt('p1', 'pick storage'), card('c1', 'tu1')] })
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'c1' && f.data.translation && !f.data.isTranslating)), 'the live card is translated')
     assert.equal(api.requests.length, before + 1, 'one call for the whole card; the prompt waits for Translate')
     const sent = api.requests.at(-1).body.messages.at(-1).content
@@ -549,7 +624,7 @@ test('a card whose translation does not come back as the same strings stays Engl
   const s = await start({ settings: { smartEngine: 'claude-haiku', autoTranslate: true, language: 'he', mirrorMode: 'smart' } })
   try {
     const win = await openWindow(s)
-    await post(s, '/mirror', { session: 'test-session', blocks: [card('c1', 'tu1')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [card('c1', 'tu1')] })
     assert.ok(await waitFor(() => s.lines.some(l => l.type === 'haiku')))
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'c1' && f.data.isTranslating === false)))
     assert.equal((await snapshotOf(s)).mirror.blocks[0].translation, undefined)
@@ -561,10 +636,10 @@ test('mirror blocks and Ask items share one order, so a side question sits where
   const s = await start({ settings: { askEngine: 'test' } })
   try {
     const win = await openWindow(s)
-    await post(s, '/mirror', { session: 'test-session', blocks: [prompt('p1', 'fix the bug')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [prompt('p1', 'fix the bug')] })
     await post(s, '/ask', { question: 'why?' })
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'msg' && f.data.kind === 'answer' && f.data.done)))
-    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed.')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed.')] })
     const fresh = await openWindow(s)
     const { chat, mirror } = fresh.snapshot()
     const order = [...chat, ...mirror.blocks].sort((a, b) => a.seq - b.seq).map(x => x.uuid ?? x.kind)
@@ -584,16 +659,16 @@ test('the title names the repo and follows the branch after each finished turn',
     const win = await openWindow(s)
     const title = () => [...win.frames()].reverse().find(f => f.event === 'title')?.data ?? win.snapshot().title
     assert.ok(await waitFor(() => title() === 'sidechat · my-repo · feature-x'), `title is ${title()}`)
-    const page = await (await fetch(`${s.url}/?t=${s.token}`)).text()
+    const page = await (await fetch(await freshLaunch(s))).text()
     assert.match(page, /<title>sidechat · my-repo · feature-x<\/title>/)
     assert.doesNotMatch(page, /__TITLE__/, "every title placeholder is filled")
 
     git('checkout', '-q', '-b', 'next')
-    await post(s, '/transcript', { messages: [] })
+    await modPost(s, '/transcript', { messages: [] })
     assert.ok(await waitFor(() => title() === 'sidechat · my-repo · next'), `title is ${title()}`)
 
     git('checkout', '-q', '--detach')
-    await post(s, '/transcript', { messages: [] })
+    await modPost(s, '/transcript', { messages: [] })
     const hash = git('rev-parse', '--short', 'HEAD')
     assert.ok(await waitFor(() => title() === `sidechat · my-repo · ${hash}`), `title is ${title()}`)
     win.close()
@@ -809,7 +884,7 @@ test('exits, killing every helper process tree, when the parent dies and its pip
 test('/open with a window already connected launches nothing and says where it is', async () => {
   const s = await start()
   try {
-    const res = await fetch(`${s.url}/events?t=${s.token}`)
+    const res = await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })
     const reader = res.body.getReader()
     await reader.read()
     const opened = await fetch(`${s.url}/open`, { method: 'POST', headers: { 'x-sidechat-token': s.token } })
@@ -819,7 +894,7 @@ test('/open with a window already connected launches nothing and says where it i
 })
 
 test('the platform adapter opens app windows, then the default browser, per OS', () => {
-  const url = 'http://127.0.0.1:5555/?t=abc'
+  const url = 'http://127.0.0.1:5555/?code=abc'
   const argvs = (platform, opts = {}) => launchCommands(url, { platform, ...opts }).map(c => c.argv)
   assert.deepEqual(argvs('darwin'), [
     ['open', '-na', 'Google Chrome', '--args', `--app=${url}`, '--window-size=520,1000'],
@@ -875,7 +950,7 @@ test('English as written passes the mirror text through with no engine call', as
     assert.equal(win.snapshot().settings.style, 'as-written')
     await post(s, '/settings', { autoTranslate: true })
     const before = api.requests.length
-    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed `a.mjs`.')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed `a.mjs`.')] })
     const block = await translated(win, 'r1')
     assert.equal(block.translation, 'Fixed `a.mjs`.')
     assert.equal(block.dir, 'ltr')
@@ -892,7 +967,7 @@ test('explain simply calls the Smart engine, even for English', async () => {
     const win = await openWindow(s)
     await post(s, '/settings', { autoTranslate: true, style: 'explain-simply' })
     const before = api.requests.length
-    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed it.')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Fixed it.')] })
     await translated(win, 'r1')
     assert.equal(api.requests.length, before + 1)
     const system = api.requests.at(-1).body.messages[0].content
@@ -939,7 +1014,7 @@ test('Ask and mirror prompts name the target language and style, and what is in 
       assert.equal(m.dir, 'rtl', kind)
       assert.equal(m.lang, 'he', kind)
     }
-    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Done.')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Done.')] })
     assert.equal((await translated(win, 'r1')).dir, 'rtl')
     assert.match(api.requests.at(-1).body.messages[0].content, /Hebrew/)
     win.close()
@@ -1013,7 +1088,7 @@ test('each Fast eligibility failure disables Fast with its own reason and fix, c
 
 // A live reply block on the Fast mirror, as the open window sees it once it settles.
 async function fastBlock(s, win, text, uuid = 'r1', ms = 6000) {
-  await post(s, '/mirror', { session: 'test-session', blocks: [reply(uuid, text)] })
+  await modPost(s, '/mirror', { session: 'test-session', blocks: [reply(uuid, text)] })
   let block
   await waitFor(() => (block = win.frames().filter(f => f.event === 'block' && f.data.uuid === uuid && !f.data.isTranslating && (f.data.translation !== undefined || f.data.error)).at(-1)?.data), ms)
   return block
@@ -1079,7 +1154,7 @@ test('the Apple helper restarts after a crash, stops when idle and dies with the
     assert.equal((await fastBlock(s, win, 'Later.', 'r3')).translation, 'LATER.', 'and starts again on the next use')
     const third = helperPids(log)[2]
     assert.ok(isAlive(third))
-    await post(s, '/shutdown')
+    await modPost(s, '/shutdown')
     assert.ok(await waitFor(() => !isAlive(third)), 'the helper dies with the server')
   } finally { await win?.close(); s.parent.kill('SIGKILL') }
 })
@@ -1108,7 +1183,7 @@ test('while Fast is disabled the Fast mirror leaves blocks in English and never 
     assert.equal((await settledFast(s)).state, 'disabled')
     assert.equal(win.snapshot().settings.mirrorMode, 'fast', 'Fast is the default mirror')
     const before = api.requests.length
-    await post(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Hello.')] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'Hello.')] })
     await new Promise(r => setTimeout(r, 500))
     const last = win.frames().filter(f => f.event === 'block').at(-1)?.data
     assert.ok(last && last.translation === undefined && !last.isTranslating)
@@ -1147,7 +1222,7 @@ test('in Fast, an AskUserQuestion card is translated on device too, its option l
     await settledFast(s)
     const before = api.requests.length
     const input = { questions: [{ header: 'Storage', question: 'Where to keep it?', options: [{ label: 'cookie', description: 'Per port.' }] }] }
-    await post(s, '/mirror', { session: 'test-session', blocks: [{ kind: 'ask', uuid: 'c1', index: 0, toolUseId: 'tu1', input }] })
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [{ kind: 'ask', uuid: 'c1', index: 0, toolUseId: 'tu1', input }] })
     let card
     assert.ok(await waitFor(() => (card = win.frames().filter(f => f.event === 'block' && f.data.uuid === 'c1' && f.data.translation).at(-1)?.data)))
     assert.deepEqual(card.translation, [{ header: 'STORAGE', question: 'WHERE TO KEEP IT?', options: ['PER PORT.'] }])
