@@ -89,6 +89,19 @@ test('the language is picked from native names or typed', () => {
   assert.equal(ui.$('#input').getAttribute('dir'), 'rtl')
 })
 
+test('New thread posts the browser reset, labels its divider and only offers Cancel once an answer starts', () => {
+  const ui = openUi()
+  ui.$('#new-chat').click()
+  assert.deepEqual(ui.posts.at(-1), ['/new-chat', {}])
+  ui.emit('msg', { id: 'a', kind: 'answer', text: '', done: false, queued: true, seq: 1 })
+  ui.emit('msg', { id: 'd', kind: 'divider', text: 'new thread', done: true, seq: 2 })
+  assert.equal(ui.$('#m-d .tag').textContent, 'New thread')
+  assert.equal(ui.$('#m-a .cancel'), null)
+  ui.emit('msg', { id: 'a', kind: 'answer', text: 'working', done: false, seq: 1 })
+  assert.ok(ui.$('#m-a .cancel'))
+  assert.deepEqual([...ui.document.querySelectorAll('#log .msg')].map(el => el.id), ['m-a', 'm-d'])
+})
+
 test('for an unrecognized language the input keeps the direction of the last text written in it', () => {
   const ui = openUi({ target: { name: 'Klingon' } })
   ui.emit('msg', { id: 'a', kind: 'answer', text: 'שלום', done: true, dir: 'rtl' })

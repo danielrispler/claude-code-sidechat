@@ -164,7 +164,7 @@ const STR = {
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
   question: 'Question', placeholder: 'Ask about the session… (Enter to send, Shift+Enter for a new line)', send: 'Ask',
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
-  user: 'You', answer: 'Answer', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
+  user: 'You', answer: 'Answer', queued: 'Queued', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
   budgetDenied: 'Claude declined this call because its budget was reached.',
   switchTo: 'Switch to', setupEngine: 'Set up an engine',
   budgetWarning: 'Claude usage has reached 80% of the estimated 2M-token budget for this Sidechat server lifetime.',
@@ -320,7 +320,9 @@ function toolsHtml(group) {
 }
 // Direction and language go on the content only; labels, errors and footers stay LTR.
 const askHtml = m => {
-  const body = m.kind === 'divider' ? '' : `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
+  if (m.kind === 'divider') return `<div class="tag">${m.text === 'new thread' ? STR.newChat : STR.divider}</div>`
+  if (m.queued) return `<div class="tag">${STR.answer} · ${STR.queued}</div>`
+  const body = `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
   return `<div class="tag">${STR[m.kind]}</div>${body}${failed(m)}${m.done ? foot(m.meta) : ''}`
 }
 // A language the server doesn't know: the input follows what was last written in it.
@@ -357,7 +359,7 @@ function rows() {
   const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values()].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
   for (const x of items) {
     if (x.key === undefined) {
-      add({ id: x.id, kind: x.kind, cls: `msg ${x.kind}`, html: () => askHtml(x), cancel: x.kind === 'answer' && !x.done ? x.id : undefined })
+      add({ id: x.id, kind: x.kind, cls: `msg ${x.kind}`, html: () => askHtml(x), cancel: x.kind === 'answer' && !x.queued && !x.done ? x.id : undefined })
       continue
     }
     const cls = `mirror-row ${x.kind === 'ask' ? 'card' : x.kind}${x.isEarlier ? ' old' : ''}`
