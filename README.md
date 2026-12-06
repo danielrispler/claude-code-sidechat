@@ -29,6 +29,8 @@ You can also add a profile to `~/.config/sidechat/settings.json`, and its key, i
 { "gemini": "<your key>" }
 ```
 
+On first load, Sidechat binds a legacy string key to the URL currently configured for its profile. A later URL edit clears that key.
+
 Presets: `openai`, `gemini`, `openrouter`, `ollama` (localhost, no key). Instead of a preset, give `baseUrl`. Optional: `label`, and `contextCap` (characters of session context, default 600000). The profile then shows in the window's engine lists.
 
 A CLI you already use can answer Ask questions (never the mirror). Add it under `cliProfiles` in the same file; the window can't add or change one:

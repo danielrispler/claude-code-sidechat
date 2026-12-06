@@ -164,6 +164,7 @@ const STR = {
   question: 'Question', placeholder: 'Ask about the session… (Enter to send, Shift+Enter for a new line)', send: 'Ask',
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
   user: 'You', answer: 'Answer', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
+  engineChanged: 'The engine changed. Check the selected engine and try again.',
   error: 'Error', claudeTokens: 'Claude tokens', cancel: 'Cancel', cancelled: 'Cancelled',
   mirrorTag: 'MIRROR', youToClaude: 'You → Claude', claude: 'Claude', toolStep: 'tool step', toolSteps: 'tool steps',
   answered: 'answered in terminal', waiting: 'waiting: answer in the terminal',
@@ -260,7 +261,7 @@ const isTranslated = b => b.translation !== undefined && b.via !== 'pass-through
 // A Fast block that failed (a lost mask) stays English, and offers Smart too.
 const retry = b => (isTranslated(b) || b.error) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
 const translating = b => b.isTranslating ? `<span class="working">${STR.translating}</span>` : ''
-const failed = b => b.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(b.error)}</div>` : ''
+const failed = b => b.error ? `<div class="error" dir="ltr">${STR.error}: ${esc(b.error === 'engineChanged' ? STR.engineChanged : b.error)}</div>` : ''
 
 // Every mirror message has Copy; a translated one ({ html, lang, dir }) also has Show Original, which needs no call.
 function message(id, englishHtml, translated, extra = '') {
@@ -387,8 +388,8 @@ $('log').addEventListener('click', e => {
   const b = e.target.closest('button')
   if (!b) return
   if (b.dataset.translate !== undefined) {
-    post('/translate', { keys: untranslated(b.dataset.translate).map(x => x.key) })
-  } else if (b.dataset.retry !== undefined) post('/translate', { keys: [b.dataset.retry], retry: true })
+    engineAction('/translate', 'smartEngine', { keys: untranslated(b.dataset.translate).map(x => x.key) })
+  } else if (b.dataset.retry !== undefined) engineAction('/translate', 'smartEngine', { keys: [b.dataset.retry], retry: true })
   else if (b.dataset.original !== undefined) {
     const id = b.dataset.original
     view.original.has(id) ? view.original.delete(id) : view.original.add(id)
@@ -549,13 +550,19 @@ $('language').onchange = e => {
 $('language-other').onchange = e => { if (e.target.value.trim()) save({ language: e.target.value.trim() }) }
 $('style').onchange = e => { save({ style: e.target.value }); showStyle() }
 $('new-chat').onclick = () => post('/new-chat', {})
-const ask = async (q, isEnglish) => {
-  if (!q.trim()) return false
-  try { return (await post('/ask', { question: q.trim(), scope, isEnglish })).ok } catch { return false }
+async function engineAction(path, setting, body) {
+  const id = settings[setting]
+  const revision = engines.find(e => e.id === id)?.revision
+  try {
+    const response = await post(path, { ...body, engine: { id, revision } })
+    if (!response.ok) banner(response.status === 409 ? STR.engineChanged : STR.down)
+    return response.ok
+  } catch { banner(STR.down); return false }
 }
+const ask = (q, isEnglish) => q.trim() && engineAction('/ask', 'askEngine', { question: q.trim(), scope, isEnglish })
 $('send').onclick = async () => {
   const q = $('input').value
-  if (await ask(q)) { if ($('input').value === q) $('input').value = '' } else banner(STR.down)
+  if (await ask(q) && $('input').value === q) $('input').value = ''
 }
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('send').click() } }
 // Cancel ends the running answer; the next queued question starts at once.
@@ -598,7 +605,13 @@ events.addEventListener('profiles', e => {
   fillProfiles()
   fillEngines()
 })
-events.addEventListener('settings', e => showPreferences(JSON.parse(e.data)))
+events.addEventListener('settings', e => {
+  showPreferences(JSON.parse(e.data))
+  $('ask-engine').value = settings.askEngine
+  $('smart-engine').value = settings.smartEngine
+  setScope(settings.scope === 'full' ? 'full' : 'last', false)
+  showScope()
+})
 events.addEventListener('msg', e => { const m = JSON.parse(e.data); view.chat.set(m.id, m); if (m.kind === 'answer') followDirection(m, m.text); paint() })
 events.addEventListener('block', e => { const b = JSON.parse(e.data); view.blocks.set(b.key, b); followDirection(b, b.translation); paint() })
 events.addEventListener('title', e => setTitle(JSON.parse(e.data)))

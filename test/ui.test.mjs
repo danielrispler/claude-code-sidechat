@@ -134,8 +134,8 @@ function openWindow() {
 }
 
 const snapshot = ({ blocks = [], chat = [], history = [], title = 'sidechat · repo · main' } = {}) => ({
-  chat, mirror: { blocks, history }, engines: [], title,
-  settings: { language: 'he', style: 'as-written', scope: 'last' }, target: { code: 'he', dir: 'rtl' },
+  chat, mirror: { blocks, history }, engines: [{ id: 'api', label: 'API', revision: 'v1' }], title,
+  settings: { language: 'he', style: 'as-written', scope: 'last', smartEngine: 'api' }, target: { code: 'he', dir: 'rtl' },
   languages: [{ code: 'en', native: 'English' }, { code: 'he', native: 'עברית' }],
 })
 const HE = { lang: 'he', dir: 'rtl' }
@@ -204,12 +204,12 @@ test('Translate and Retry post only when clicked; the retry label follows the mo
   assert.equal(w.posts.length, 0, 'drawing spends nothing')
 
   w.click(w.log.querySelector('[data-translate]'))
-  assert.deepEqual(w.posts, [{ path: '/translate', body: { keys: [p.key, r.key, c.key] } }], 'Translate sends the turn\'s untranslated blocks')
+  assert.deepEqual(w.posts, [{ path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys: [p.key, r.key, c.key] } }], 'Translate sends the turn\'s untranslated blocks')
 
   const retries = [...w.log.querySelectorAll('[data-retry]')]
   assert.deepEqual(retries.map(b => b.textContent), ['Retry', 'Retry with Smart'])
   w.click(retries[1])
-  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { keys: [fast.key], retry: true } })
+  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys: [fast.key], retry: true } })
 
   for (const x of [p, r, c]) w.emit('block', { ...x, isTranslating: true })
   assert.equal(w.log.querySelector('[data-translate]'), null, 'no second Translate while the turn is translating')
@@ -323,7 +323,7 @@ test('a Fast block that lost a mask shows English, its error and Retry with Smar
   const retry = el.querySelector('[data-retry]')
   assert.equal(retry.textContent, 'Retry with Smart')
   w.click(retry)
-  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { keys: [r.key], retry: true } })
+  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys: [r.key], retry: true } })
 })
 
 test('a line starting with an inline triple-backtick span keeps the next paragraph outside code', () => {
@@ -369,4 +369,17 @@ test('edit a saved profile without reading its key and select Ask and Smart inde
   assert.deepEqual(ui.posts.at(-1), ['/profiles', {
     id: 'api', revision: 'v1', baseUrl: profile.baseUrl, label: profile.label, model: 'replacement',
   }])
+})
+
+test('restored settings reset both engine selectors and scope after a failed save', () => {
+  const settings = { language: 'en', style: 'as-written', askEngine: 'fork', smartEngine: 'hosted', scope: 'last' }
+  const ui = openUi({ settings, engines: [
+    { id: 'fork', label: 'Fork', hasScope: false }, { id: 'hosted', label: 'Hosted' }, { id: 'local', label: 'Local' },
+  ] })
+  ui.change('#ask-engine', 'local')
+  ui.change('#smart-engine', 'local')
+  ui.emit('settings', { settings, target: { code: 'en', dir: 'ltr' } })
+  assert.equal(ui.$('#ask-engine').value, 'fork')
+  assert.equal(ui.$('#smart-engine').value, 'hosted')
+  assert.equal(ui.$('#scope').hidden, true)
 })

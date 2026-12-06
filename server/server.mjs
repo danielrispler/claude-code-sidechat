@@ -14,7 +14,7 @@ import { cliCommand, readCliProfile } from './cli.mjs'
 import { directionOf, isLanguage, LANGUAGES, normalizeLanguage, targetOf } from './language.mjs'
 import { keepsFences, splitMarkdown } from './markdown.mjs'
 import { profileStore, validEndpoint } from './profile-store.mjs'
-import { chatCompletion, PRESETS } from './openai.mjs'
+import { chatCompletion, PRESETS, validApiKey } from './openai.mjs'
 import { configDir, killTree, launch, launchCommands, shimRefusal, spawnHelper, tempDir } from './platform.mjs'
 import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './prompts.mjs'
 
@@ -133,10 +133,10 @@ let running // the answer being written: { id, controller }; Cancel aborts its c
 let mirrorQueue = Promise.resolve()
 // Whether Fast can run here for `target`: 'checking', 'ready', or 'disabled' with a reason and a fix.
 let fast = { state: 'checking' }
-let freeAuto = typeof stored.freeAuto === 'boolean' ? stored.freeAuto : stored.autoTranslate !== false
-let consentedSmartKey
-let mirrorNotice = ''
-let consentVersion = 0
+let policy = {
+  freeAuto: typeof stored.freeAuto === 'boolean' ? stored.freeAuto : stored.autoTranslate !== false,
+  consentedSmartKey: undefined, mirrorNotice: '', consentVersion: 0,
+}
 function mirrorRoute() {
   const target = targetOf(settings.language)
   if (isPassThrough(target, settings.style)) return { kind: 'free' }
@@ -154,16 +154,16 @@ const sameRoute = (a, b) => a?.kind === b.kind && a.token === b.token
 function syncMirrorPolicy(previous, choice) {
   const route = mirrorRoute()
   if (!sameRoute(previous, route)) {
-    consentVersion++
-    consentedSmartKey = undefined
-    mirrorNotice = route.kind !== 'paid' ? '' : 'Auto-mirror is off. Turn it on to use Claude quota or your API key.'
+    policy.consentVersion++
+    policy.consentedSmartKey = undefined
+    policy.mirrorNotice = route.kind !== 'paid' ? '' : 'Auto-mirror is off. Turn it on to use Claude quota or your API key.'
   } else if (typeof choice === 'boolean' && route.kind !== 'checking') {
-    consentVersion++
-    if (route.kind === 'free') freeAuto = choice
-    else consentedSmartKey = choice ? route.token : undefined
-    mirrorNotice = ''
+    policy.consentVersion++
+    if (route.kind === 'free') policy.freeAuto = choice
+    else policy.consentedSmartKey = choice ? route.token : undefined
+    policy.mirrorNotice = ''
   }
-  settings.autoTranslate = route.kind === 'free' ? freeAuto : route.kind === 'paid' && consentedSmartKey === route.token
+  settings.autoTranslate = route.kind === 'free' ? policy.freeAuto : route.kind === 'paid' && policy.consentedSmartKey === route.token
 }
 const jobs = new WeakMap()
 const translationCache = new WeakMap()
@@ -195,7 +195,7 @@ let fastCheck // the check in flight, if any
 
 // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
 const savePrefs = () => {
-  try { store.saveSettings({ ...settings, freeAuto, ...(cliNoticeShown && { cliNoticeShown }) }) }
+  try { store.saveSettings({ ...settings, freeAuto: policy.freeAuto, ...(cliNoticeShown && { cliNoticeShown }) }) }
   catch (err) { log(`prefs not saved: ${err.code ?? 'configuration error'}`); return false }
   return true
 }
@@ -237,7 +237,7 @@ const upsert = msg => {
 function preferences() {
   const target = targetOf(settings.language)
   return {
-    settings, target, fast, mirrorNotice,
+    settings, target, fast, mirrorNotice: policy.mirrorNotice,
     mirrorRoute: mirrorRoute(),
     smartRouteKey: smartRouteKey(),
     smartUsesCredit: !isPassThrough(target, settings.style),
@@ -430,7 +430,7 @@ async function ask({ question, isEnglish, scope, engine: id, revision, language,
     await answerInto(msg, id, target, async onChunk => {
       try {
         refreshProfiles()
-        if (!profiles[id] || profiles[id].revision !== revision) throw Error('The engine profile changed. Ask again to use its current settings.')
+        if (!profiles[id] || profiles[id].revision !== revision) throw Error('engineChanged')
         return await chatWith(id, { ...askRequest(id, scope, tutor, sideChat), onChunk, signal })
       } catch (err) {
         if (err.reason !== 'nothing-to-fork' || signal.aborted) throw err
@@ -504,7 +504,7 @@ function translate(block, isRetry = false, automatic = false) {
   const { smartEngine: id, language, style } = settings
   const target = targetOf(language)
   const isFast = !isRetry && settings.mirrorMode === 'fast' && mirrorRoute().kind !== 'paid'
-  const version = consentVersion
+  const version = policy.consentVersion
   const job = {}
   jobs.set(block, job)
   // A block whose session's mirror was reset is never translated, nor shown.
@@ -514,7 +514,7 @@ function translate(block, isRetry = false, automatic = false) {
   // Pass-through waits its turn too, so blocks appear in the session's order.
   mirrorQueue = mirrorQueue.then(async () => {
     refreshProfiles()
-    if (!isCurrent() || (automatic && (!clients.size || !settings.autoTranslate || version !== consentVersion || language !== settings.language))) return
+    if (!isCurrent() || (automatic && (!clients.size || !settings.autoTranslate || version !== policy.consentVersion || language !== settings.language))) return
     if (isPassThrough(target, style)) {
       const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: q.header, question: q.question, options: q.options.map(o => o.description) })) : block.text
       Object.assign(block, { translation, via: 'pass-through', error: undefined, isTranslating: false }, written(target, ''))
@@ -656,6 +656,8 @@ function launchUrl(base) {
   return `${base}/?code=${code}`
 }
 
+const matchesEngine = (shown, id) => shown?.id === id && shown.revision === profiles[id].revision
+
 let port = 0
 const server = createServer(async (req, res) => {
   // Defense against DNS rebinding: only our own address.
@@ -713,10 +715,11 @@ const server = createServer(async (req, res) => {
       } catch { return res.writeHead(503).end() }
     }
     case '/models': {
-      if (!validEndpoint(body.baseUrl) || (body.key !== undefined && typeof body.key !== 'string')) return res.writeHead(400).end()
+      if (!validEndpoint(body.baseUrl)) return res.writeHead(400).end()
       if (body.id !== undefined && typeof body.id !== 'string') return res.writeHead(400).end()
       const p = Object.hasOwn(profiles, body.id) ? profiles[body.id] : undefined
-      const key = body.key ?? (p && p.baseUrl === body.baseUrl && p.revision === body.revision ? p.key : undefined)
+      const key = body.key !== undefined ? body.key : (p && p.baseUrl === body.baseUrl && p.revision === body.revision ? p.key : undefined)
+      if (!validApiKey(key)) return res.writeHead(400).end()
       try {
         const upstream = await fetch(body.baseUrl.replace(/\/+$/, '') + '/models', {
           headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -738,12 +741,14 @@ const server = createServer(async (req, res) => {
       receiveMirror(body)
       break
     case '/translate':
+      if (body.keys?.length && !matchesEngine(body.engine, settings.smartEngine)) return res.writeHead(409).end()
       translateKeys(body)
       break
     case '/ask':
       if (typeof body.question === 'string' && body.question.trim()) {
         // The choices as they were when it was asked, even if they change while it waits.
         const { askEngine: engine, language, style } = settings
+        if (!matchesEngine(body.engine, engine)) return res.writeHead(409).end()
         const q = { question: body.question.trim(), isEnglish: body.isEnglish === true, scope: body.scope, engine, revision: profiles[engine].revision, language, style }
         askQueue = askQueue.then(() => ask(q)).catch(err => log(`ask failed: ${err}`))
       }
@@ -761,12 +766,12 @@ const server = createServer(async (req, res) => {
         send('settings', preferences())
         break
       }
-      const before = { settings: { ...settings }, fast, freeAuto, consentedSmartKey, consentVersion, mirrorNotice }
+      const before = { settings: { ...settings }, fast, policy: { ...policy } }
       applySettings(body)
       if (previousLanguage !== settings.language) fast = { state: 'checking' }
       syncMirrorPolicy(previous, body.mirrorRoute === undefined || sameRoute(body.mirrorRoute, previous) ? body.autoTranslate : undefined)
       if (!savePrefs()) {
-        ;({ settings, fast, freeAuto, consentedSmartKey, consentVersion, mirrorNotice } = before)
+        ;({ settings, fast, policy } = before)
         send('settings', preferences())
         return res.writeHead(503).end()
       }

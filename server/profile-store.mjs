@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { writePrivateFile } from './platform.mjs'
-import { PRESETS } from './openai.mjs'
+import { PRESETS, validApiKey } from './openai.mjs'
 
 function read(path) {
   try {
@@ -40,13 +40,47 @@ export function profileStore(dir) {
     return Object.fromEntries(Object.entries(settings.profiles ?? {}).filter(([, p]) => p?.type === 'openai-compatible').map(([id, p]) => {
       const record = own(secrets, id)
       const baseUrl = urlOf(p)
-      const key = typeof record === 'string' ? record : record && record.baseUrl === baseUrl ? record.key : undefined
+      const key = record && record.baseUrl === baseUrl ? record.key : undefined
       return [id, { type: p.type, label: p.label, baseUrl, model: p.model, contextCap: p.contextCap, revision: revisionOf(p), destinationVersion: p.destinationVersion, key }]
     }))
   }
+  // File edits bypass saveProfile. Bind legacy keys before use and retire keys for changed URLs.
+  function keyChanges(settings, secrets) {
+    const changes = []
+    for (const [id, record] of Object.entries(secrets)) {
+      const profile = own(settings.profiles, id)
+      if (profile?.type !== 'openai-compatible') continue
+      const baseUrl = urlOf(profile)
+      if (typeof record === 'string' && validEndpoint(baseUrl)) changes.push([id, { baseUrl, key: record }])
+      else if (record && typeof record === 'object' && record.baseUrl !== baseUrl) changes.push([id, null])
+    }
+    return changes
+  }
+  function load() {
+    const settings = read(prefs)
+    const secrets = read(keys)
+    if (keyChanges(settings, secrets).length) {
+      try {
+        return update(current => {
+          const records = read(keys)
+          const changes = keyChanges(current, records)
+          for (const [id, record] of changes) {
+            if (record) records[id] = record
+            else delete records[id]
+          }
+          if (changes.length) write(keys, records)
+          return profiles(current, records)
+        })
+      } catch (err) {
+        if (err.code !== 'EEXIST') throw err
+        // Another writer has the lock. Only already-bound, matching keys are usable.
+      }
+    }
+    return profiles(settings, secrets)
+  }
   return {
     settings: () => read(prefs),
-    profiles: () => profiles(read(prefs), read(keys)),
+    profiles: load,
     saveSettings: patch => update(settings => write(prefs, { ...settings, ...patch })),
     saveProfile(body, reserved) {
       const { id, label, baseUrl, model, key, revision } = body
@@ -54,7 +88,7 @@ export function profileStore(dir) {
         || (body.type !== undefined && body.type !== 'openai-compatible')
         || typeof id !== 'string' || !id || id in Object.prototype || reserved.has(id)
         || typeof label !== 'string' || !label.trim() || !validEndpoint(baseUrl)
-        || typeof model !== 'string' || !model.trim() || (key !== undefined && (typeof key !== 'string' || /[^\x20-\x7e]/.test(key)))) return 400
+        || typeof model !== 'string' || !model.trim() || !validApiKey(key)) return 400
       return update(settings => {
         if (Object.hasOwn(settings.cliProfiles ?? {}, id)) return 400
         const current = own(settings.profiles, id)

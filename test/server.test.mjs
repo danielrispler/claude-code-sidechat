@@ -72,15 +72,26 @@ async function browserHeaders(s) {
 }
 
 async function post(s, path, body) {
+  if (!('engine' in body) && (path === '/ask' || path === '/translate')) {
+    const state = await snapshotOf(s)
+    const id = state.settings[path === '/ask' ? 'askEngine' : 'smartEngine']
+    body = { ...body, engine: { id, revision: state.engines.find(e => e.id === id)?.revision } }
+  }
   return fetch(s.url + path, { method: 'POST', headers: await browserHeaders(s), body: JSON.stringify(body) })
 }
 
 // The first event a new window gets: the server's snapshot.
 async function snapshotOf(s) {
   const reader = (await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })).body.getReader()
-  const { value } = await reader.read()
+  const decoder = new TextDecoder()
+  let frame = ''
+  while (!frame.includes('\n\n')) {
+    const { value, done } = await reader.read()
+    if (done) throw Error('Stream closed before snapshot')
+    frame += decoder.decode(value, { stream: true })
+  }
   await reader.cancel()
-  return JSON.parse(new TextDecoder().decode(value).split('\n\n')[0].split('data: ')[1])
+  return JSON.parse(frame.split('\n\n')[0].slice('event: snapshot\ndata: '.length))
 }
 
 // Opens the window's event stream; `find(check)` resolves the first chat message
@@ -1491,5 +1502,40 @@ test('a failed settings write preserves the current language and paid consent', 
     assert.equal(snapshot.settings.language, 'he')
     assert.equal(snapshot.settings.autoTranslate, true)
     assert.deepEqual(snapshot.mirrorRoute, route)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a legacy key is bound on first load and removed after a file-based destination edit', async () => {
+  const s = await start({ settings: { askEngine: 'test' } })
+  try {
+    const engine = async () => (await snapshotOf(s)).engines.find(e => e.id === 'test')
+    assert.equal((await engine()).hasKey, true)
+    const file = join(s.tmp, 'config', 'settings.json')
+    const config = JSON.parse(readFileSync(file, 'utf8'))
+    config.profiles.test.baseUrl += '/changed'
+    writeFileSync(file, JSON.stringify(config))
+    assert.equal((await engine()).hasKey, false)
+    assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(s.tmp, 'config', 'keys.json'), 'utf8')), 'test'), false)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('Ask and manual Translate reject the profile revision shown before another session edited it', async () => {
+  const s = await start({ settings: { askEngine: 'test', smartEngine: 'test' } })
+  const editor = await start({ tmp: s.tmp })
+  try {
+    const old = (await snapshotOf(s)).engines.find(e => e.id === 'test')
+    const engine = { id: old.id, revision: old.revision }
+    assert.equal((await post(editor, '/profiles', { ...engine, baseUrl: api.url + '/changed', label: 'Updated', model: 'next' })).status, 204)
+    for (const [path, body] of [['/ask', { question: 'hello' }], ['/translate', { keys: ['block'] }]]) {
+      assert.equal((await post(s, path, { ...body, engine })).status, 409, path)
+    }
+    assert.equal((await snapshotOf(s)).chat.length, 0)
+  } finally { s.parent.kill('SIGKILL'); editor.parent.kill('SIGKILL') }
+})
+
+test('model listing rejects invalid keys before contacting the provider', async () => {
+  const s = await start()
+  try {
+    assert.equal((await post(s, '/models', { baseUrl: api.url, key: 'invalid\nkey' })).status, 400)
   } finally { s.parent.kill('SIGKILL') }
 })

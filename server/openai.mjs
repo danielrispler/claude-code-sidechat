@@ -8,14 +8,16 @@ export const PRESETS = {
   ollama: 'http://localhost:11434/v1', // keyless
 }
 
+// Invalid header errors can quote the Authorization value, so validate before fetch.
+export const validApiKey = key => key === undefined || (typeof key === 'string' && !/[^\x20-\x7e]/.test(key))
+
 // Streams one answer, calling onChunk with each piece of text; aborting `signal`
 // ends the request at once. Resolves { text, tokens? }; tokens stay undefined
 // when the provider reports no usage.
 export async function chatCompletion({ baseUrl, model, key, system, messages, onChunk, signal, timeoutMs }) {
   if (!baseUrl) throw new Error('the profile has no base URL')
   if (!model) throw new Error('the profile has no model id')
-  // Header validation errors can quote the entire Authorization value.
-  if (key && (typeof key !== 'string' || /[^\x20-\x7e]/.test(key))) throw new Error('Invalid API key')
+  if (!validApiKey(key)) throw new Error('Invalid API key')
   const body = {
     model,
     stream: true,
