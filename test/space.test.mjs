@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { labelSpaces, lookupSpace, sessionLabels } from '../server/space.mjs'
 
-const root = () => realpathSync(mkdtempSync(join(tmpdir(), 'sidechat-space-')))
+const root = () => realpathSync.native(mkdtempSync(join(tmpdir(), 'sidechat-space-')))
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' }).trim()
 const repoAt = (dir, branch = 'main') => {
   mkdirSync(dir, { recursive: true })
