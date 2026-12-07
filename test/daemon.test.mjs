@@ -43,9 +43,11 @@ test('the Windows branch creates the bootstrap credential once and reads the sam
 test('two spellings of one runtime folder reach one endpoint, as a Windows 8.3 short path and its long path must', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'sc-'))
   mkdirSync(join(tmp, 'long-folder-name'))
-  symlinkSync(join(tmp, 'long-folder-name'), join(tmp, 'LONG-F~1'), 'dir')
+  // A junction stands in for the alias: no privilege needed on Windows, where
+  // LONG-F~1 itself is already the folder's real 8.3 name; POSIX ignores the type.
+  symlinkSync(join(tmp, 'long-folder-name'), join(tmp, 'alias'), 'junction')
   const long = paths(join(tmp, 'long-folder-name', 'run'), { platform: 'win32' })
-  const short = paths(join(tmp, 'LONG-F~1', 'run'), { platform: 'win32' })
+  const short = paths(join(tmp, 'alias', 'run'), { platform: 'win32' })
   assert.equal(short.endpoint.path, long.endpoint.path)
   assert.equal(short.runtime, long.runtime)
 })
@@ -167,7 +169,7 @@ test('startup gives up after a bounded number of failed candidates, saying where
     const a = await t.start({ SIDECHAT_DAEMON: join(here, 'stub-daemon.mjs'), STUB_DAEMON_MODE: 'crash', STUB_DAEMON_LOG: log })
     assert.equal(a.result?.type, 'failed', JSON.stringify(a.lines))
     assert.equal(a.result.reason, 'unavailable')
-    assert.ok(a.result.message.includes(join(t.runtime, 'daemon.log')), a.result.message)
+    assert.ok(a.result.message.includes(paths(t.runtime).log), a.result.message)
     assert.equal(startsOf(log).length, 3, 'three candidates, no more')
   } finally { t.cleanup() }
 })
