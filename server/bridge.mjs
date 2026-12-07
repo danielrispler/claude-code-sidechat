@@ -12,13 +12,13 @@ import { runtimeDir, startDetached } from './platform.mjs'
 
 const PING_MS = 2000
 const DAEMON = process.env.SIDECHAT_DAEMON ?? join(dirname(fileURLToPath(import.meta.url)), 'daemon.mjs')
-const p = paths(process.env.SIDECHAT_RUNTIME ?? runtimeDir())
 const say = (m, then) => process.stdout.write(`${JSON.stringify(m)}\n`, then)
 
 process.stdout.on('error', () => process.exit(0))
 setInterval(() => say({ type: 'ping' }), PING_MS)
 
 try {
+  const p = paths(process.env.SIDECHAT_RUNTIME ?? runtimeDir())
   const { socket, welcome, candidate } = await discover(p, {
     // Run from the private folder, so the daemon holds no project directory open.
     startCandidate: () => startDetached(process.execPath, [DAEMON], { cwd: p.runtime }),
