@@ -94,3 +94,9 @@ export async function openWindow(url, cookie) {
   const tab = id => frames().filter(f => f.data?.tab === id).map(f => ({ event: f.event, data: f.data.data }))
   return { frames, tab, raw: () => text, snapshot: id => tab(id).filter(f => f.event === 'snapshot').at(-1)?.data, close: () => reader.cancel() }
 }
+
+export const waitFor = async (check, ms = 8000) => {
+  const end = Date.now() + ms
+  while (Date.now() < end) { if (await check()) return true; await new Promise(r => setTimeout(r, 50)) }
+  return false
+}
