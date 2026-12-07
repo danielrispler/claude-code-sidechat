@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/server.test.mjs test/outside-review.test.mjs test/ui.test.mjs test/investigate-smoke.test.mjs"
+    "test": "node --test test/server.test.mjs test/daemon.test.mjs test/outside-review.test.mjs test/ui.test.mjs test/investigate-smoke.test.mjs"
   },
   "devDependencies": {
     "happy-dom": "^21.0.4"

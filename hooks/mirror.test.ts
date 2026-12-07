@@ -8,6 +8,7 @@ function fakeServer(on: On, opts: { session?: () => string; rows?: () => unknown
   let release = () => {}
   const held = new Promise<void>(r => { release = r })
   on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('env.get', () => ({ value: undefined })) // no daemon probe
   on('session.id', () => ({ value: opts.session?.() ?? 's1' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.messages', () => ({ value: (opts.rows?.() ?? []) as never }))

@@ -210,10 +210,74 @@ function startServer($: EngineInterface, cwd: string): Promise<Server | undefine
   return starting
 }
 
+// The gated daemon probe (#48; run in real terminals by #49). With
+// SIDECHAT_DAEMON_PROBE=1 a bare /sidechat attaches this terminal to the shared
+// daemon through the production bridge (server/bridge.mjs) instead of opening
+// the v1 window, and shows what a person checks by hand: which daemon, and the
+// session id and cwd the mod reads now and read at each start and end. It
+// makes no model call and posts nothing.
+type BridgeLine = { type?: string; role?: string; pid?: number; generation?: string; message?: string }
+let bridge: Promise<BridgeLine | undefined> | undefined
+const observed: string[] = []
+const isProbing = async ($: EngineInterface) => (await $.env.get('SIDECHAT_DAEMON_PROBE')) === '1'
+
+async function observe($: EngineInterface, what: string) {
+  if (!(await isProbing($))) return
+  const [id, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+  observed.push(`${what}; read ${id}, cwd ${cwd}`)
+}
+
+// Starts the bridge once; resolves with its attached or failed line, or undefined.
+function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
+  if (bridge) return bridge
+  bridge = new Promise(resolve => {
+    void $.clock.sleep(READY_TIMEOUT_MS).then(() => resolve(undefined))
+    void (async () => {
+      const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/server/bridge.mjs`] })
+      let buffer = ''
+      try {
+        // The loop lives as long as the bridge: leaving it ends the attachment.
+        for await (const piece of child) {
+          if (!('stream' in piece) || piece.stream !== 'stdout') continue
+          buffer += piece.text
+          let nl: number
+          while ((nl = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, nl)
+            buffer = buffer.slice(nl + 1)
+            let m: BridgeLine
+            try { m = JSON.parse(line) } catch { continue }
+            if (m.type === 'attached' || m.type === 'failed') resolve(m)
+            if (m.type === 'daemon-lost') observed.push('the daemon went away')
+          }
+        }
+      } catch (err) {
+        $.ui.log(`sidechat: bridge stream failed: ${err}`, { to: 'debug' })
+      } finally {
+        bridge = undefined
+        resolve(undefined)
+      }
+    })()
+  })
+  return bridge
+}
+
+async function probeDaemon($: EngineInterface) {
+  const m = await startBridge($)
+  if (!m) return shown('sidechat probe: the bridge did not attach (is `node` on PATH?).')
+  if (m.type === 'failed') return shown(`sidechat probe: ${m.message}`)
+  const [id, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+  return shown([
+    `sidechat probe: ${m.role} daemon ${m.pid} (generation ${m.generation}).`,
+    `now: session ${id}, cwd ${cwd}`,
+    ...observed.map(o => `- ${o}`),
+  ].join('\n'))
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({ name: 'sidechat', description: 'Open the side window for this session', argumentHint: '[new]' })
+    await observe($, 'session.start')
     return started
   })
 
@@ -236,6 +300,7 @@ export const register: Register = on => {
       await post($, '/reset', {})
       return shown(server ? 'sidechat: new side chat.' : 'sidechat: no window yet; run /sidechat.')
     }
+    if (await isProbing($)) return probeDaemon($)
     const ready = await startServer($, await $.session.cwd())
     if (!ready) return shown('sidechat: the server did not start (is `node` on PATH?).')
     await pushTranscript($)
@@ -258,6 +323,7 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    await observe($, `session.end ${e.reason}: ending ${e.sessionId}`)
     // A /clear or an in-place resume goes on under a new session id: the
     // server stays, and learns the new id with the next mirror push.
     if (e.reason !== 'clear' && e.reason !== 'resume') await post($, '/shutdown', {}).catch(() => undefined)

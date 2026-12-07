@@ -3,6 +3,7 @@ import { expect, test } from 'claude-code/testing'
 test('/sidechat [new] is the one command, and its answers never reach the main session', async ($, on) => {
   const registered: { name: string; argumentHint?: string }[] = []
   let spawns = 0
+  on('env.get', () => ({ value: undefined })) // no daemon probe
   on('command.register', (_, e) => {
     registered.push({ name: e.name, argumentHint: e.argumentHint })
     return { value: { command: e.name } }
@@ -36,6 +37,7 @@ for (const failure of [{ reason: 'nothing-to-fork' }, { reason: 'empty-reply', u
     let report!: (body: unknown) => void
     const result = new Promise<unknown>(resolve => { report = resolve })
     on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('env.get', () => ({ value: undefined })) // no daemon probe
     on('session.id', () => ({ value: 'test-session' }))
     on('session.cwd', () => ({ value: '/repo' }))
     on('session.messages', () => ({ value: [] }))
@@ -64,6 +66,7 @@ test('/sidechat with a window already connected prints where it is and launches 
   const runs: string[][] = []
   const posted: string[] = []
   on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('env.get', () => ({ value: undefined })) // no daemon probe
   on('session.id', () => ({ value: 'test-session' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.messages', () => ({ value: [] }))

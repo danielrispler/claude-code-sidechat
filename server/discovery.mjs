@@ -1,0 +1,221 @@
+// Finding the user's one Sidechat daemon, or starting it (SPEC #19: Discovery
+// and startup races). Candidates compete to bind one control endpoint inside
+// an owner-private folder; binding elects the owner. Both sides prove they
+// hold the folder's bootstrap credential before anything else is sent, so a
+// foreign or incompatible peer never sees session data. The credential lives
+// only in that file: never in a URL, a log line or a command argument.
+
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import net from 'node:net'
+import { join } from 'node:path'
+import { controlEndpoint, killTree, privacyProblem } from './platform.mjs'
+
+export const PROTOCOL = 1
+const MAX_LINE = 16 * 1024
+const HANDSHAKE_MS = 2000
+const LOCK_WAIT_MS = 5000
+const LOCK_STALE_MS = 10_000 // a holder needs well under this: one bind and one identity check
+const READY_MS = 5000
+const ATTEMPTS = 3
+
+export class DiscoveryError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+  }
+}
+
+export const paths = runtime => ({
+  runtime,
+  lock: join(runtime, 'startup.lock'),
+  bootstrap: join(runtime, 'bootstrap'),
+  log: join(runtime, 'daemon.log'),
+  endpoint: controlEndpoint(runtime),
+})
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+const alive = pid => { try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' } }
+export const hmac = (secret, ...parts) => createHmac('sha256', secret).update(parts.join('\n')).digest('hex')
+export const sameProof = (given, expected) =>
+  typeof given === 'string' && given.length === expected.length && timingSafeEqual(Buffer.from(given), Buffer.from(expected))
+
+// The user's bootstrap credential, created once. Every contender reads the same
+// one: written whole to a temp file, then linked into place only if absent.
+export function bootstrapSecret(p) {
+  mkdirSync(p.runtime, { recursive: true, mode: 0o700 })
+  const folder = privacyProblem(p.runtime, 'folder')
+  if (folder) throw new DiscoveryError('private', `sidechat: ${p.runtime} ${folder}. It must be a folder only you can use (mode 700); remove it and run /sidechat again.`)
+  for (;;) {
+    let problem
+    try { problem = privacyProblem(p.bootstrap, 'file') } catch (err) {
+      if (err.code !== 'ENOENT') throw err
+      createOnce(p.bootstrap, randomBytes(32).toString('hex'))
+      continue
+    }
+    const text = problem ? '' : readFileSync(p.bootstrap, 'utf8')
+    if (problem || !/^[0-9a-f]{64}$/.test(text)) {
+      throw new DiscoveryError('private', `sidechat: ${p.bootstrap} ${problem ?? 'is not a sidechat credential'}. Delete it and run /sidechat again.`)
+    }
+    return text
+  }
+}
+
+function createOnce(path, text) {
+  const tmp = `${path}.${randomBytes(8).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 })
+    linkSync(tmp, path)
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err
+  } finally { rmSync(tmp, { force: true }) }
+}
+
+// Runs `fn` holding the user's startup lock: every bind and every stale
+// endpoint removal happens under it, so a recheck can't go stale before the
+// removal it allows. A lock whose holder died, or held far too long, is broken.
+export async function withStartupLock(p, fn) {
+  const mine = `${process.pid} ${randomBytes(8).toString('hex')}`
+  const end = Date.now() + LOCK_WAIT_MS
+  for (;;) {
+    try {
+      writeFileSync(p.lock, mine, { flag: 'wx', mode: 0o600 })
+      break
+    } catch (err) { if (err.code !== 'EEXIST') throw err }
+    breakIfStale(p.lock)
+    if (Date.now() > end) throw new DiscoveryError('unavailable', `sidechat: another start still holds ${p.lock}; run /sidechat again.`)
+    await sleep(25)
+  }
+  try { return await fn() } finally {
+    try { if (readFileSync(p.lock, 'utf8') === mine) rmSync(p.lock) } catch {}
+  }
+}
+
+function breakIfStale(lock) {
+  let text, age
+  try {
+    age = Date.now() - statSync(lock).mtimeMs
+    text = readFileSync(lock, 'utf8')
+  } catch { return }
+  // An empty or partial lock is a holder still writing it: only age breaks it.
+  const pid = Number(text.split(' ')[0])
+  const isDead = Number.isInteger(pid) && pid > 0 && !alive(pid)
+  if (!isDead && age < LOCK_STALE_MS) return
+  // Renamed away, so of two contenders breaking it only one gets it; a fresh
+  // lock taken in between by mistake goes back.
+  const away = `${lock}.${randomBytes(8).toString('hex')}.stale`
+  try { renameSync(lock, away) } catch { return }
+  try { if (readFileSync(away, 'utf8') !== text) linkSync(away, lock) } catch {} finally { rmSync(away, { force: true }) }
+}
+
+// Reads newline-delimited JSON; a peer that sends anything else, or an
+// overlong line, is dropped.
+export function readLines(socket, onLine) {
+  let buffer = ''
+  socket.setEncoding('utf8')
+  socket.on('data', d => {
+    buffer += d
+    let nl
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, nl)
+      buffer = buffer.slice(nl + 1)
+      let m
+      try { m = JSON.parse(line) } catch { socket.destroy(); return }
+      onLine(m)
+      if (socket.destroyed) return
+    }
+    if (buffer.length > MAX_LINE) socket.destroy()
+  })
+}
+export const sendLine = (socket, m) => socket.write(`${JSON.stringify(m)}\n`)
+
+// Connects and checks the peer proves it holds the credential. With `attach`,
+// proves this side too and resolves { socket, welcome }; without, it only
+// identifies the owner and hangs up. Rejects with a DiscoveryError: absent,
+// foreign, incompatible, draining, closed or timeout.
+export function handshake(endpoint, secret, { attach = true, timeoutMs = HANDSHAKE_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    const nonce = randomBytes(16).toString('hex')
+    const socket = net.connect(endpoint.path)
+    let step = 'hello'
+    const fail = (code, message) => {
+      if (step === 'done') return
+      step = 'done'
+      socket.destroy()
+      reject(new DiscoveryError(code, message))
+    }
+    const timer = setTimeout(() => fail('timeout', 'sidechat: its background process did not answer.'), timeoutMs)
+    socket.on('connect', () => sendLine(socket, { type: 'hello', protocol: PROTOCOL, nonce }))
+    socket.on('error', err => fail(err.code === 'EACCES' || err.code === 'EPERM' ? 'foreign' : 'absent', foreign(endpoint)))
+    socket.on('close', () => fail('closed', 'sidechat: its background process hung up.'))
+    readLines(socket, m => {
+      if (step === 'hello') {
+        if (m?.type !== 'hello' || typeof m.nonce !== 'string' || !sameProof(m.proof, hmac(secret, 'daemon', m.protocol, m.state, nonce, m.nonce))) return fail('foreign', foreign(endpoint))
+        if (m.protocol !== PROTOCOL) {
+          return fail('incompatible', `sidechat: another Sidechat version (protocol ${m.protocol}, this one ${PROTOCOL}) is running. Close its terminals, or update the plugin there, then run /sidechat again.`)
+        }
+        if (m.state !== 'serving') return fail('draining', 'sidechat: its background process is shutting down.')
+        if (!attach) {
+          clearTimeout(timer)
+          step = 'done'
+          socket.destroy()
+          return resolve({ welcome: m })
+        }
+        step = 'attach'
+        return sendLine(socket, { type: 'attach', proof: hmac(secret, 'client', m.nonce, nonce), pid: process.pid })
+      }
+      if (step === 'attach') {
+        if (m?.type !== 'attached') return fail('foreign', foreign(endpoint))
+        clearTimeout(timer)
+        step = 'done'
+        socket.removeAllListeners('close')
+        socket.removeAllListeners('error')
+        socket.on('error', () => {})
+        resolve({ socket, welcome: m })
+      }
+    })
+  })
+}
+
+const foreign = endpoint =>
+  `sidechat: something that is not your Sidechat holds ${endpoint.path}. Nothing was sent to it. Stop that process, then run /sidechat again.`
+
+// Attaches to the running daemon, or starts candidates until one is elected:
+// at most ATTEMPTS, each waiting at most READY_MS. A candidate that never got
+// ready is killed. Resolves { socket, welcome, candidate? }.
+export async function discover(p, { startCandidate }) {
+  const secret = bootstrapSecret(p)
+  let candidate
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    try { return { ...await handshake(p.endpoint, secret), candidate } } catch (err) {
+      if (err.code === 'foreign' || err.code === 'incompatible') throw err
+    }
+    candidate = started(startCandidate())
+    const connection = await whenReady(p, secret, candidate)
+    if (connection) return { ...connection, candidate }
+    if (candidate.exit === undefined) await killTree(candidate.child)
+  }
+  throw new DiscoveryError('unavailable', `sidechat: its background process did not start after ${ATTEMPTS} tries; see ${p.log}.`)
+}
+
+function started(child) {
+  const candidate = { child, pid: child.pid, exit: undefined }
+  child.on('exit', code => { candidate.exit = code ?? 1 })
+  child.on('error', () => { candidate.exit ??= 1 })
+  return candidate
+}
+
+// Polls for the elected daemon, ours or a rival's; undefined once the
+// candidate has exited with nobody answering, or the wait is over.
+async function whenReady(p, secret, candidate) {
+  const end = Date.now() + READY_MS
+  while (Date.now() < end) {
+    const exited = candidate.exit !== undefined
+    try { return await handshake(p.endpoint, secret) } catch (err) {
+      if (err.code === 'foreign' || err.code === 'incompatible') throw err
+    }
+    if (exited) return undefined
+    await sleep(50)
+  }
+  return undefined
+}
