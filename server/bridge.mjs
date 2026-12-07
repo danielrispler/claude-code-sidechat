@@ -19,7 +19,6 @@ import { runtimeDir, startDetached } from './platform.mjs'
 const PING_MS = 2000
 const RETRY_MS = 500
 const DAEMON = process.env.SIDECHAT_DAEMON ?? join(dirname(fileURLToPath(import.meta.url)), 'daemon.mjs')
-const p = paths(process.env.SIDECHAT_RUNTIME ?? runtimeDir())
 const arg = name => {
   const i = process.argv.indexOf(`--${name}`)
   return i > 0 ? process.argv[i + 1] : undefined
@@ -48,6 +47,7 @@ async function relay({ url, token }) {
 }
 
 try {
+  const p = paths(process.env.SIDECHAT_RUNTIME ?? runtimeDir())
   const { socket, welcome, candidate } = await discover(p, {
     // Run from the private folder, so the daemon holds no project directory open.
     startCandidate: () => startDetached(process.execPath, [DAEMON], { cwd: p.runtime }),

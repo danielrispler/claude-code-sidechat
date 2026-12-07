@@ -2,7 +2,8 @@
 // startup races), through the production bridge and daemon with killable parents.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { createHmac } from 'node:crypto'
 import net from 'node:net'
 import { join } from 'node:path'
@@ -11,6 +12,7 @@ import test from 'node:test'
 import { PROTOCOL } from '../server/discovery.mjs'
 import { controlEndpoint, launch, launchCommands, runtimeDir } from '../server/platform.mjs'
 import { terminals } from './clients.mjs'
+import { bootstrapSecret, paths } from '../server/discovery.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 
@@ -29,6 +31,24 @@ test('the control endpoint is a socket in the private folder, or a named pipe de
   assert.equal(mine.isFile, false)
   assert.deepEqual(controlEndpoint('c:\\users\\ME\\appdata\\local\\sidechat\\run', { platform: 'win32' }), mine, 'Windows paths compare without case')
   assert.notEqual(controlEndpoint('C:\\Users\\you\\AppData\\Local\\sidechat\\run', { platform: 'win32' }).path, mine.path, 'another user gets another pipe')
+})
+
+test('the Windows branch creates the bootstrap credential once and reads the same one back', () => {
+  const p = paths(join(mkdtempSync(join(tmpdir(), 'sc-')), 'run'), { platform: 'win32' })
+  let secret
+  assert.doesNotThrow(() => { secret = bootstrapSecret(p) })
+  assert.match(secret, /^[0-9a-f]{64}$/)
+  assert.equal(bootstrapSecret(p), secret)
+})
+
+test('two spellings of one runtime folder reach one endpoint, as a Windows 8.3 short path and its long path must', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'sc-'))
+  mkdirSync(join(tmp, 'long-folder-name'))
+  symlinkSync(join(tmp, 'long-folder-name'), join(tmp, 'LONG-F~1'), 'dir')
+  const long = paths(join(tmp, 'long-folder-name', 'run'), { platform: 'win32' })
+  const short = paths(join(tmp, 'LONG-F~1', 'run'), { platform: 'win32' })
+  assert.equal(short.endpoint.path, long.endpoint.path)
+  assert.equal(short.runtime, long.runtime)
 })
 
 const isAlive = pid => { try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' } }
@@ -174,7 +194,7 @@ async function squatter(t, reply) {
       buf = buf.slice(buf.lastIndexOf('\n') + 1)
     })
   })
-  await new Promise(r => server.listen(controlEndpoint(t.runtime).path, r))
+  await new Promise(r => server.listen(paths(t.runtime).endpoint.path, r))
   return { received, close: () => server.close() }
 }
 const proof = (secret, ...parts) => createHmac('sha256', secret).update(parts.join('\n')).digest('hex')
@@ -210,7 +230,7 @@ test('the daemon answers a peer without the owner proof with nothing and does no
     assert.equal(a.result?.type, 'attached')
     const lines = await new Promise(resolve => {
       const got = []
-      const socket = net.connect(controlEndpoint(t.runtime).path)
+      const socket = net.connect(paths(t.runtime).endpoint.path)
       let buf = ''
       socket.on('connect', () => socket.write(`${JSON.stringify({ type: 'hello', protocol: PROTOCOL, nonce: 'abc' })}\n`))
       socket.on('data', d => {
@@ -303,7 +323,7 @@ test('an attach that lands while the daemon drains is refused, and the next star
     const a = await t.start()
     assert.equal(a.result?.type, 'attached')
     const secret = readFileSync(join(t.runtime, 'bootstrap'), 'utf8')
-    const socket = net.connect(controlEndpoint(t.runtime).path)
+    const socket = net.connect(paths(t.runtime).endpoint.path)
     const got = []
     let buf = ''
     let hello
