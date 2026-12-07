@@ -4,13 +4,14 @@
 
 import { execFile } from 'node:child_process'
 import { realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, resolve } from 'node:path'
 
 const git = (cwd, args, env) => new Promise(done =>
   execFile('git', args, { cwd, env: { ...process.env, ...env }, timeout: 5000, windowsHide: true },
     (err, out) => done(err ? undefined : out.trim())))
 
-const canonical = path => { try { return realpathSync(path) } catch { return resolve(path) } }
+// `native` expands Windows 8.3 short names (RUNNER~1), which the JS realpath leaves alone.
+const canonical = path => { try { return realpathSync.native(path) } catch { return resolve(path) } }
 
 // { id, label, path, branch } for a starting folder. `id` is the canonical Git common
 // directory (so linked worktrees share it) or the canonical folder outside Git; `label`
@@ -31,7 +32,7 @@ export async function lookupSpace(cwd, { env } = {}) {
 
 // Display labels, in order. Identical labels gain the fewest parent folders that tell them apart.
 export function labelSpaces(spaces) {
-  const parents = spaces.map(s => dirname(s.path).split(sep).filter(Boolean))
+  const parents = spaces.map(s => dirname(s.path).split(/[\\/]/).filter(Boolean))
   return spaces.map((space, i) => {
     const peers = spaces.map((_, j) => j).filter(j => j !== i && spaces[j].label === space.label && spaces[j].id !== space.id)
     if (!peers.length) return space.label
