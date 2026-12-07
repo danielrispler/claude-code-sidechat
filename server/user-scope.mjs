@@ -2,6 +2,7 @@
 // protected keys, the saved defaults and the once-only CLI notice, all kept in
 // the user's config folder. Session data never lives here.
 
+import { createHash, randomBytes } from 'node:crypto'
 import { readCliProfile } from './cli.mjs'
 import { validEndpoint } from './profile-store.mjs'
 import { validApiKey } from './openai.mjs'
@@ -50,7 +51,12 @@ export function createUserScope({ store, stored, log }) {
     isConfigured: p.type !== 'openai-compatible' || (validEndpoint(p.baseUrl) && typeof p.model === 'string' && !!p.model.trim() && validApiKey(p.key)),
     isAskOnly: p.type === 'cli', // a CLI engine never mirrors
   }))
-  let catalog = JSON.stringify(engines())
+  // Which key each engine holds, as a hash salted with a secret only this daemon
+  // knows: replacing or removing a key changes it, even with the catalog unchanged.
+  const salt = randomBytes(32)
+  const credentialOf = id => createHash('sha256').update(salt).update(JSON.stringify(profiles[id]?.key ?? null)).digest('hex')
+  const fingerprint = () => JSON.stringify([engines(), Object.keys(profiles).map(credentialOf)])
+  let catalog = fingerprint()
   const watchers = new Set()
   // Set once the CLI engine's responsibility notice has been shown; the window can't set it.
   let cliNoticeShown = stored.cliNoticeShown === true
@@ -60,11 +66,12 @@ export function createUserScope({ store, stored, log }) {
     profiles,
     reserved: () => new Set([...BUILT_IN, ...Object.keys(cliProfiles)]),
     engines,
-    // Rereads the profiles and tells each watcher when the engines the window lists changed.
-    // Throws when the config cannot be read.
+    credentialOf,
+    // Rereads the profiles and tells each watcher when the engines the window
+    // lists, or their keys, changed. Throws when the config cannot be read.
     refresh() {
       loadProfiles()
-      const next = JSON.stringify(engines())
+      const next = fingerprint()
       if (next === catalog) return
       catalog = next
       for (const fn of [...watchers]) fn()

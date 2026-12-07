@@ -158,10 +158,14 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     }
     return { kind: 'paid', token: smartRouteKey() }
   }
-  function smartRouteKey() {
+  // What a Smart translation depends on: the engine's destination and the reader's choices.
+  function smartRoute() {
     const profile = profiles[settings.smartEngine]
-    return createHash('sha256').update(JSON.stringify([settings.smartEngine, profile.baseUrl, profile.model, profile.destinationVersion, settings.language, settings.style])).digest('hex')
+    return [settings.smartEngine, profile.baseUrl, profile.model, profile.destinationVersion, settings.language, settings.style]
   }
+  // What paid consent is given for: the route and the key it spends with, so
+  // replacing or removing the key withdraws consent (a translation stays valid).
+  const smartRouteKey = () => createHash('sha256').update(JSON.stringify([...smartRoute(), user.credentialOf(settings.smartEngine)])).digest('hex')
   // `previous` is the route consent was last given for: the route as it was before this change.
   function syncMirrorPolicy(previous, choice) {
     const route = mirrorRoute()
@@ -179,7 +183,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     settings.autoTranslate = route.kind === 'free' ? policy.freeAuto : route.kind === 'paid' && policy.consentedSmartKey === route.token
   }
   function selectTranslations() {
-    const key = JSON.stringify([smartRouteKey(), settings.mirrorMode, mirrorRoute().kind === 'paid'])
+    const key = JSON.stringify([smartRoute(), settings.mirrorMode, mirrorRoute().kind === 'paid'])
     if (key === activeTranslationKey) return
     for (const block of mirror.blocks) {
       if (block.translation === undefined && !block.error && !block.isTranslating && !translationCache.has(block)) continue
@@ -398,7 +402,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
           ],
         }
 
-  function queueAsk({ question, isEnglish, scope, engine: id, revision, language, style, quote }) {
+  function queueAsk({ question, isEnglish, scope, engine: id, revision, credential, language, style, quote }) {
     const target = targetOf(language)
     const tutor = tutorPrompt(target, style)
     const start = threadStart
@@ -438,7 +442,8 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
           }
           try {
             user.refresh()
-            if (!profiles[id] || profiles[id].revision !== revision) throw Error('engineChanged')
+            // A profile edit or a new key since it was asked: retried only on purpose.
+            if (!profiles[id] || profiles[id].revision !== revision || user.credentialOf(id) !== credential) throw Error('engineChanged')
             return await chatWith(id, { ...askRequest(id, scope, tutor, sideChat), onChunk, signal })
           } catch (err) {
             if (err.reason !== 'nothing-to-fork' || signal.aborted) throw err
@@ -493,6 +498,8 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     const target = targetOf(language)
     const isFast = !isRetry && settings.mirrorMode === 'fast' && mirrorRoute().kind !== 'paid'
     const version = policy.consentVersion
+    // The engine as it was when queued: a profile edit or a new key since then refuses the call.
+    const engine = JSON.stringify([profiles[id]?.revision, user.credentialOf(id)])
     const job = {}
     jobs.set(block, job)
     // A block whose session's mirror was reset is never translated, nor shown.
@@ -514,6 +521,10 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
         // A language change during a check chains another; wait for the last.
         while (fastCheck) await fastCheck
         if (fast.state === 'ready' && fast.target === target.code && isCurrent()) await translateFast(block, target, isCurrent)
+        return
+      }
+      if (engine !== JSON.stringify([profiles[id]?.revision, user.credentialOf(id)])) {
+        Object.assign(block, { error: 'engineChanged', via: 'smart' })
         return
       }
       if (block.kind === 'ask') { await translateCard(block, id, target, style, isCurrent); return }
@@ -681,7 +692,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
       // The choices as they were when it was asked, even if they change while it waits.
       const { askEngine: engine, language, style } = settings
       if (!matchesEngine(body.engine, engine)) return 409
-      queueAsk({ question: body.question.trim(), isEnglish: body.isEnglish === true, scope: body.scope, engine, revision: profiles[engine].revision, language, style })
+      queueAsk({ question: body.question.trim(), isEnglish: body.isEnglish === true, scope: body.scope, engine, revision: profiles[engine].revision, credential: user.credentialOf(engine), language, style })
     },
     // Only the answer the window means: a click that lands after it finished cancels nothing.
     cancel(body) {

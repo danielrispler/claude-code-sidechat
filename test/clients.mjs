@@ -68,3 +68,29 @@ export function startClient(env, args = []) {
     setTimeout(() => resolve(client), 10_000).unref()
   })
 }
+
+// ---- talking to a joined terminal's window server --------------------------
+// `c` is a client with its `attached` result.
+export const modPost = (c, path, body = {}) =>
+  fetch(`${c.result.url}${path}`, { method: 'POST', headers: { 'x-sidechat-token': c.result.token }, body: JSON.stringify(body) })
+export const browserPost = (c, cookie, path, tab, body) =>
+  fetch(`${c.result.url}${path}${tab ? `?tab=${tab}` : ''}`, { method: 'POST', headers: { cookie, origin: c.result.url }, body: JSON.stringify(body) })
+
+// The browser's cookie, from a launch code the terminal `c` asked for.
+export async function cookieOf(c) {
+  const url = await (await modPost(c, '/launch-code')).text()
+  return (await fetch(url)).headers.get('set-cookie').split(';')[0]
+}
+
+// An open window: every SSE frame as it arrives. `tab(id)` is that tab's frames, unwrapped.
+export async function openWindow(url, cookie) {
+  const res = await fetch(`${url}/events`, { headers: { cookie } })
+  if (res.status !== 200) throw Error(`events: HTTP ${res.status}`)
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
+  const frames = () => text.split('\n\n').slice(0, -1).filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
+  const tab = id => frames().filter(f => f.data?.tab === id).map(f => ({ event: f.event, data: f.data.data }))
+  return { frames, tab, raw: () => text, snapshot: id => tab(id).filter(f => f.event === 'snapshot').at(-1)?.data, close: () => reader.cancel() }
+}
