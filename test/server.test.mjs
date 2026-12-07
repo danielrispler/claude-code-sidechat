@@ -601,7 +601,7 @@ test('/sidechat new keeps the mirror; a new session id resets it and adds a divi
     assert.deepEqual(win.snapshot().mirror.history, history, 'earlier turns are kept as read-only history')
     assert.equal(win.snapshot().mirror.history[0].key, undefined, 'history has no dedup key')
 
-    await modPost(s, '/mirror', { session: 'next-session', blocks: [prompt('p1', 'fix the bug')] })
+    await modPost(s, '/mirror', { session: 'next-session', cwd: process.cwd(), blocks: [prompt('p1', 'fix the bug')] })
     assert.ok(await waitFor(() => win.snapshot().chat.some(m => m.kind === 'divider' && m.text === 'new session')), 'a new-session divider in the Ask thread')
     win.close()
     win = await openWindow(s)

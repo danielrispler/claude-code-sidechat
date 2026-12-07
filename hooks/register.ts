@@ -25,7 +25,7 @@ type Block =
 // Earlier turns read from the session message list: untranslated, read-only, no keys.
 type HistoryBlock = { kind: 'prompt' | 'reply' | 'tool'; text: string }
 type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string }
-type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string }
+type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string; session?: string }
 
 const clip = (s: string) =>
   s.length > TOOL_TEXT_CAP ? `${s.slice(0, TOOL_TEXT_CAP)}\n…[cut ${s.length - TOOL_TEXT_CAP} chars]` : s
@@ -154,12 +154,20 @@ function sendOpening($: EngineInterface) {
   return mirrorQueue
 }
 
+// Sessions this terminal ended with a /clear or a resume. A call the daemon
+// asked for one of them would now read the next session, so it never runs.
+const endedSessions = new Set<string>()
+
 // One Claude call the daemon asked for; its answer (or failure) always goes
 // back. A command the bridge printed again is never run twice.
 const launched = new Set<string>()
 async function runClaude($: EngineInterface, m: Line) {
   if (!m.id || launched.has(m.id)) return
   launched.add(m.id)
+  if (m.session !== undefined && endedSessions.has(m.session)) {
+    await post($, '/model-result', { id: m.id, ok: false, reason: 'stale-session' }).catch(() => undefined)
+    return
+  }
   try {
     const r = m.type === 'fork'
       ? await $.model.fork({ prompt: m.prompt ?? '' })
@@ -298,10 +306,28 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     await observe($, `session.end ${e.reason}: ending ${e.sessionId}`)
-    // A /clear or an in-place resume goes on under a new session id: the
-    // attachment stays, and learns the new id with the next mirror push.
-    // Any other end ends this terminal's attachment at once.
-    if (e.reason !== 'clear' && e.reason !== 'resume') await post($, '/end', {}).catch(() => undefined)
-    return next(e)
+    // Any end but a /clear or an in-place resume ends this terminal's attachment at once.
+    if (e.reason !== 'clear' && e.reason !== 'resume') {
+      await post($, '/end', {}).catch(() => undefined)
+      return next(e)
+    }
+    // The process goes on under a new session id: the attachment stays, and the
+    // daemon holds its work until an observation names the new session. After
+    // the mirror pushes already queued, it hears which session ended, then the
+    // id and directory read once the engine's end step is done. Whether that
+    // read is already the new session is up to the engine: if not, the daemon
+    // ignores it and waits for the next push (a turn, or /sidechat).
+    endedSessions.add(e.sessionId)
+    const boundary = { session: e.sessionId, reason: e.reason }
+    mirrorQueue = mirrorQueue.then(() => post($, '/boundary', boundary)).then(() => undefined)
+      .catch(err => $.ui.log(`sidechat: boundary push failed: ${err}`, { to: 'debug' }))
+    const ended = await next(e)
+    await observe($, `after session.end ${e.reason}`)
+    const asked = Promise.all([$.session.id(), $.session.cwd()])
+    mirrorQueue = mirrorQueue.then(async () => {
+      const [session, cwd] = await asked
+      await post($, '/session', { session, cwd })
+    }).catch(err => $.ui.log(`sidechat: session push failed: ${err}`, { to: 'debug' }))
+    return ended
   })
 }

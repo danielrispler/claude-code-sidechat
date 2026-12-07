@@ -22,6 +22,9 @@ const SOURCE_LANG = 'en' // Claude writes English
 // What an answer still running when its attachment ends says: whether its call
 // finished is unknown, so it is never sent again on its own.
 const INTERRUPTED = 'Interrupted: the terminal went away before the answer came back. Ask again to retry.'
+// What a question asked before a /clear or resume says when its turn comes after it:
+// the context it was asked about is gone, so it never goes out.
+const STALE = 'Not sent: the session changed (/clear or resume) before this question went out. Ask again to ask the new session.'
 
 const CLI_NOTICE = [
   'A CLI engine runs the command from your config file with that CLI\'s own permissions, and only for questions you type here.',
@@ -78,7 +81,8 @@ const sameRoute = (a, b) => a?.kind === b.kind && a.token === b.token
 // mod; its result comes back through `receiveModelResult`. `send(event, data)`
 // reaches this attachment's window and `isWatched()` says whether one is open.
 // `startHelper` spawns a child process; this attachment owns it until `close()`.
-export function createAttachment({ user, session, cwd, defaults = {}, dir, send, isWatched, deliver, startHelper: spawnChild, apple, log }) {
+// `moved()` is told when the session's space or branch changed.
+export function createAttachment({ user, session, cwd, defaults = {}, dir, send, isWatched, deliver, startHelper: spawnChild, apple, log, moved = () => {} }) {
   const { profiles } = user
   const PROJECT = basename(cwd)
   let sessionId = session
@@ -123,8 +127,19 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     consentedSmartKey: undefined, mirrorNotice: '', consentVersion: 0, route: undefined,
   }
   let title = `sidechat · ${PROJECT}`
+  let space // the session directory's space (space.mjs), once looked up
   let titleQueue = Promise.resolve()
   let isClosed = false
+  // The session context. A /clear or resume (`boundary`) starts it over at
+  // once and holds dispatch (`isWaiting`) until an observation from the mod
+  // names another session and its directory. Posts naming a `retired` id (one
+  // that ended) are stale. `epoch` counts the boundaries, so work queued for
+  // an earlier context is never sent.
+  let isWaiting = false
+  let retired = new Set()
+  let epoch = 0
+  let verified = Promise.resolve()
+  let verify = () => {}
 
   const currentQuote = quote => quote?.session === sessionId && quote.start === threadStart && quote.cwd === sessionDirectory
   function rememberInput(u) {
@@ -259,7 +274,9 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
         signal?.removeEventListener('abort', cancel)
         if (!r.ok) {
           const denied = [r.reason, r.error].some(value => /model budget for this plugin is spent|^budget[-_](?:exceeded|exhausted)$/i.test(value))
-          reject(Object.assign(new Error(denied ? 'claudeBudgetDenied' : r.reason ?? r.error ?? 'failed'), { reason: r.reason }))
+          // The mod refuses a call for a session that ended after it was asked.
+          const why = denied ? 'claudeBudgetDenied' : r.reason === 'stale-session' ? STALE : r.reason ?? r.error ?? 'failed'
+          reject(Object.assign(new Error(why), { reason: r.reason }))
           return
         }
         resolve({ text: r.text, tokens: tokensOf(r.usage), claudeQuota: claudeQuotaOf(r.usage) })
@@ -272,7 +289,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
       unreported.set(id, kind === 'fork' ? sessionId : undefined)
       signal?.addEventListener('abort', cancel, { once: true })
       setTimeout(() => finish({ ok: false, error: 'timed out' }), CALL_TIMEOUT_MS).unref()
-      deliver({ type: kind, id, prompt, system })
+      deliver({ type: kind, id, prompt, system, session: sessionId })
     })
 
   // Runs a CLI engine on one prompt, with direct arguments from an empty scratch
@@ -340,6 +357,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
   async function chatWith(id, { system, messages: turns, onChunk, signal }) {
     const p = profiles[id]
     const started = Date.now()
+    if (isWaiting) throw new Error(STALE) // nothing goes out while the new session is unknown
     let r
     if (p.type === 'openai-compatible') {
       r = { ...(await chatCompletion({ ...p, system, messages: turns, onChunk, signal, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
@@ -411,6 +429,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     }
     const msg = { id: randomUUID(), seq: ++seq, kind: 'answer', text: '', done: false, queued: true, ...(quote && { investigate: true, files: [] }), ...written(target, '') }
     appendChat(msg)
+    const asked = epoch
     askQueue = askQueue.then(async () => {
       const sideChat = [...sideTurns(start, end), { role: 'user', content: question }]
       running = { id: msg.id, controller: new AbortController() }
@@ -418,9 +437,12 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
       if (isClosed) running.controller.abort()
       delete msg.queued
       send('msg', msg)
+      // Asked after a /clear or resume: it waits, cancellable, until the new session is known.
+      if (asked === epoch) await Promise.race([verified, new Promise(r => signal.addEventListener('abort', r, { once: true }))])
       try {
         await answerInto(msg, id, target, async onChunk => {
           signal.throwIfAborted()
+          if (asked !== epoch) throw new Error(STALE)
           if (quote) {
             if (!currentQuote(quote)) throw Error('staleInvestigate')
             const started = Date.now()
@@ -441,7 +463,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
             if (!profiles[id] || profiles[id].revision !== revision) throw Error('engineChanged')
             return await chatWith(id, { ...askRequest(id, scope, tutor, sideChat), onChunk, signal })
           } catch (err) {
-            if (err.reason !== 'nothing-to-fork' || signal.aborted) throw err
+            if (err.reason !== 'nothing-to-fork' || signal.aborted || asked !== epoch) throw err
             // Before the session's first turn there is nothing to fork: Haiku reads the transcript instead.
             return chatWith('claude-haiku', { ...askRequest('claude-haiku', 'full', tutor, sideChat), onChunk, signal })
           }
@@ -461,7 +483,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
   // buffer never overwrites a translation or translates twice. Blocks of the
   // opening load, or that land while no window is open, stay untranslated.
   function receiveMirror({ session: next, cwd: nextCwd, blocks, history, isOpening }) {
-    followSession(next, nextCwd)
+    if (!observe(next, nextCwd)) return 409
     if (Array.isArray(history) && history.length) mirror.history = history
     for (const b of Array.isArray(blocks) ? blocks : []) {
       const key = blockKey(b)
@@ -614,23 +636,30 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
 
   // ---- title -------------------------------------------------------------
   // `sidechat · <repo> · <branch>`: the short hash on a detached HEAD, no branch outside git.
-  // Read at startup and after each finished turn; queued, so a slow read never overwrites a newer one.
+  // Read at startup, after each finished turn and when the directory changes;
+  // queued, so a slow read never overwrites a newer one.
   const refreshTitle = () => {
+    const folder = sessionDirectory
+    if (!folder) return
     titleQueue = titleQueue.then(async () => {
-      const space = await lookupSpace(cwd)
-      const next = ['sidechat', space.label, space.branch].filter(Boolean).join(' · ')
-      if (next !== title) { title = next; send('title', title) }
+      const next = await lookupSpace(folder)
+      if (JSON.stringify(next) !== JSON.stringify(space)) { space = next; moved() }
+      const text = ['sidechat', space.label, space.branch].filter(Boolean).join(' · ')
+      if (text !== title) { title = text; send('title', title) }
     }).catch(err => log(`title: ${err}`))
   }
   refreshTitle()
 
-  // A new session id from the mod (a /clear or a resume): the transcript and
-  // mirror start over, and the Ask thread gets a divider.
-  function followSession(next, nextCwd) {
-    if (typeof next === 'string' && (next !== sessionId || nextCwd)) sessionDirectory = typeof nextCwd === 'string' && isAbsolute(nextCwd) ? nextCwd : undefined
-    if (typeof next !== 'string' || next === sessionId) return
-    log(`session changed: ${sessionId} -> ${next}`)
-    sessionId = next
+  // ---- session boundaries --------------------------------------------------
+  // A /clear or a resume: the tab stays, its transcript, Mirror and quote start
+  // over, the Ask thread gets a divider, and dispatch waits for the new session.
+  function startOver(old) {
+    log('session ended; waiting for the next')
+    isWaiting = true
+    retired = new Set([old])
+    epoch++
+    ;({ promise: verified, resolve: verify } = Promise.withResolvers())
+    sessionDirectory = undefined
     latestInput = pendingQuote = undefined
     messages = []
     mirror = { blocks: [], history: [] }
@@ -640,6 +669,29 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     send('snapshot', snapshot())
   }
 
+  // What the mod saw: the session id and directory it read. False for a stale
+  // observation (an ended session's), and while the new session is unknown,
+  // for one that cannot name it. A new id with no boundary before it (posts
+  // can race) ends the old session here.
+  function observe(next, nextCwd) {
+    const folder = typeof nextCwd === 'string' && isAbsolute(nextCwd) ? nextCwd : undefined
+    if (typeof next !== 'string') return !isWaiting
+    if (retired.has(next)) return false
+    if (!isWaiting && next === sessionId) {
+      if (nextCwd !== undefined && folder !== sessionDirectory) { sessionDirectory = folder; refreshTitle() }
+      return true
+    }
+    if (!isWaiting) startOver(sessionId)
+    if (!folder) return false
+    log('session verified')
+    sessionId = next
+    sessionDirectory = folder
+    isWaiting = false
+    verify()
+    refreshTitle()
+    return true
+  }
+
   const matchesEngine = (shown, id) => shown?.id === id && shown.revision === profiles[id].revision
 
   // ---- what the server routes here -----------------------------------------
@@ -647,10 +699,11 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
   return {
     snapshot,
     title: () => title,
+    space: () => space,
     // A window opened on this attachment.
     windowOpened: checkFast,
     receiveTranscript({ session: next, cwd: nextCwd, messages: incoming }) {
-      followSession(next, nextCwd)
+      if (!observe(next, nextCwd)) return 409
       if (Array.isArray(incoming)) messages = incoming
       log(`transcript: ${messages.length} messages`)
       // The mod pushes the transcript when a turn finishes: the branch may have moved.
@@ -658,6 +711,15 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     },
     receiveMirror,
     receiveModelResult,
+    // The mod read the session id and directory (POST /session).
+    observe: ({ session: next, cwd: nextCwd }) => (observe(next, nextCwd) ? undefined : 409),
+    // A /clear or resume ended `session` (POST /boundary). One for a session
+    // already left behind changes nothing; another while waiting ends that one too.
+    boundary({ session: old }) {
+      if (typeof old !== 'string') return 400
+      if (isWaiting) retired.add(old)
+      else if (old === sessionId) startOver(old)
+    },
     translate(body) {
       if (body.keys?.length && !matchesEngine(body.engine, settings.smartEngine)) return 409
       translateKeys(body)

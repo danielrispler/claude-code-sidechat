@@ -22,6 +22,7 @@ import { createAttachment } from './attachment.mjs'
 import { profileStore, validEndpoint } from './profile-store.mjs'
 import { validApiKey } from './openai.mjs'
 import { configDir, launch, launchCommands, tempDir } from './platform.mjs'
+import { labelSpaces, sessionLabels } from './space.mjs'
 import { createUserScope } from './user-scope.mjs'
 
 const UI = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8')
@@ -42,7 +43,7 @@ const readJson = req =>
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 
-const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/model-result', '/reset', '/commands'])
+const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/boundary', '/model-result', '/reset', '/commands'])
 const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/new-chat'])
 const userPosts = new Set(['/profiles', '/models'])
 
@@ -67,7 +68,17 @@ export async function startApp({ startHelper, onEnd }) {
       else res.write(text)
     }
   }
-  const tabList = () => [...tabs.values()].map(e => ({ tab: e.tab, title: e.attachment.title() }))
+  // Each tab with its space ({ id, label }) and session label, once its directory is looked up.
+  const labels = sessionLabels()
+  const tabList = () => {
+    const entries = [...tabs.values()]
+    const spaces = [...new Map(entries.map(e => e.attachment.space()).filter(Boolean).map(s => [s.id, s])).values()]
+    const names = new Map(labelSpaces(spaces).map((label, i) => [spaces[i].id, label]))
+    return entries.map(e => {
+      const space = e.attachment.space()
+      return { tab: e.tab, title: e.attachment.title(), ...(space && { space: { id: space.id, label: names.get(space.id) }, label: labels.label(e.tab) }) }
+    })
+  }
   setInterval(() => {
     if (clients.size) {
       try { user.refresh() } catch { /* The next request retries reading the config. */ }
@@ -109,6 +120,13 @@ export async function startApp({ startHelper, onEnd }) {
         answerPoll(entry)
       },
       startHelper, apple, log,
+      // A new directory or branch: the tab may change space and label.
+      moved: () => {
+        if (!tabs.has(entry.tab)) return
+        const space = entry.attachment.space()
+        labels.set(entry.tab, space.id, space.branch)
+        broadcast(frame('tabs', tabList()))
+      },
     })
     tabs.set(entry.tab, entry)
     byToken.set(entry.token, entry)
@@ -124,6 +142,7 @@ export async function startApp({ startHelper, onEnd }) {
     const entry = tabs.get(tab)
     if (!entry) return
     tabs.delete(tab)
+    labels.remove(tab)
     byToken.delete(entry.token)
     if (entry.poll) { clearTimeout(entry.poll.timer); entry.poll.res.writeHead(410).end(); entry.poll = undefined }
     await entry.attachment.close()
@@ -230,6 +249,8 @@ export async function startApp({ startHelper, onEnd }) {
       }
       case '/transcript': result = attachment.receiveTranscript(body); break
       case '/mirror': result = attachment.receiveMirror(body); break
+      case '/session': result = attachment.observe(body); break
+      case '/boundary': result = attachment.boundary(body); break
       case '/translate': result = attachment.translate(body); break
       case '/investigate': result = attachment.investigate(body); break
       case '/ask': result = attachment.ask(body); break
