@@ -14,7 +14,7 @@ import { killTree, runtimeDir, spawnHelper } from './platform.mjs'
 const HANDSHAKE_MS = 2000
 const UNCLAIMED_MS = 10_000 // a candidate its starter never attached to goes away
 
-const p = paths(process.env.SIDECHAT_RUNTIME ?? runtimeDir())
+let p
 // Lines name events and counts only, never a credential.
 const log = line => { try { appendFileSync(p.log, `${new Date().toISOString()} ${process.pid} ${line}\n`, { mode: 0o600 }) } catch {} }
 const generation = randomBytes(8).toString('hex') // tells daemons apart across restarts; not a secret
@@ -24,7 +24,10 @@ let state = 'serving'
 let unclaimed
 
 let secret
-try { secret = bootstrapSecret(p) } catch (err) {
+try {
+  p = paths(process.env.SIDECHAT_RUNTIME ?? runtimeDir())
+  secret = bootstrapSecret(p)
+} catch (err) {
   log(`refused to start: ${err.message}`)
   process.exit(1)
 }

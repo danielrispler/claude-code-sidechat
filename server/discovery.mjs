@@ -6,7 +6,7 @@
 // only in that file: never in a URL, a log line or a command argument.
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { join } from 'node:path'
 import { controlEndpoint, killTree, privacyProblem } from './platform.mjs'
@@ -26,13 +26,21 @@ export class DiscoveryError extends Error {
   }
 }
 
-export const paths = runtime => ({
-  runtime,
-  lock: join(runtime, 'startup.lock'),
-  bootstrap: join(runtime, 'bootstrap'),
-  log: join(runtime, 'daemon.log'),
-  endpoint: controlEndpoint(runtime),
-})
+// The folder is created and canonicalized first, so every spelling of it (a
+// symlink, or a Windows 8.3 short path such as RUNNER~1) names one endpoint:
+// the Windows pipe name is a hash of this path.
+export const paths = (folder, { platform = process.platform } = {}) => {
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const runtime = realpathSync.native(folder)
+  return {
+    runtime,
+    platform,
+    lock: join(runtime, 'startup.lock'),
+    bootstrap: join(runtime, 'bootstrap'),
+    log: join(runtime, 'daemon.log'),
+    endpoint: controlEndpoint(runtime, { platform }),
+  }
+}
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const alive = pid => { try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' } }
@@ -43,22 +51,16 @@ export const sameProof = (given, expected) =>
 // The user's bootstrap credential, created once. Every contender reads the same
 // one: written whole to a temp file, then linked into place only if absent.
 export function bootstrapSecret(p) {
-  mkdirSync(p.runtime, { recursive: true, mode: 0o700 })
-  const folder = privacyProblem(p.runtime, 'folder')
+  const folder = privacyProblem(p.runtime, 'folder', p)
   if (folder) throw new DiscoveryError('private', `sidechat: ${p.runtime} ${folder}. It must be a folder only you can use (mode 700); remove it and run /sidechat again.`)
-  for (;;) {
-    let problem
-    try { problem = privacyProblem(p.bootstrap, 'file') } catch (err) {
-      if (err.code !== 'ENOENT') throw err
-      createOnce(p.bootstrap, randomBytes(32).toString('hex'))
-      continue
-    }
-    const text = problem ? '' : readFileSync(p.bootstrap, 'utf8')
-    if (problem || !/^[0-9a-f]{64}$/.test(text)) {
-      throw new DiscoveryError('private', `sidechat: ${p.bootstrap} ${problem ?? 'is not a sidechat credential'}. Delete it and run /sidechat again.`)
-    }
-    return text
+  // Whether it exists is asked apart from the privacy check, which reads nothing on Windows.
+  if (!existsSync(p.bootstrap)) createOnce(p.bootstrap, randomBytes(32).toString('hex'))
+  const problem = privacyProblem(p.bootstrap, 'file', p)
+  const text = problem ? '' : readFileSync(p.bootstrap, 'utf8')
+  if (problem || !/^[0-9a-f]{64}$/.test(text)) {
+    throw new DiscoveryError('private', `sidechat: ${p.bootstrap} ${problem ?? 'is not a sidechat credential'}. Delete it and run /sidechat again.`)
   }
+  return text
 }
 
 function createOnce(path, text) {
