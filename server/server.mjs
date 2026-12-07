@@ -3,7 +3,6 @@
 // calls OpenAI-compatible APIs directly (a plain model call: no tools, no files),
 // and asks the mod (over stdout) for Claude calls. Exits with its session.
 
-import { execFile } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
