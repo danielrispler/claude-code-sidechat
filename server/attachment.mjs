@@ -4,7 +4,6 @@
 // another attachment's data. What the user shares (engine profiles, keys and
 // saved defaults) comes in as `user`.
 
-import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
@@ -14,6 +13,7 @@ import { investigate } from './investigate.mjs'
 import { keepsFences, splitMarkdown } from './markdown.mjs'
 import { chatCompletion, PRESETS } from './openai.mjs'
 import { killTree, shimRefusal } from './platform.mjs'
+import { lookupSpace } from './space.mjs'
 import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './prompts.mjs'
 
 const CALL_TIMEOUT_MS = 120_000
@@ -611,14 +611,11 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
 
   // ---- title -------------------------------------------------------------
   // `sidechat · <repo> · <branch>`: the short hash on a detached HEAD, no branch outside git.
-  const git = args => new Promise(resolve =>
-    execFile('git', args, { cwd, timeout: 5000, windowsHide: true }, (err, out) => resolve(err ? undefined : out.trim())))
   // Read at startup and after each finished turn; queued, so a slow read never overwrites a newer one.
   const refreshTitle = () => {
     titleQueue = titleQueue.then(async () => {
-      let branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'])
-      if (branch === 'HEAD') branch = await git(['rev-parse', '--short', 'HEAD'])
-      const next = ['sidechat', PROJECT, branch].filter(Boolean).join(' · ')
+      const space = await lookupSpace(cwd)
+      const next = ['sidechat', space.label, space.branch].filter(Boolean).join(' · ')
       if (next !== title) { title = next; send('title', title) }
     }).catch(err => log(`title: ${err}`))
   }
