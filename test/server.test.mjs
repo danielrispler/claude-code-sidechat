@@ -737,6 +737,24 @@ test('the title names the repo and follows the branch after each finished turn',
   } finally { t.parent.kill('SIGKILL') }
 })
 
+test('the title of a linked worktree names the main checkout and its own branch', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'sidechat-test-'))
+  const repo = join(base, 'my-repo')
+  mkdirSync(repo)
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: repo, encoding: 'utf8' }).trim()
+  git('init', '-q', '-b', 'main')
+  git('commit', '-q', '--allow-empty', '-m', 'one')
+  const wt = join(base, 'elsewhere')
+  git('worktree', 'add', '-q', '-b', 'topic', wt)
+  const s = await start({ cwd: wt })
+  try {
+    const win = await openWindow(s)
+    const title = () => [...win.frames()].reverse().find(f => f.event === 'title')?.data ?? win.snapshot().title
+    assert.ok(await waitFor(() => title() === 'sidechat · my-repo · topic'), `title is ${title()}`)
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
 test('UI choices survive a new server (the next session)', async () => {
   const first = await start({ settings: {} })
   await post(first, '/settings', { autoTranslate: true, askEngine: 'test', smartEngine: 'local', scope: 'full' })

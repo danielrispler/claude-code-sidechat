@@ -3,7 +3,6 @@
 // calls OpenAI-compatible APIs directly (a plain model call: no tools, no files),
 // and asks the mod (over stdout) for Claude calls. Exits with its session.
 
-import { execFile } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -14,6 +13,7 @@ import { cliCommand, readCliProfile } from './cli.mjs'
 import { directionOf, isLanguage, LANGUAGES, normalizeLanguage, targetOf } from './language.mjs'
 import { investigate } from './investigate.mjs'
 import { keepsFences, splitMarkdown } from './markdown.mjs'
+import { lookupSpace } from './space.mjs'
 import { profileStore, validEndpoint } from './profile-store.mjs'
 import { chatCompletion, PRESETS, validApiKey } from './openai.mjs'
 import { configDir, killTree, launch, launchCommands, shimRefusal, spawnHelper, tempDir } from './platform.mjs'
@@ -617,15 +617,12 @@ async function translateCard(block, id, target, style, isCurrent) {
 // ---- title -----------------------------------------------------------------
 // `sidechat · <repo> · <branch>`: the short hash on a detached HEAD, no branch outside git.
 let title = `sidechat · ${PROJECT}`
-const git = args => new Promise(resolve =>
-  execFile('git', args, { cwd: CWD, timeout: 5000, windowsHide: true }, (err, out) => resolve(err ? undefined : out.trim())))
 let titleQueue = Promise.resolve()
 // Read at startup and after each finished turn; queued, so a slow read never overwrites a newer one.
 const refreshTitle = () => {
   titleQueue = titleQueue.then(async () => {
-    let branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'])
-    if (branch === 'HEAD') branch = await git(['rev-parse', '--short', 'HEAD'])
-    const next = ['sidechat', PROJECT, branch].filter(Boolean).join(' · ')
+    const space = await lookupSpace(CWD)
+    const next = ['sidechat', space.label, space.branch].filter(Boolean).join(' · ')
     if (next !== title) { title = next; send('title', title) }
   }).catch(err => log(`title: ${err}`))
 }
