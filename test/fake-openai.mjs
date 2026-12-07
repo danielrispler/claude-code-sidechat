@@ -4,6 +4,7 @@
 //   strict-model  answers 400 while the request asks for stream_options
 //   no-usage      never reports usage
 //   slow-model    streams one piece, then holds the stream open until the client goes
+//   late-model    answers like any model, a second late: time to change something meanwhile
 // A JSON array of strings (a card's prose) comes back as the same array, each string marked `ע:`.
 import { createServer } from 'node:http'
 
@@ -31,6 +32,7 @@ export function startFakeOpenAI() {
         res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":{"message":"unknown field stream_options"}}')
         return
       }
+      if (json.model === 'late-model') await new Promise(r => setTimeout(r, 1000))
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const frame = o => `data: ${JSON.stringify(o)}\n\n`
       if (json.model === 'slow-model') { res.write(frame({ choices: [{ delta: { content: 'PARTIAL' } }] })); return }
