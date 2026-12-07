@@ -183,3 +183,17 @@ test('closing one attachment kills its own helpers and interrupts its work, whil
   } finally { await b.attachment.close() }
   await waitFor(() => !isAlive(cb.pid), 'B’s helper to die')
 })
+
+test('a call its mod refused for an ended session settles as a session change, and costs nothing', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { askEngine: 'claude-haiku' })
+  ask(a, 'asked before the clear')
+  const [command] = await waitFor(() => a.commands.length && a.commands, 'the Claude call')
+  assert.equal(command.session, 'session-a')
+  a.attachment.boundary({ session: 'session-a', reason: 'clear' })
+  assert.ok(a.attachment.receiveModelResult({ id: command.id, ok: false, reason: 'stale-session' }))
+  const refused = await answer(a)
+  assert.match(refused.error, /session changed.*ask again/i)
+  assert.equal(a.attachment.snapshot().usage.claudeQuota, 0)
+  await a.attachment.close()
+})

@@ -61,6 +61,7 @@ test('the probe attaches through the bridge once and reports the daemon, session
   expect(second.text).toContain('started daemon 4242 (generation g1)')
   expect(second.text).toContain('now: session s2, cwd /repo/sub')
   expect(second.text).toContain('session.end clear: ending s1; read s2, cwd /repo/sub')
+  expect(second.text).toContain('after session.end clear; read s2, cwd /repo/sub')
   expect(state.models).toBe(0)
   expect(state.posts).toBe(0)
 })

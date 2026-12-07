@@ -57,6 +57,7 @@ To list the processes:
 1. In a fresh probe terminal, run `/sidechat` and note `now: session <S1>, cwd <C1>`.
 2. Run `/clear`, then `/sidechat`. Record:
    - the `session.end clear: ending <S1>; read <X>, cwd <Y>` line, which shows whether the mod reads the old or the new id while the session ends
+   - the `after session.end clear; read <X>, cwd <Y>` line, which shows whether the id read once the engine's end step is done is already the new one. The mod sends that read to the daemon (`POST /session`); if it is still the old id, the tab waits for the next turn or `/sidechat` before it dispatches anything
    - `now: session <S2>, cwd <C2>`
    - that the daemon and generation are unchanged, because the bridge outlives a clear
 3. For resume, first give a disposable session a transcript without a provider call by entering a `!echo probe` shell line. Then run `/resume` and pick it. Run `/sidechat` and record the `session.end resume` line and the new `now:` line, including any cwd change. If your version writes no transcript for a shell-only session, record that and skip this step.
