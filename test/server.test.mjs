@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import http from 'node:http'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
+import { isAlive, killRunning } from './clients.mjs'
 import { startFakeOpenAI } from './fake-openai.mjs'
 import { argumentsFit, cacheDir, configDir, launchCommands, macosVersion, shimRefusal, writePrivateFile } from '../server/platform.mjs'
 
@@ -127,7 +128,6 @@ async function watch(s) {
   const until = kind => find(m => m.kind === kind && m.done, `finished ${kind} message`)
   return { find, until, close: () => reader.cancel() }
 }
-const isAlive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 const waitFor = async (check, ms = 6000) => {
   const end = Date.now() + ms
   while (Date.now() < end) { if (await check()) return true; await new Promise(r => setTimeout(r, 100)) }
@@ -949,7 +949,7 @@ test('the last attachment ending kills every helper process tree', async () => {
     await modPost(s, '/end')
     assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited')
     assert.ok(await waitFor(() => !isAlive(s.tree.child) && !isAlive(s.tree.grandchild)), 'no helper or grandchild survives')
-  } finally { s.parent.kill('SIGKILL'); for (const pid of Object.values(s.tree ?? {})) try { process.kill(pid, 'SIGKILL') } catch {} }
+  } finally { s.parent.kill('SIGKILL'); for (const pid of Object.values(s.tree ?? {})) killRunning(pid) }
 })
 
 test('exits, killing every helper process tree, when the parent dies and its pipe closes', async () => {
@@ -958,7 +958,7 @@ test('exits, killing every helper process tree, when the parent dies and its pip
     s.parent.kill('SIGKILL')
     assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited')
     assert.ok(await waitFor(() => !isAlive(s.tree.child) && !isAlive(s.tree.grandchild)), 'no helper or grandchild survives')
-  } finally { for (const pid of [s.pid, ...Object.values(s.tree)]) try { process.kill(pid, 'SIGKILL') } catch {} }
+  } finally { for (const pid of [s.pid, ...Object.values(s.tree)]) killRunning(pid) }
 })
 
 test('/open launches a fresh single-use URL each time', { skip: process.platform === 'win32' }, async () => {
@@ -1034,7 +1034,7 @@ test('a helper that exits takes its grandchildren with it, while the server runs
   try {
     assert.ok(await waitFor(() => !isAlive(s.tree.grandchild)), 'the grandchild of an exited helper is killed')
     assert.ok(isAlive(s.pid), 'the server keeps running')
-  } finally { s.parent.kill('SIGKILL'); try { process.kill(s.tree.grandchild, 'SIGKILL') } catch {} }
+  } finally { s.parent.kill('SIGKILL'); killRunning(s.tree.grandchild) }
 })
 
 const translated = async (win, uuid) => {

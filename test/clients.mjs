@@ -34,14 +34,42 @@ export function terminals(env = {}) {
       started.push(client)
       return client
     },
-    // Kills every client, bridge and daemon these terminals started.
+    // Kills every client, and by pid only the bridges and daemons known to be
+    // running: a bridge whose terminal is still there and has not said it
+    // stopped, and the daemon such a bridge is attached to. The rest exit by
+    // themselves (a bridge when its terminal dies, a daemon after its last
+    // attachment, a losing candidate at once), and their pids may already
+    // belong to another process (see killRunning).
     cleanup: () => {
-      for (const c of started) {
-        c.kill()
-        for (const pid of [c.bridgePid, c.result?.pid, c.result?.candidate]) if (pid) try { process.kill(pid, 'SIGKILL') } catch {}
-      }
+      const live = started.filter(c => c.bridgePid && !c.parent.killed && c.parent.exitCode === null
+        && !c.lines.some(m => STOPPED.has(m.type)))
+      const daemons = live.filter(c => c.result?.type === 'attached').map(c => c.result.pid)
+      for (const pid of new Set([...daemons, ...live.map(c => c.bridgePid)])) killRunning(pid)
+      for (const c of started) c.kill()
     },
   }
+}
+
+// What a bridge says, or its terminal says of it, once it has stopped or is about to.
+const STOPPED = new Set(['ended', 'daemon-lost', 'failed', 'bridge-exit'])
+
+// Windows hands an exited process's pid to the next process at once, so
+// SIGKILL to the pid of a process that already exited can end any other
+// process, another test file's daemon included. A pid seen gone, or already
+// killed here, is never killed again.
+const exited = new Set()
+export function isAlive(pid) {
+  if (exited.has(pid)) return false
+  try { process.kill(pid, 0); return true } catch (err) {
+    if (err.code === 'EPERM') return true
+    exited.add(pid)
+    return false
+  }
+}
+export function killRunning(pid) {
+  if (!pid || !isAlive(pid)) return
+  try { process.kill(pid, 'SIGKILL') } catch {}
+  exited.add(pid)
 }
 
 // Resolves once the bridge reports `attached` or `failed`, or its parent exits.
