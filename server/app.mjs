@@ -22,6 +22,7 @@ import { createAttachment } from './attachment.mjs'
 import { profileStore, validEndpoint } from './profile-store.mjs'
 import { validApiKey } from './openai.mjs'
 import { configDir, launch, launchCommands, tempDir } from './platform.mjs'
+import { labelSpaces, sessionLabels } from './space.mjs'
 import { createUserScope } from './user-scope.mjs'
 
 const UI = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8')
@@ -42,11 +43,11 @@ const readJson = req =>
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 
-const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/model-result', '/reset', '/commands'])
+const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/boundary', '/model-result', '/reset', '/commands'])
 const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/new-chat'])
 const userPosts = new Set(['/profiles', '/models'])
 
-// Resolves { url, attach, detach, close } once it listens. `startHelper`
+// Resolves { url, attach, setLive, detach, close } once it listens. `startHelper`
 // spawns a child the daemon owns; `onEnd(tab)` is told when a terminal ends
 // its attachment (POST /end), so the daemon can let its bridge go.
 export async function startApp({ startHelper, onEnd }) {
@@ -58,7 +59,7 @@ export async function startApp({ startHelper, onEnd }) {
   const apple = createApple({ start: startHelper, log })
 
   const clients = new Set()
-  const tabs = new Map() // tab id -> { tab, token, attachment, outbox, seq, poll }
+  const tabs = new Map() // tab id -> { tab, token, attachment, outbox, seq, poll, isLive }
   const byToken = new Map()
 
   const broadcast = text => {
@@ -67,7 +68,17 @@ export async function startApp({ startHelper, onEnd }) {
       else res.write(text)
     }
   }
-  const tabList = () => [...tabs.values()].map(e => ({ tab: e.tab, title: e.attachment.title() }))
+  // Each tab with its space ({ id, label }) and session label, once its directory is looked up.
+  const labels = sessionLabels()
+  const tabList = () => {
+    const entries = [...tabs.values()]
+    const spaces = [...new Map(entries.map(e => e.attachment.space()).filter(Boolean).map(s => [s.id, s])).values()]
+    const names = new Map(labelSpaces(spaces).map((label, i) => [spaces[i].id, label]))
+    return entries.map(e => {
+      const space = e.attachment.space()
+      return { tab: e.tab, title: e.attachment.title(), state: e.isLive ? 'live' : 'reconnecting', ...(space && { space: { id: space.id, label: names.get(space.id) }, label: labels.label(e.tab) }) }
+    })
+  }
   setInterval(() => {
     if (clients.size) {
       try { user.refresh() } catch { /* The next request retries reading the config. */ }
@@ -79,13 +90,14 @@ export async function startApp({ startHelper, onEnd }) {
   // ---- commands: the bridge's long poll ------------------------------------
   // Each command waits in its attachment's outbox, numbered, until a poll
   // acknowledges it (`after`): a poll whose answer was lost gets it again,
-  // and the bridge prints each number once.
+  // and the bridge prints each number once. While its attachment is
+  // Reconnecting, dispatch pauses: commands wait in the outbox.
   const answerPoll = entry => {
     const poll = entry.poll
     if (!poll) return
     entry.poll = undefined
     clearTimeout(poll.timer)
-    poll.res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ commands: entry.outbox }))
+    poll.res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ commands: entry.isLive ? entry.outbox : [] }))
   }
   function poll(entry, body, res) {
     const after = Number.isSafeInteger(body.after) ? body.after : 0
@@ -93,22 +105,30 @@ export async function startApp({ startHelper, onEnd }) {
     answerPoll(entry) // a newer poll replaces one still held
     entry.poll = { res, timer: setTimeout(() => answerPoll(entry), Math.min(Number(body.waitMs) || POLL_MS, POLL_MS)) }
     res.on('close', () => { if (entry.poll?.res === res) { clearTimeout(entry.poll.timer); entry.poll = undefined } })
-    if (entry.outbox.length) answerPoll(entry)
+    if (entry.outbox.length && entry.isLive) answerPoll(entry)
   }
 
   // ---- attachments ---------------------------------------------------------
   function attach({ session, cwd }) {
-    const entry = { tab: randomBytes(16).toString('hex'), token: randomBytes(32).toString('hex'), outbox: [], seq: 0, poll: undefined }
+    const entry = { tab: randomBytes(16).toString('hex'), token: randomBytes(32).toString('hex'), outbox: [], seq: 0, poll: undefined, isLive: true }
     entry.attachment = createAttachment({
       // The saved defaults as they are now: each join snapshots them.
       user, session, cwd, defaults: store.settings(), dir,
       send: (event, data) => broadcast(frame(event, { tab: entry.tab, data })),
-      isWatched: () => clients.size > 0,
+      // A Reconnecting attachment starts no automatic work.
+      isWatched: () => clients.size > 0 && entry.isLive,
       deliver: command => {
         entry.outbox.push({ seq: ++entry.seq, command })
-        answerPoll(entry)
+        if (entry.isLive) answerPoll(entry)
       },
       startHelper, apple, log,
+      // A new directory or branch: the tab may change space and label.
+      moved: () => {
+        if (!tabs.has(entry.tab)) return
+        const space = entry.attachment.space()
+        labels.set(entry.tab, space.id, space.branch)
+        broadcast(frame('tabs', tabList()))
+      },
     })
     tabs.set(entry.tab, entry)
     byToken.set(entry.token, entry)
@@ -118,12 +138,22 @@ export async function startApp({ startHelper, onEnd }) {
     return { tab: entry.tab, token: entry.token }
   }
 
+  // Reconnecting (not live) or back: the window shows it, and held commands go out.
+  function setLive(tab, isLive) {
+    const entry = tabs.get(tab)
+    if (!entry || entry.isLive === isLive) return
+    entry.isLive = isLive
+    broadcast(frame('tabs', tabList()))
+    if (isLive && entry.outbox.length) answerPoll(entry)
+  }
+
   // Ends one attachment: its credential stops working at once, then its work
   // is cancelled and its helpers die. Idempotent.
   async function detach(tab) {
     const entry = tabs.get(tab)
     if (!entry) return
     tabs.delete(tab)
+    labels.remove(tab)
     byToken.delete(entry.token)
     if (entry.poll) { clearTimeout(entry.poll.timer); entry.poll.res.writeHead(410).end(); entry.poll = undefined }
     await entry.attachment.close()
@@ -230,6 +260,8 @@ export async function startApp({ startHelper, onEnd }) {
       }
       case '/transcript': result = attachment.receiveTranscript(body); break
       case '/mirror': result = attachment.receiveMirror(body); break
+      case '/session': result = attachment.observe(body); break
+      case '/boundary': result = attachment.boundary(body); break
       case '/translate': result = attachment.translate(body); break
       case '/investigate': result = attachment.investigate(body); break
       case '/ask': result = attachment.ask(body); break
@@ -270,6 +302,7 @@ export async function startApp({ startHelper, onEnd }) {
   return {
     url: `http://127.0.0.1:${port}`,
     attach,
+    setLive,
     detach,
     // Ends every stream and removes the temp folder; the daemon kills the helpers.
     close() {

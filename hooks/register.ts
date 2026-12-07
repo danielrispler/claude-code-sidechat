@@ -9,14 +9,18 @@ import type { ApiContentBlock, EngineInterface, Register, SessionAppendDoor, Ses
 // It also keeps the mirror's buffer: the main conversation's append events
 // from session start, filtered to what the mirror shows, whether or not a
 // server runs. Each block carries the row's uuid (stable: the transcript file
-// and $.session.messages use the same one) and its index in the row.
+// and $.session.messages use the same one), its index in the row, and its
+// number in the buffer (`n`). A push that fails leaves a gap: the next one
+// replays the blocks the attachment has not taken, in order, ahead of the new
+// ones, naming them (`replayThrough`) so the window keeps them as earlier
+// originals.
 
 const TOOL_TEXT_CAP = 3000
 const READY_TIMEOUT_MS = 10_000
 
 type Msg = { role: 'user' | 'assistant'; text: string; isPrompt: boolean; tools: string[] }
 type Server = { url: string; token: string }
-// The wire type of POST /mirror's blocks (server/attachment.mjs reads the same).
+// The wire type of POST /mirror's blocks (server/attachment.mjs reads the same), less `n`.
 type Block =
   | { kind: 'prompt' | 'reply'; uuid: string; index: number; text: string }
   | { kind: 'tool'; uuid: string; index: number; toolUseId: string; tool: string; input: string }
@@ -24,8 +28,9 @@ type Block =
   | { kind: 'tool-result'; uuid: string; index: number; toolUseId: string; text: string; isError: boolean }
 // Earlier turns read from the session message list: untranslated, read-only, no keys.
 type HistoryBlock = { kind: 'prompt' | 'reply' | 'tool'; text: string }
+type Numbered = Block & { n: number }
 type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string }
-type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string }
+type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string; session?: string }
 
 const clip = (s: string) =>
   s.length > TOOL_TEXT_CAP ? `${s.slice(0, TOOL_TEXT_CAP)}\n…[cut ${s.length - TOOL_TEXT_CAP} chars]` : s
@@ -36,9 +41,11 @@ let server: Server | undefined // the window's address and this attachment's cre
 
 // The mirror buffer, for the session `bufferSession`; `seen` holds every main
 // row's uuid since the mod loaded, kept or not, to find where the buffer begins.
-let buffer: Block[] = []
+let buffer: Numbered[] = []
 let seen = new Set<string>()
 let bufferSession: string | undefined
+let numbered = 0 // the last block's number in the buffer
+let taken = 0 // the highest number the attachment took
 // Appends are recorded and sent in order, off the main session's hot path.
 let mirrorQueue: Promise<void> = Promise.resolve()
 // Live pushes wait for the opening load, so no block reaches the server ahead of earlier ones.
@@ -108,6 +115,7 @@ async function currentSession(asked: Promise<string>) {
     bufferSession = id
     buffer = []
     seen = new Set()
+    numbered = taken = 0
   }
   return id
 }
@@ -119,9 +127,26 @@ function record($: EngineInterface, uuid: string, blocks: Block[]) {
     const [session, cwd] = await Promise.all([currentSession(asked), directory])
     seen.add(uuid)
     if (!blocks.length) return
-    buffer.push(...blocks)
-    if (isMirrorLoaded) await post($, '/mirror', { session, cwd, blocks })
+    const first = numbered + 1
+    buffer.push(...blocks.map(b => ({ ...b, n: ++numbered })))
+    if (isMirrorLoaded) await pushFrom($, session, cwd, first)
   }).catch(err => $.ui.log(`sidechat: mirror push failed: ${err}`, { to: 'debug' }))
+}
+
+// Pushes every block the attachment has not taken; those before `live` are replayed.
+async function pushFrom($: EngineInterface, session: string, cwd: string, live: number) {
+  const pending = buffer.filter(b => b.n > taken)
+  if (!pending.length) return
+  const res = await post($, '/mirror', { session, cwd, blocks: pending, ...(pending[0]!.n < live && { replayThrough: live - 1 }) })
+  if (res?.ok) taken = pending.at(-1)!.n
+}
+
+// Back on the daemon after a break: what it missed goes now, not with the next row.
+function replayMissed($: EngineInterface) {
+  const directory = $.session.cwd()
+  mirrorQueue = mirrorQueue.then(async () => {
+    if (isMirrorLoaded && bufferSession !== undefined) await pushFrom($, bufferSession, await directory, numbered + 1)
+  }).catch(err => $.ui.log(`sidechat: mirror replay failed: ${err}`, { to: 'debug' }))
 }
 
 // Turns this buffer misses (the mod loaded after they happened, or they came
@@ -148,11 +173,16 @@ function sendOpening($: EngineInterface) {
   const directory = $.session.cwd()
   mirrorQueue = mirrorQueue.then(async () => {
     const [session, cwd] = await Promise.all([currentSession(asked), directory])
-    await post($, '/mirror', { session, cwd, blocks: buffer, history: await earlierTurns($), isOpening: true })
+    const res = await post($, '/mirror', { session, cwd, blocks: buffer, history: await earlierTurns($), isOpening: true })
+    if (res?.ok) taken = numbered
     isMirrorLoaded = true
   }).catch(err => $.ui.log(`sidechat: mirror load failed: ${err}`, { to: 'debug' }))
   return mirrorQueue
 }
+
+// Sessions this terminal ended with a /clear or a resume. A call the daemon
+// asked for one of them would now read the next session, so it never runs.
+const endedSessions = new Set<string>()
 
 // One Claude call the daemon asked for; its answer (or failure) always goes
 // back. A command the bridge printed again is never run twice.
@@ -160,6 +190,10 @@ const launched = new Set<string>()
 async function runClaude($: EngineInterface, m: Line) {
   if (!m.id || launched.has(m.id)) return
   launched.add(m.id)
+  if (m.session !== undefined && endedSessions.has(m.session)) {
+    await post($, '/model-result', { id: m.id, ok: false, reason: 'stale-session' }).catch(() => undefined)
+    return
+  }
   try {
     const r = m.type === 'fork'
       ? await $.model.fork({ prompt: m.prompt ?? '' })
@@ -201,6 +235,7 @@ function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
             if (m.type === 'attached' && m.url && m.token) server = { url: m.url, token: m.token }
             if (m.type === 'attached' || m.type === 'failed') resolve(m)
             if (m.type === 'daemon-lost') observed.push('the daemon went away')
+            if (m.type === 'reconnected') replayMissed($)
             if (m.type === 'fork' || m.type === 'haiku') void runClaude($, m)
           }
         }
@@ -298,10 +333,28 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     await observe($, `session.end ${e.reason}: ending ${e.sessionId}`)
-    // A /clear or an in-place resume goes on under a new session id: the
-    // attachment stays, and learns the new id with the next mirror push.
-    // Any other end ends this terminal's attachment at once.
-    if (e.reason !== 'clear' && e.reason !== 'resume') await post($, '/end', {}).catch(() => undefined)
-    return next(e)
+    // Any end but a /clear or an in-place resume ends this terminal's attachment at once.
+    if (e.reason !== 'clear' && e.reason !== 'resume') {
+      await post($, '/end', {}).catch(() => undefined)
+      return next(e)
+    }
+    // The process goes on under a new session id: the attachment stays, and the
+    // daemon holds its work until an observation names the new session. After
+    // the mirror pushes already queued, it hears which session ended, then the
+    // id and directory read once the engine's end step is done. Whether that
+    // read is already the new session is up to the engine: if not, the daemon
+    // ignores it and waits for the next push (a turn, or /sidechat).
+    endedSessions.add(e.sessionId)
+    const boundary = { session: e.sessionId, reason: e.reason }
+    mirrorQueue = mirrorQueue.then(() => post($, '/boundary', boundary)).then(() => undefined)
+      .catch(err => $.ui.log(`sidechat: boundary push failed: ${err}`, { to: 'debug' }))
+    const ended = await next(e)
+    await observe($, `after session.end ${e.reason}`)
+    const asked = Promise.all([$.session.id(), $.session.cwd()])
+    mirrorQueue = mirrorQueue.then(async () => {
+      const [session, cwd] = await asked
+      await post($, '/session', { session, cwd })
+    }).catch(err => $.ui.log(`sidechat: session push failed: ${err}`, { to: 'debug' }))
+    return ended
   })
 }

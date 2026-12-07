@@ -145,3 +145,56 @@ test('/sidechat with a window already connected prints where it is and launches 
   }
   expect(runs).toEqual([])
 })
+
+test('a /clear or resume tells the daemon which session ended, then what the mod reads next, and never runs a call issued for the ended session', async ($, on) => {
+  let session = 's1'
+  let cwd = '/repo'
+  let forks = 0
+  const posts: { path: string; body: any }[] = []
+  const lines: string[] = []
+  let wake = () => {}
+  const push = (line: string) => { lines.push(line); wake() }
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('env.get', () => ({ value: undefined })) // no daemon probe
+  on('session.id', () => ({ value: session }))
+  on('session.cwd', () => ({ value: cwd }))
+  on('session.messages', () => ({ value: [] }))
+  on('clock.sleep', () => new Promise(() => undefined))
+  on('http.fetch', (_, e) => {
+    posts.push({ path: new URL(e.url).pathname, body: JSON.parse(String(e.init?.body ?? '{}')) })
+    return { value: { status: 204, ok: true, headers: {}, text: '' } }
+  })
+  on('model.fork', () => {
+    forks++
+    return { value: { isAnswered: true, text: 'answer', usage: {} } as never }
+  })
+  on('process.spawn', async function* () {
+    yield { stream: 'stdout', text: '{"type":"attached","role":"started","pid":1,"generation":"g1","url":"http://127.0.0.1:1","tab":"t1","token":"t"}\n' }
+    for (;;) {
+      while (lines.length) yield { stream: 'stdout', text: lines.shift()! }
+      await new Promise<void>(r => { wake = r })
+    }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'sidechat', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  const opened = posts.length
+
+  session = 's2'
+  cwd = '/elsewhere'
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } } as never)
+  push('{"type":"fork","id":"old","prompt":"why?","session":"s1"}\n{"type":"fork","id":"new","prompt":"why?","session":"s2"}\n')
+  await new Promise(r => setTimeout(() => r(undefined), 200))
+
+  const after = posts.slice(opened)
+  expect(after.filter(p => p.path !== '/model-result')).toEqual([
+    { path: '/boundary', body: { session: 's1', reason: 'clear' } },
+    { path: '/session', body: { session: 's2', cwd: '/elsewhere' } },
+  ])
+  expect(forks).toBe(1)
+  expect(after.filter(p => p.path === '/model-result').map(p => p.body)).toEqual([
+    { id: 'old', ok: false, reason: 'stale-session' },
+    { id: 'new', ok: true, text: 'answer', usage: {} },
+  ])
+})

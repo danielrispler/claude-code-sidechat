@@ -36,14 +36,15 @@ export function terminals(env = {}) {
     },
     // Kills every client, and by pid only the bridges and daemons known to be
     // running: a bridge whose terminal is still there and has not said it
-    // stopped, and the daemon such a bridge is attached to. The rest exit by
-    // themselves (a bridge when its terminal dies, a daemon after its last
-    // attachment, a losing candidate at once), and their pids may already
-    // belong to another process (see killRunning).
+    // stopped, and the daemon such a bridge is attached to (not reconnecting).
+    // The rest exit by themselves (a bridge when its terminal dies, a daemon
+    // after its last attachment, a losing candidate at once), and their pids
+    // may already belong to another process (see killRunning).
     cleanup: () => {
       const live = started.filter(c => c.bridgePid && !c.parent.killed && c.parent.exitCode === null
         && !c.lines.some(m => STOPPED.has(m.type)))
-      const daemons = live.filter(c => c.result?.type === 'attached').map(c => c.result.pid)
+      const attached = c => c.result?.type === 'attached' && c.lines.findLast(m => LINK.has(m.type))?.type !== 'reconnecting'
+      const daemons = live.filter(attached).map(c => c.result.pid)
       for (const pid of new Set([...daemons, ...live.map(c => c.bridgePid)])) killRunning(pid)
       for (const c of started) c.kill()
     },
@@ -52,6 +53,8 @@ export function terminals(env = {}) {
 
 // What a bridge says, or its terminal says of it, once it has stopped or is about to.
 const STOPPED = new Set(['ended', 'daemon-lost', 'failed', 'bridge-exit'])
+// What a bridge says of its link to the daemon.
+const LINK = new Set(['attached', 'reconnecting', 'reconnected'])
 
 // Windows hands an exited process's pid to the next process at once, so
 // SIGKILL to the pid of a process that already exited can end any other
@@ -110,7 +113,8 @@ export async function cookieOf(c) {
   return (await fetch(url)).headers.get('set-cookie').split(';')[0]
 }
 
-// An open window: every SSE frame as it arrives. `tab(id)` is that tab's frames, unwrapped.
+// An open window: every SSE frame as it arrives. `tab(id)` is that tab's frames, unwrapped;
+// `tabs()` each `tabs` list in order.
 export async function openWindow(url, cookie) {
   const res = await fetch(`${url}/events`, { headers: { cookie } })
   if (res.status !== 200) throw Error(`events: HTTP ${res.status}`)
@@ -120,5 +124,16 @@ export async function openWindow(url, cookie) {
   void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
   const frames = () => text.split('\n\n').slice(0, -1).filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
   const tab = id => frames().filter(f => f.data?.tab === id).map(f => ({ event: f.event, data: f.data.data }))
-  return { frames, tab, raw: () => text, snapshot: id => tab(id).filter(f => f.event === 'snapshot').at(-1)?.data, close: () => reader.cancel() }
+  return {
+    frames, tab, raw: () => text,
+    tabs: () => frames().filter(f => f.event === 'tabs').map(f => f.data),
+    snapshot: id => tab(id).filter(f => f.event === 'snapshot').at(-1)?.data,
+    close: () => reader.cancel(),
+  }
+}
+
+export const waitFor = async (check, ms = 8000) => {
+  const end = Date.now() + ms
+  while (Date.now() < end) { if (await check()) return true; await new Promise(r => setTimeout(r, 50)) }
+  return false
 }
