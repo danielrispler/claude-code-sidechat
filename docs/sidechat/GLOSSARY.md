@@ -15,3 +15,7 @@
 **Engine**: what produces translations or answers, such as on-device translation, a Claude model, an API the developer provides, or a CLI the developer already uses.
 
 **Fast / Smart**: the two mirror modes. Fast is on-device translation; Smart is an LLM engine.
+
+**Space**: one local repository copy including its linked worktrees, or one non-Git starting folder.
+
+**Session tab**: one main session's Mirror and Ask thread, shown in its space.
