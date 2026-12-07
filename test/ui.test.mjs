@@ -408,12 +408,13 @@ test('restored settings reset both engine selectors and scope after a failed sav
   assert.equal(ui.$('#scope').hidden, true)
 })
 
-test('the header warns at 80% of estimated Claude usage, live and on reload', () => {
+test('the header warns at 80% of the session’s estimated Claude usage, live and on reload', () => {
   const ui = openUi({ usage: { estimatedBudgetTokens: 1599999 } })
-  assert.doesNotMatch(ui.$('header').textContent, /server lifetime/i)
-  assert.match(openUi({ usage: { estimatedBudgetTokens: 1600000 } }).$('header').textContent, /80%.*estimate.*server lifetime/i)
+  assert.doesNotMatch(ui.$('header').textContent, /80%/i)
+  assert.match(openUi({ usage: { estimatedBudgetTokens: 1600000 } }).$('header').textContent, /80%.*estimate.*this session/i)
   ui.emit('usage', { estimatedBudgetTokens: 1600000 })
-  assert.match(ui.$('header').textContent, /80%.*estimate.*server lifetime/i)
+  assert.match(ui.$('header').textContent, /80%.*estimate.*this session/i)
+  assert.doesNotMatch(ui.$('header').textContent, /server/i, 'the daemon is shared: the budget is the session’s')
 })
 
 test('a Claude budget denial switches Ask, while Smart opens setup when only a CLI is configured', () => {

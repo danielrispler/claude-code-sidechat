@@ -69,30 +69,23 @@ export function startClient(env, args = []) {
   })
 }
 
-// ---- a joined terminal, as the mod and the window reach it -----------------
-// `c` is a started client; its `result` is the bridge's attached line.
-
+// ---- talking to a joined terminal's window server --------------------------
+// `c` is a client with its `attached` result.
 export const modPost = (c, path, body = {}) =>
   fetch(`${c.result.url}${path}`, { method: 'POST', headers: { 'x-sidechat-token': c.result.token }, body: JSON.stringify(body) })
-
 export const browserPost = (c, cookie, path, tab, body) =>
-  fetch(`${c.result.url}${path}?tab=${tab}`, { method: 'POST', headers: { cookie, origin: c.result.url }, body: JSON.stringify(body) })
-
-export const waitFor = async (check, ms = 8000) => {
-  const end = Date.now() + ms
-  while (Date.now() < end) { if (await check()) return true; await new Promise(r => setTimeout(r, 50)) }
-  return false
-}
+  fetch(`${c.result.url}${path}${tab ? `?tab=${tab}` : ''}`, { method: 'POST', headers: { cookie, origin: c.result.url }, body: JSON.stringify(body) })
 
 // The browser's cookie, from a launch code the terminal `c` asked for.
 export async function cookieOf(c) {
-  const page = await fetch(await (await modPost(c, '/launch-code')).text())
-  return page.headers.get('set-cookie').split(';')[0]
+  const url = await (await modPost(c, '/launch-code')).text()
+  return (await fetch(url)).headers.get('set-cookie').split(';')[0]
 }
 
 // An open window: every SSE frame as it arrives. `tab(id)` is that tab's frames, unwrapped.
 export async function openWindow(url, cookie) {
   const res = await fetch(`${url}/events`, { headers: { cookie } })
+  if (res.status !== 200) throw Error(`events: HTTP ${res.status}`)
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let text = ''
@@ -100,4 +93,10 @@ export async function openWindow(url, cookie) {
   const frames = () => text.split('\n\n').slice(0, -1).filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
   const tab = id => frames().filter(f => f.data?.tab === id).map(f => ({ event: f.event, data: f.data.data }))
   return { frames, tab, raw: () => text, snapshot: id => tab(id).filter(f => f.event === 'snapshot').at(-1)?.data, close: () => reader.cancel() }
+}
+
+export const waitFor = async (check, ms = 8000) => {
+  const end = Date.now() + ms
+  while (Date.now() < end) { if (await check()) return true; await new Promise(r => setTimeout(r, 50)) }
+  return false
 }
