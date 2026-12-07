@@ -2,18 +2,25 @@
 // The mod spawns it with `--session <id> --cwd <folder>` and reads its stdout.
 // It attaches to the user's daemon, starting a detached candidate when none
 // answers, and holds the attachment until its parent goes: a write to the
-// closed stdout pipe fails, and it exits. Meanwhile it long-polls the window
-// server for this attachment's commands (Claude calls) and prints each once.
+// closed stdout pipe fails, and it tells the daemon the terminal ended and
+// exits. It renews the attachment's lease with a heartbeat on the control
+// connection, whatever else is going on, and when that connection breaks it
+// takes the same attachment back while its grace lasts. Meanwhile it
+// long-polls the window server for this attachment's commands (Claude calls)
+// and prints each once.
 //
 // Prints { type: 'attached', role: 'started'|'joined', pid, generation, url,
 // tab, token }, the token being this attachment's own credential for the
-// mod's posts; then each command line; then { type: 'ended' } when the
-// terminal ended its attachment, or { type: 'daemon-lost' }. A failed start
-// prints { type: 'failed', reason, message } with what the developer can do.
+// mod's posts; then each command line, and { type: 'reconnecting' } and
+// { type: 'reconnected' } around a break; then { type: 'ended' } when the
+// attachment ended (the terminal's end, or its grace ran out), or
+// { type: 'daemon-lost' }. A failed start prints { type: 'failed', reason,
+// message } with what the developer can do.
 
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { discover, paths, readLines } from './discovery.mjs'
+import { bootstrapSecret, discover, handshake, paths, readLines, sendLine } from './discovery.mjs'
+import { GRACE_MS, HEARTBEAT_MS } from './lease.mjs'
 import { runtimeDir, startDetached } from './platform.mjs'
 
 const PING_MS = 2000
@@ -25,9 +32,17 @@ const arg = name => {
 }
 const say = (m, then) => process.stdout.write(`${JSON.stringify(m)}\n`, then)
 const sleep = ms => new Promise(r => setTimeout(r, ms))
+const leave = type => say({ type }, () => process.exit(0))
 
-process.stdout.on('error', () => process.exit(0))
+let control // the control connection, while attached
+// The parent is gone: a confirmed end, so the daemon need not wait out a grace.
+process.stdout.on('error', () => {
+  if (!control || control.destroyed) process.exit(0)
+  control.end(`${JSON.stringify({ type: 'end' })}\n`, () => process.exit(0))
+  setTimeout(() => process.exit(0), 1000).unref()
+})
 setInterval(() => say({ type: 'ping' }), PING_MS)
+setInterval(() => { if (control && !control.destroyed) sendLine(control, { type: 'heartbeat' }) }, Number(process.env.SIDECHAT_HEARTBEAT_MS) || HEARTBEAT_MS)
 
 // Each poll acknowledges the commands printed so far; a command sent again
 // (its earlier answer lost) is never printed twice.
@@ -44,6 +59,36 @@ async function relay({ url, token }) {
       }
     } catch { await sleep(RETRY_MS) }
   }
+}
+
+// Holds the attachment over `socket`. A break the daemon did not announce
+// (`ended`) starts taking it back.
+function hold(socket, p, welcome) {
+  control = socket
+  let ended = false
+  readLines(socket, m => { if (m?.type === 'ended') ended = true })
+  socket.on('close', () => (ended ? leave('ended') : void reconnect(p, welcome)))
+}
+
+// Resumes the same attachment, proving its credential, until its grace is
+// over. A daemon that no longer holds it, or is gone, ends this bridge.
+async function reconnect(p, welcome) {
+  control = undefined
+  say({ type: 'reconnecting' })
+  const { tab, token, generation } = welcome
+  const end = Date.now() + (Number(process.env.SIDECHAT_GRACE_MS) || GRACE_MS)
+  while (Date.now() < end) {
+    try {
+      const { socket } = await handshake(p.endpoint, bootstrapSecret(p), { resume: { tab, token, generation } })
+      say({ type: 'reconnected' })
+      return hold(socket, p, welcome)
+    } catch (err) {
+      if (err.code === 'gone') return leave('ended')
+      if (err.code !== 'closed' && err.code !== 'timeout') return leave('daemon-lost')
+    }
+    await sleep(RETRY_MS)
+  }
+  leave('daemon-lost')
 }
 
 try {
@@ -63,9 +108,7 @@ try {
     token: welcome.token,
     ...(candidate && { candidate: candidate.pid }),
   })
-  let ended = false
-  readLines(socket, m => { if (m?.type === 'ended') ended = true })
-  socket.on('close', () => say({ type: ended ? 'ended' : 'daemon-lost' }, () => process.exit(0)))
+  hold(socket, p, welcome)
   void relay(welcome)
 } catch (err) {
   // Exits once the line is written: a pipe write may still be pending (Windows).

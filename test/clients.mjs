@@ -69,6 +69,8 @@ export function startClient(env, args = []) {
   })
 }
 
+export const isAlive = pid => { try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' } }
+
 // ---- talking to a joined terminal's window server --------------------------
 // `c` is a client with its `attached` result.
 export const modPost = (c, path, body = {}) =>
@@ -82,7 +84,8 @@ export async function cookieOf(c) {
   return (await fetch(url)).headers.get('set-cookie').split(';')[0]
 }
 
-// An open window: every SSE frame as it arrives. `tab(id)` is that tab's frames, unwrapped.
+// An open window: every SSE frame as it arrives. `tab(id)` is that tab's frames, unwrapped;
+// `tabs()` each `tabs` list in order.
 export async function openWindow(url, cookie) {
   const res = await fetch(`${url}/events`, { headers: { cookie } })
   if (res.status !== 200) throw Error(`events: HTTP ${res.status}`)
@@ -92,7 +95,12 @@ export async function openWindow(url, cookie) {
   void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
   const frames = () => text.split('\n\n').slice(0, -1).filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
   const tab = id => frames().filter(f => f.data?.tab === id).map(f => ({ event: f.event, data: f.data.data }))
-  return { frames, tab, raw: () => text, snapshot: id => tab(id).filter(f => f.event === 'snapshot').at(-1)?.data, close: () => reader.cancel() }
+  return {
+    frames, tab, raw: () => text,
+    tabs: () => frames().filter(f => f.event === 'tabs').map(f => f.data),
+    snapshot: id => tab(id).filter(f => f.event === 'snapshot').at(-1)?.data,
+    close: () => reader.cancel(),
+  }
 }
 
 export const waitFor = async (check, ms = 8000) => {
