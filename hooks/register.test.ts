@@ -1,8 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 
-test('/sidechat [new] is the one command, and its answers never reach the main session', async ($, on) => {
+declare const setTimeout: (run: () => void, ms: number) => unknown
+
+test('/sidechat [new] is the one command, only a bare one joins, and its answers never reach the main session', async ($, on) => {
   const registered: { name: string; argumentHint?: string }[] = []
-  let spawns = 0
+  const spawned: string[][] = []
   on('env.get', () => ({ value: undefined })) // no daemon probe
   on('command.register', (_, e) => {
     registered.push({ name: e.name, argumentHint: e.argumentHint })
@@ -11,8 +13,8 @@ test('/sidechat [new] is the one command, and its answers never reach the main s
   on('session.id', () => ({ value: 'test-session' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('clock.sleep', () => ({ value: undefined }))
-  on('process.spawn', async function* () {
-    spawns++
+  on('process.spawn', async function* (_, e) {
+    spawned.push([...e.argv])
     return { value: { code: 0, signal: null } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -24,11 +26,53 @@ test('/sidechat [new] is the one command, and its answers never reach the main s
 
   const fresh = await run('new')
   expect(fresh.isTextDisplayOnly).toBe(true)
-  expect(spawns).toBe(0)
+  expect(spawned.length).toBe(0)
+
+  const other = await run('open please')
+  expect(other.isTextDisplayOnly).toBe(true)
+  expect(other.text).toContain('/sidechat new')
+  expect(spawned.length).toBe(0)
 
   const opened = await run('')
   expect(opened.isTextDisplayOnly).toBe(true)
-  expect(spawns).toBe(1)
+  expect(spawned.length).toBe(1)
+  const [argv] = spawned
+  expect(argv?.[1]?.endsWith('/server/bridge.mjs')).toBe(true)
+  expect(argv?.slice(2)).toEqual(['--session', 'test-session', '--cwd', '/repo'])
+})
+
+test('a command sent again runs one model call, and ending the session ends the attachment', async ($, on) => {
+  let forks = 0
+  const posted: string[] = []
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('env.get', () => ({ value: undefined })) // no daemon probe
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.messages', () => ({ value: [] }))
+  on('clock.sleep', () => new Promise(() => undefined))
+  on('http.fetch', (_, e) => {
+    posted.push(new URL(e.url).pathname)
+    return { value: { status: 204, ok: true, headers: {}, text: '' } }
+  })
+  on('model.fork', () => {
+    forks++
+    return { value: { isAnswered: true, text: 'answer', usage: {} } as never }
+  })
+  on('process.spawn', async function* () {
+    yield { stream: 'stdout', text: '{"type":"attached","role":"started","pid":1,"generation":"g1","url":"http://127.0.0.1:1","tab":"t1","token":"t"}\n' }
+    yield { stream: 'stdout', text: '{"type":"fork","id":"call-1","prompt":"why?"}\n{"type":"fork","id":"call-1","prompt":"why?"}\n' }
+    await new Promise(() => undefined)
+    return { value: { code: 0, signal: null } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'sidechat', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  await new Promise(r => setTimeout(() => r(undefined), 200))
+  expect(forks).toBe(1)
+  expect(posted.filter(p => p === '/model-result').length).toBe(1)
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 'test-session' } as never)
+  expect(posted).toContain('/end')
 })
 
 const usage = { input_tokens: 1599999, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
@@ -48,7 +92,7 @@ for (const failure of [{ reason: 'nothing-to-fork' }, { reason: 'empty-reply', u
     })
     on('model.fork', () => ({ value: { isAnswered: false, ...failure } }))
     on('process.spawn', async function* () {
-      yield { stream: 'stdout', text: '{"type":"ready","url":"http://127.0.0.1:1","token":"t"}\n' }
+      yield { stream: 'stdout', text: '{"type":"attached","role":"started","pid":1,"generation":"g1","url":"http://127.0.0.1:1","tab":"t1","token":"t"}\n' }
       yield { stream: 'stdout', text: '{"type":"fork","id":"call-1","prompt":"why?"}\n' }
       await new Promise(() => undefined)
       return { value: { code: 0, signal: null } }
@@ -72,7 +116,7 @@ test('/sidechat with a window already connected prints where it is and launches 
   on('session.messages', () => ({ value: [] }))
   on('clock.sleep', () => new Promise<never>(() => {}))
   on('process.spawn', async function* () {
-    yield { stream: 'stdout' as const, text: '{"type":"ready","url":"http://127.0.0.1:5555","token":"t"}\n' }
+    yield { stream: 'stdout' as const, text: '{"type":"attached","role":"started","pid":1,"generation":"g1","url":"http://127.0.0.1:5555","tab":"t1","token":"t"}\n' }
     await new Promise<never>(() => {})
   })
   on('process.run', (_, e) => {

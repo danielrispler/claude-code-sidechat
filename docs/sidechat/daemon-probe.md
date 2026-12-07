@@ -2,7 +2,7 @@
 
 This guide checks the shared daemon from [#48](https://github.com/danielrispler/claude-code-sidechat/issues/48) under real Claude Code teardown, on macOS, Linux and Windows ([#49](https://github.com/danielrispler/claude-code-sidechat/issues/49)). CI can't do this, because the automated suite uses fake parents rather than Claude Code.
 
-With `SIDECHAT_DAEMON_PROBE=1`, a bare `/sidechat` attaches the terminal to the shared daemon through the production bridge instead of opening the v1 window. It prints which daemon it reached and the session id and cwd the mod reads. It makes no model call, so use disposable sessions and never type a prompt: slash commands and `!` shell lines only. A platform fails the gate on any unexpected result. Fix the launcher (`startDetached` in `server/platform.mjs`) and repeat the whole run on that OS.
+With `SIDECHAT_DAEMON_PROBE=1`, a bare `/sidechat` attaches the terminal to the shared daemon through the production bridge without opening the window. It prints which daemon it reached and the session id and cwd the mod reads. It makes no model call, so use disposable sessions and never type a prompt: slash commands and `!` shell lines only. A platform fails the gate on any unexpected result. Fix the launcher (`startDetached` in `server/platform.mjs`) and repeat the whole run on that OS.
 
 ## Setup
 

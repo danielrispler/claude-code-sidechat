@@ -13,7 +13,7 @@ const api = await startFakeOpenAI()
 test.after(() => api.close())
 
 const here = fileURLToPath(new URL('.', import.meta.url))
-const SERVER = join(here, '..', 'server', 'server.mjs')
+const BRIDGE = join(here, '..', 'server', 'bridge.mjs')
 
 // Engine profiles as the developer writes them in the config file.
 const PROFILES = {
@@ -26,32 +26,37 @@ const PROFILES = {
   slow: { type: 'openai-compatible', baseUrl: api.url, model: 'slow-model' },
 }
 
-function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, env, cwd } = {}) {
+// One terminal (the fake parent, test/parent.mjs) joined through the production
+// bridge to a daemon of its own, unless `runtime` names a daemon to share.
+// Resolves the bridge's attached line: the window `url`, this attachment's
+// `token` and `tab`, and the daemon's `pid`.
+function start({ tmp = mkdtempSync(join(tmpdir(), 'sidechat-test-')), settings, env, cwd, runtime = join(mkdtempSync(join(tmpdir(), 'sc-')), 'run') } = {}) {
   const config = join(tmp, 'config')
   if (settings) {
     mkdirSync(config, { recursive: true })
     writeFileSync(join(config, 'settings.json'), JSON.stringify({ profiles: PROFILES, ...settings }))
     writeFileSync(join(config, 'keys.json'), JSON.stringify({ test: 'test-key', strict: 'test-key', quiet: 'test-key', tiny: 'test-key' }))
   }
-  const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER, '--session', 'test-session', ...(cwd ? ['--cwd', cwd] : [])], {
+  const parent = spawn(process.execPath, [join(here, 'parent.mjs'), BRIDGE, '--session', 'test-session', '--cwd', cwd ?? process.cwd()], {
     // Not a Mac unless a test says so, so no test builds the real Apple helper.
     // An `undefined` in `env` removes that variable.
-    env: Object.fromEntries(Object.entries({ ...process.env, SIDECHAT_TMP: tmp, SIDECHAT_CONFIG: config, SIDECHAT_MACOS_VERSION: 'none', ...env }).filter(([, v]) => v !== undefined)),
+    env: Object.fromEntries(Object.entries({ ...process.env, SIDECHAT_TMP: tmp, SIDECHAT_CONFIG: config, SIDECHAT_RUNTIME: runtime, SIDECHAT_MACOS_VERSION: 'none', ...env }).filter(([, v]) => v !== undefined)),
     stdio: ['ignore', 'pipe', 'inherit'],
   })
-  return new Promise(resolve => {
-    const got = { parent, tmp, lines: [] }
+  return new Promise((resolve, reject) => {
+    const got = { parent, tmp, runtime, lines: [] }
     let buf = ''
     parent.stdout.on('data', d => {
       buf += d
       for (const line of buf.split('\n').slice(0, -1)) {
         const m = JSON.parse(line)
         got.lines.push(m)
-        if (m.type === 'pid') got.pid = m.pid
-        if (m.type === 'ready') Object.assign(got, m)
+        if (m.type === 'pid') got.bridgePid = m.pid
+        if (m.type === 'attached') Object.assign(got, m)
+        if (m.type === 'failed') reject(Error(m.message))
       }
       buf = buf.slice(buf.lastIndexOf('\n') + 1)
-      if (got.pid && got.url) resolve(got)
+      if (got.bridgePid && got.url) resolve(got)
     })
   })
 }
@@ -77,21 +82,28 @@ async function post(s, path, body) {
     const id = state.settings[path === '/ask' ? 'askEngine' : 'smartEngine']
     body = { ...body, engine: { id, revision: state.engines.find(e => e.id === id)?.revision } }
   }
-  return fetch(s.url + path, { method: 'POST', headers: await browserHeaders(s), body: JSON.stringify(body) })
+  return fetch(s.url + tabbed(s, path), { method: 'POST', headers: await browserHeaders(s), body: JSON.stringify(body) })
 }
+// A browser write names its tab; engine profiles belong to none.
+const tabbed = (s, path) => (path === '/profiles' || path === '/models' ? path : `${path}?tab=${s.tab}`)
 
-// The first event a new window gets: the server's snapshot.
+// Complete SSE frames in `text` for the tab of `s`, unwrapped: { event, data }.
+const tabFrames = (s, text) => text.split('\n\n').slice(0, -1).filter(f => f.startsWith('event:'))
+  .map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
+  .filter(f => f.data?.tab === s.tab).map(f => ({ event: f.event, data: f.data.data }))
+
+// What a new window gets for this tab first: the server's snapshot.
 async function snapshotOf(s) {
   const reader = (await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })).body.getReader()
   const decoder = new TextDecoder()
-  let frame = ''
-  while (!frame.includes('\n\n')) {
+  let text = ''
+  for (;;) {
+    const found = tabFrames(s, text).find(f => f.event === 'snapshot')
+    if (found) { await reader.cancel(); return found.data }
     const { value, done } = await reader.read()
     if (done) throw Error('Stream closed before snapshot')
-    frame += decoder.decode(value, { stream: true })
+    text += decoder.decode(value, { stream: true })
   }
-  await reader.cancel()
-  return JSON.parse(frame.split('\n\n')[0].slice('event: snapshot\ndata: '.length))
 }
 
 // Opens the window's event stream; `find(check)` resolves the first chat message
@@ -105,11 +117,7 @@ async function watch(s) {
   const find = async (check, what) => {
     const end = Date.now() + 6000
     while (Date.now() < end) {
-      for (const frame of raw.split('\n\n').slice(0, -1)) { // complete frames only
-        if (!frame.startsWith('event: msg\n')) continue
-        const m = JSON.parse(frame.slice(frame.indexOf('data: ') + 6))
-        if (check(m)) return { msg: m, raw }
-      }
+      for (const f of tabFrames(s, raw)) if (f.event === 'msg' && check(f.data)) return { msg: f.data, raw }
       const { value, done } = await reader.read()
       if (done) break
       raw += decoder.decode(value, { stream: true })
@@ -188,10 +196,10 @@ test('mod and browser endpoints require their own credentials', async () => {
   try {
     const { cookie } = await browserHeaders(s)
     const request = (path, headers) => fetch(s.url + path, { method: 'POST', headers })
-    for (const path of ['/transcript', '/mirror', '/model-result', '/reset', '/shutdown', '/open', '/launch-code']) {
+    for (const path of ['/transcript', '/mirror', '/model-result', '/reset', '/end', '/open', '/launch-code', '/commands']) {
       assert.equal((await request(path, { cookie, origin: s.url })).status, 403, path)
     }
-    for (const path of ['/ask', '/cancel', '/translate', '/new-chat', '/settings']) {
+    for (const path of ['/ask', '/cancel', '/translate', '/new-chat', '/settings'].map(p => tabbed(s, p))) {
       assert.equal((await modPost(s, path, {})).status, 403, path)
       assert.equal((await request(path, { origin: s.url })).status, 403, path)
       assert.equal((await request(path, { cookie })).status, 403, path)
@@ -205,17 +213,17 @@ test('mod and browser endpoints require their own credentials', async () => {
 test('keeps its settings and temp folder under the sidechat name', async () => {
   const home = mkdtempSync(join(tmpdir(), 'sidechat-test-'))
   // The home, config and temp dirs, under the names each OS reads them from.
-  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), TMPDIR: home, TEMP: home, TMP: home }
-  for (const name of ['XDG_CONFIG_HOME', 'SIDECHAT_CONFIG', 'SIDECHAT_TMP']) delete env[name]
+  const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData'), LOCALAPPDATA: join(home, 'AppData', 'Local'), TMPDIR: home, TEMP: home, TMP: home }
+  for (const name of ['XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'SIDECHAT_CONFIG', 'SIDECHAT_TMP', 'SIDECHAT_RUNTIME']) delete env[name]
   const config = process.platform === 'win32' ? join(home, 'AppData', 'sidechat') : join(home, '.config', 'sidechat')
-  const parent = spawn(process.execPath, [join(here, 'parent.mjs'), SERVER], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+  const parent = spawn(process.execPath, [join(here, 'parent.mjs'), BRIDGE], { env, stdio: ['ignore', 'pipe', 'inherit'] })
   try {
     let out = ''
     parent.stdout.on('data', d => { out += d })
-    assert.ok(await waitFor(() => /"ready".*\n/.test(out)), 'server is ready')
-    const ready = JSON.parse(out.split('\n').find(l => l.includes('"ready"')))
+    assert.ok(await waitFor(() => /"attached".*\n/.test(out)), 'the terminal attached')
+    const ready = JSON.parse(out.split('\n').find(l => l.includes('"attached"')))
     const headers = await browserHeaders(ready)
-    assert.equal((await fetch(`${ready.url}/settings`, { method: 'POST', headers, body: '{"scope":"full"}' })).status, 204)
+    assert.equal((await fetch(`${ready.url}${tabbed(ready, '/settings')}`, { method: 'POST', headers, body: '{"scope":"full"}' })).status, 204)
     assert.ok(existsSync(join(config, 'settings.json')), 'settings saved in the sidechat config dir')
     assert.ok(readdirSync(home).some(n => n.startsWith('sidechat-')), 'session folder is named for sidechat')
   } finally { parent.kill('SIGKILL') }
@@ -508,7 +516,7 @@ async function openWindow(s) {
   const decoder = new TextDecoder()
   let text = ''
   void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
-  const frames = () => text.split('\n\n').slice(0, -1).filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
+  const frames = () => tabFrames(s, text)
   await waitFor(() => frames().some(f => f.event === 'snapshot'))
   return { frames, raw: () => text, snapshot: () => frames().filter(f => f.event === 'snapshot').at(-1).data, close: () => reader.cancel() }
 }
@@ -915,10 +923,10 @@ test('saving a setting keeps profiles added to the file after the server started
   } finally { s.parent.kill('SIGKILL') }
 })
 
-test('exits on POST /shutdown', async () => {
+test('the last terminal ending its attachment (POST /end) stops the daemon', async () => {
   const s = await start()
   try {
-    await fetch(`${s.url}/shutdown`, { method: 'POST', headers: { 'x-sidechat-token': s.token } })
+    await modPost(s, '/end')
     assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited')
   } finally { s.parent.kill('SIGKILL') }
 })
@@ -935,10 +943,10 @@ async function startWithTree(env = {}) {
   return { ...s, tree: JSON.parse(readFileSync(pidsFile, 'utf8')) }
 }
 
-test('/shutdown kills every helper process tree', async () => {
+test('the last attachment ending kills every helper process tree', async () => {
   const s = await startWithTree()
   try {
-    await fetch(`${s.url}/shutdown`, { method: 'POST', headers: { 'x-sidechat-token': s.token } })
+    await modPost(s, '/end')
     assert.ok(await waitFor(() => !isAlive(s.pid)), 'server exited')
     assert.ok(await waitFor(() => !isAlive(s.tree.child) && !isAlive(s.tree.grandchild)), 'no helper or grandchild survives')
   } finally { s.parent.kill('SIGKILL'); for (const pid of Object.values(s.tree ?? {})) try { process.kill(pid, 'SIGKILL') } catch {} }
@@ -1253,7 +1261,7 @@ test('the Apple helper restarts after a crash, stops when idle and dies with the
     assert.equal((await fastBlock(s, win, 'Later.', 'r3')).translation, 'LATER.', 'and starts again on the next use')
     const third = helperPids(log)[2]
     assert.ok(isAlive(third))
-    await modPost(s, '/shutdown')
+    await modPost(s, '/end')
     assert.ok(await waitFor(() => !isAlive(third)), 'the helper dies with the server')
   } finally { await win?.close(); s.parent.kill('SIGKILL') }
 })

@@ -11,7 +11,8 @@ import net from 'node:net'
 import { join } from 'node:path'
 import { controlEndpoint, killTree, privacyProblem } from './platform.mjs'
 
-export const PROTOCOL = 1
+// 2: the attach carries the session, and `attached` the window address and the attachment's credential.
+export const PROTOCOL = 2
 const MAX_LINE = 16 * 1024
 const HANDSHAKE_MS = 2000
 const LOCK_WAIT_MS = 5000
@@ -132,10 +133,11 @@ export function readLines(socket, onLine) {
 export const sendLine = (socket, m) => socket.write(`${JSON.stringify(m)}\n`)
 
 // Connects and checks the peer proves it holds the credential. With `attach`,
-// proves this side too and resolves { socket, welcome }; without, it only
-// identifies the owner and hangs up. Rejects with a DiscoveryError: absent,
+// proves this side too, sending `joining` (the session it attaches) only then,
+// and resolves { socket, welcome }; without, it only identifies the owner and
+// hangs up. Rejects with a DiscoveryError: absent,
 // foreign, incompatible, draining, closed or timeout.
-export function handshake(endpoint, secret, { attach = true, timeoutMs = HANDSHAKE_MS } = {}) {
+export function handshake(endpoint, secret, { attach = true, joining = {}, timeoutMs = HANDSHAKE_MS } = {}) {
   return new Promise((resolve, reject) => {
     const nonce = randomBytes(16).toString('hex')
     const socket = net.connect(endpoint.path)
@@ -164,7 +166,7 @@ export function handshake(endpoint, secret, { attach = true, timeoutMs = HANDSHA
           return resolve({ welcome: m })
         }
         step = 'attach'
-        return sendLine(socket, { type: 'attach', proof: hmac(secret, 'client', m.nonce, nonce), pid: process.pid })
+        return sendLine(socket, { ...joining, type: 'attach', proof: hmac(secret, 'client', m.nonce, nonce), pid: process.pid })
       }
       if (step === 'attach') {
         if (m?.type !== 'attached') return fail('foreign', foreign(endpoint))
@@ -184,16 +186,17 @@ const foreign = endpoint =>
 
 // Attaches to the running daemon, or starts candidates until one is elected:
 // at most ATTEMPTS, each waiting at most READY_MS. A candidate that never got
-// ready is killed. Resolves { socket, welcome, candidate? }.
-export async function discover(p, { startCandidate }) {
+// ready is killed. `joining` is what the attachment is for ({ session, cwd }).
+// Resolves { socket, welcome, candidate? }.
+export async function discover(p, { startCandidate, joining }) {
   const secret = bootstrapSecret(p)
   let candidate
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    try { return { ...await handshake(p.endpoint, secret), candidate } } catch (err) {
+    try { return { ...await handshake(p.endpoint, secret, { joining }), candidate } } catch (err) {
       if (err.code === 'foreign' || err.code === 'incompatible') throw err
     }
     candidate = started(startCandidate())
-    const connection = await whenReady(p, secret, candidate)
+    const connection = await whenReady(p, secret, candidate, joining)
     if (connection) return { ...connection, candidate }
     if (candidate.exit === undefined) await killTree(candidate.child)
   }
@@ -209,11 +212,11 @@ function started(child) {
 
 // Polls for the elected daemon, ours or a rival's; undefined once the
 // candidate has exited with nobody answering, or the wait is over.
-async function whenReady(p, secret, candidate) {
+async function whenReady(p, secret, candidate, joining) {
   const end = Date.now() + READY_MS
   while (Date.now() < end) {
     const exited = candidate.exit !== undefined
-    try { return await handshake(p.endpoint, secret) } catch (err) {
+    try { return await handshake(p.endpoint, secret, { joining }) } catch (err) {
       if (err.code === 'foreign' || err.code === 'incompatible') throw err
     }
     if (exited) return undefined

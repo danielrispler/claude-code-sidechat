@@ -165,7 +165,7 @@ test('each attachment holds and translates its own Mirror blocks, even for the s
   assert.ok(!b.events.some(e => e.event === 'block' && e.data.translation), 'B’s window never sees A’s translation')
 })
 
-test('closing one attachment kills its own helpers and ends its work, while the other keeps running', async () => {
+test('closing one attachment kills its own helpers and interrupts its work, while the other keeps running', async () => {
   const scope = userScope()
   const a = attach(scope, 'session-a', { askEngine: 'hung' })
   const b = attach(scope, 'session-b', { askEngine: 'hung' })
@@ -174,7 +174,9 @@ test('closing one attachment kills its own helpers and ends its work, while the 
   const [ca, cb] = await Promise.all([a, b].map(s => waitFor(() => s.children[0], 'a CLI helper')))
   try {
     await a.attachment.close()
-    assert.equal((await answer(a)).meta.isCancelled, true)
+    const ended = await answer(a)
+    assert.match(ended.error, /^Interrupted: .*Ask again/, 'an uncertain answer asks for a deliberate retry')
+    assert.equal(ended.meta.isCancelled, undefined)
     await waitFor(() => !isAlive(ca.pid), 'A’s helper to die')
     assert.ok(isAlive(cb.pid), 'B’s helper lives')
     assert.equal(b.attachment.snapshot().chat.find(m => m.kind === 'answer').done, false, 'B’s answer still runs')

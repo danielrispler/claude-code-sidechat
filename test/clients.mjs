@@ -18,14 +18,19 @@ export function terminals(env = {}) {
   const runtime = join(tmp, 'run')
   const launches = join(tmp, 'launches.txt')
   const started = []
-  const base = { SIDECHAT_RUNTIME: runtime, SIDECHAT_LAUNCHER: join(here, 'recorded-browser.mjs'), SIDECHAT_LAUNCH_LOG: launches, ...env }
+  // The daemon reads its config and keeps its temp folder here, never in the user's own; no test builds the Apple helper.
+  const base = {
+    SIDECHAT_RUNTIME: runtime, SIDECHAT_LAUNCHER: join(here, 'recorded-browser.mjs'), SIDECHAT_LAUNCH_LOG: launches,
+    SIDECHAT_CONFIG: join(tmp, 'config'), SIDECHAT_TMP: tmp, SIDECHAT_MACOS_VERSION: 'none', ...env,
+  }
   return {
     tmp,
     runtime,
     // The URLs the browser launcher was asked to open, in order.
     launches: () => (existsSync(launches) ? readFileSync(launches, 'utf8').split('\n').filter(Boolean) : []),
-    start: async (extra = {}) => {
-      const client = await startClient({ ...base, ...extra })
+    // `args` go to the bridge, as the mod passes them (--session, --cwd).
+    start: async (extra = {}, args = []) => {
+      const client = await startClient({ ...base, ...extra }, args)
       started.push(client)
       return client
     },
@@ -40,8 +45,8 @@ export function terminals(env = {}) {
 }
 
 // Resolves once the bridge reports `attached` or `failed`, or its parent exits.
-export function startClient(env) {
-  const parent = spawn(process.execPath, [join(here, 'parent.mjs'), BRIDGE], {
+export function startClient(env, args = []) {
+  const parent = spawn(process.execPath, [join(here, 'parent.mjs'), BRIDGE, ...args], {
     env: Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([, v]) => v !== undefined)),
     stdio: ['ignore', 'pipe', 'inherit'],
   })

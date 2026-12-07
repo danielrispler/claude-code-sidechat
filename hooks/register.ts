@@ -1,8 +1,9 @@
 import type { ApiContentBlock, EngineInterface, Register, SessionAppendDoor, SessionAppendMessage, SessionMessage } from 'claude-code'
 
-// The mod starts a local node server (server/server.mjs) the first time /sidechat
-// runs, feeds it the session after each main turn, and runs the Claude-side
-// model calls it asks for. Every command answer is display-only, so nothing
+// The first bare /sidechat joins this terminal to the user's one local daemon
+// through a bridge (server/bridge.mjs); the mod then feeds the daemon this
+// session after each main turn, and runs the Claude-side model calls it asks
+// of this terminal. Every command answer is display-only, so nothing
 // here reaches the main session's requests.
 //
 // It also keeps the mirror's buffer: the main conversation's append events
@@ -15,7 +16,7 @@ const READY_TIMEOUT_MS = 10_000
 
 type Msg = { role: 'user' | 'assistant'; text: string; isPrompt: boolean; tools: string[] }
 type Server = { url: string; token: string }
-// The wire type of POST /mirror's blocks (server/server.mjs reads the same).
+// The wire type of POST /mirror's blocks (server/attachment.mjs reads the same).
 type Block =
   | { kind: 'prompt' | 'reply'; uuid: string; index: number; text: string }
   | { kind: 'tool'; uuid: string; index: number; toolUseId: string; tool: string; input: string }
@@ -31,8 +32,7 @@ const clip = (s: string) =>
 
 const shown = (text: string) => ({ text, isTextDisplayOnly: true as const })
 
-let server: Server | undefined
-let starting: Promise<Server | undefined> | undefined
+let server: Server | undefined // the window's address and this attachment's credential
 
 // The mirror buffer, for the session `bufferSession`; `seen` holds every main
 // row's uuid since the mod loaded, kept or not, to find where the buffer begins.
@@ -154,8 +154,12 @@ function sendOpening($: EngineInterface) {
   return mirrorQueue
 }
 
-// One Claude call the server asked for; its answer (or failure) always goes back.
+// One Claude call the daemon asked for; its answer (or failure) always goes
+// back. A command the bridge printed again is never run twice.
+const launched = new Set<string>()
 async function runClaude($: EngineInterface, m: Line) {
+  if (!m.id || launched.has(m.id)) return
+  launched.add(m.id)
   try {
     const r = m.type === 'fork'
       ? await $.model.fork({ prompt: m.prompt ?? '' })
@@ -168,75 +172,23 @@ async function runClaude($: EngineInterface, m: Line) {
   }
 }
 
-// Starts the server once; resolves when it prints its address, or undefined.
-function startServer($: EngineInterface, cwd: string): Promise<Server | undefined> {
-  if (server) return Promise.resolve(server)
-  if (starting) return starting
-  starting = new Promise(resolve => {
-    void $.clock.sleep(READY_TIMEOUT_MS).then(() => resolve(undefined))
-    void (async () => {
-      const child = $.process.spawn({
-        argv: ['node', `${$.plugin.root}/server/server.mjs`, '--session', await $.session.id(), '--cwd', cwd],
-      })
-      let buffer = ''
-      try {
-        // The loop lives as long as the module: leaving it kills node.
-        for await (const piece of child) {
-          if (!('stream' in piece) || piece.stream !== 'stdout') continue
-          buffer += piece.text
-          let nl: number
-          while ((nl = buffer.indexOf('\n')) >= 0) {
-            const line = buffer.slice(0, nl)
-            buffer = buffer.slice(nl + 1)
-            let m: Line
-            try { m = JSON.parse(line) } catch { continue }
-            if (m.type === 'ready' && m.url && m.token) {
-              server = { url: m.url, token: m.token }
-              resolve(server)
-            }
-            if ((m.type === 'fork' || m.type === 'haiku') && m.id) void runClaude($, m)
-          }
-        }
-      } catch (err) {
-        $.ui.log(`sidechat: server stream failed: ${err}`, { to: 'debug' })
-      } finally {
-        server = undefined
-        starting = undefined
-        isMirrorLoaded = false
-        resolve(undefined)
-      }
-    })()
-  })
-  return starting
-}
-
-// The gated daemon probe (#48; run in real terminals by #49). With
-// SIDECHAT_DAEMON_PROBE=1 a bare /sidechat attaches this terminal to the shared
-// daemon through the production bridge (server/bridge.mjs) instead of opening
-// the v1 window, and shows what a person checks by hand: which daemon, and the
-// session id and cwd the mod reads now and read at each start and end. It
-// makes no model call and posts nothing.
-type BridgeLine = { type?: string; role?: string; pid?: number; generation?: string; message?: string }
+// This terminal's bridge to the user's one daemon (server/bridge.mjs). It
+// attaches, prints the window's address and this attachment's own credential,
+// then prints each Claude call the daemon asks of this terminal. Started once,
+// by a bare /sidechat; resolves with its attached or failed line, or undefined.
+type BridgeLine = Line & { role?: string; pid?: number; generation?: string; message?: string }
 let bridge: Promise<BridgeLine | undefined> | undefined
-const observed: string[] = []
-const isProbing = async ($: EngineInterface) => (await $.env.get('SIDECHAT_DAEMON_PROBE')) === '1'
 
-async function observe($: EngineInterface, what: string) {
-  if (!(await isProbing($))) return
-  const [id, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
-  observed.push(`${what}; read ${id}, cwd ${cwd}`)
-}
-
-// Starts the bridge once; resolves with its attached or failed line, or undefined.
 function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
   if (bridge) return bridge
   bridge = new Promise(resolve => {
     void $.clock.sleep(READY_TIMEOUT_MS).then(() => resolve(undefined))
     void (async () => {
-      const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/server/bridge.mjs`] })
+      const [session, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+      const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/server/bridge.mjs`, '--session', session, '--cwd', cwd] })
       let buffer = ''
       try {
-        // The loop lives as long as the bridge: leaving it ends the attachment.
+        // The loop lives as long as the bridge: leaving it kills node and ends the attachment.
         for await (const piece of child) {
           if (!('stream' in piece) || piece.stream !== 'stdout') continue
           buffer += piece.text
@@ -246,19 +198,37 @@ function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
             buffer = buffer.slice(nl + 1)
             let m: BridgeLine
             try { m = JSON.parse(line) } catch { continue }
+            if (m.type === 'attached' && m.url && m.token) server = { url: m.url, token: m.token }
             if (m.type === 'attached' || m.type === 'failed') resolve(m)
             if (m.type === 'daemon-lost') observed.push('the daemon went away')
+            if (m.type === 'fork' || m.type === 'haiku') void runClaude($, m)
           }
         }
       } catch (err) {
         $.ui.log(`sidechat: bridge stream failed: ${err}`, { to: 'debug' })
       } finally {
+        server = undefined
         bridge = undefined
+        isMirrorLoaded = false
         resolve(undefined)
       }
     })()
   })
   return bridge
+}
+
+// The gated daemon probe (#48; run in real terminals by #49). With
+// SIDECHAT_DAEMON_PROBE=1 a bare /sidechat attaches this terminal through the
+// bridge without opening the window, and shows what a person checks by hand:
+// which daemon, and the session id and cwd the mod reads now and read at each
+// start and end. It makes no model call and posts nothing.
+const observed: string[] = []
+const isProbing = async ($: EngineInterface) => (await $.env.get('SIDECHAT_DAEMON_PROBE')) === '1'
+
+async function observe($: EngineInterface, what: string) {
+  if (!(await isProbing($))) return
+  const [id, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+  observed.push(`${what}; read ${id}, cwd ${cwd}`)
 }
 
 async function probeDaemon($: EngineInterface) {
@@ -296,13 +266,17 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'sidechat' }, async ($, e) => {
-    if (e.args.trim() === 'new') {
+    const args = e.args.trim()
+    if (args === 'new') {
       await post($, '/reset', {})
       return shown(server ? 'sidechat: new side chat.' : 'sidechat: no window yet; run /sidechat.')
     }
+    // Only a bare /sidechat joins this terminal to the window.
+    if (args) return shown('sidechat: run /sidechat to open the window for this session, or /sidechat new for a new side chat.')
     if (await isProbing($)) return probeDaemon($)
-    const ready = await startServer($, await $.session.cwd())
-    if (!ready) return shown('sidechat: the server did not start (is `node` on PATH?).')
+    const ready = await startBridge($)
+    if (ready?.type === 'failed') return shown(ready.message ?? 'sidechat: could not reach its background process; run /sidechat again.')
+    if (!server) return shown('sidechat: the server did not start (is `node` on PATH?).')
     await pushTranscript($)
     await sendOpening($)
     // The server owns the launch (its platform adapter picks the command per OS),
@@ -325,8 +299,9 @@ export const register: Register = on => {
   on('session.end', async ($, e, next) => {
     await observe($, `session.end ${e.reason}: ending ${e.sessionId}`)
     // A /clear or an in-place resume goes on under a new session id: the
-    // server stays, and learns the new id with the next mirror push.
-    if (e.reason !== 'clear' && e.reason !== 'resume') await post($, '/shutdown', {}).catch(() => undefined)
+    // attachment stays, and learns the new id with the next mirror push.
+    // Any other end ends this terminal's attachment at once.
+    if (e.reason !== 'clear' && e.reason !== 'resume') await post($, '/end', {}).catch(() => undefined)
     return next(e)
   })
 }

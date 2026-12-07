@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-// Stands in for the engine and the sidechat server: the server's ready line
+// Stands in for the engine and the sidechat bridge: its attached line
 // comes over the spawned child's stdout, and every POST the mod makes is kept.
 function fakeServer(on: On, opts: { session?: () => string; rows?: () => unknown[] } = {}) {
   const posts: { path: string; body: any }[] = []
@@ -15,7 +15,7 @@ function fakeServer(on: On, opts: { session?: () => string; rows?: () => unknown
   on('clock.sleep', () => new Promise(() => {}))
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } as never }))
   on('process.spawn', async function* () {
-    yield { stream: 'stdout' as const, text: '{"type":"ready","url":"http://127.0.0.1:1","token":"t"}\n' }
+    yield { stream: 'stdout' as const, text: '{"type":"attached","role":"started","pid":1,"generation":"g1","url":"http://127.0.0.1:1","tab":"t1","token":"t"}\n' }
     await held
     return { value: { code: 0, signal: null } }
   })
@@ -77,7 +77,7 @@ test('after opening, each kept row goes to the server as it lands; a /clear keep
   await append($, 'p2', 'prompt', 'user', [{ type: 'text', text: 'second' }])
   await open($)
 
-  expect(fake.posts.some(p => p.path === '/shutdown')).toBe(false)
+  expect(fake.posts.some(p => p.path === '/end')).toBe(false)
   expect(fake.mirror().map(p => [p.body.session, p.body.isOpening ?? false, p.body.blocks.map((b: { uuid: string }) => b.uuid)])).toEqual([
     ['s1', true, ['p1']],
     ['s1', false, ['r1']],
