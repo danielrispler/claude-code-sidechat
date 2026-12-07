@@ -19,6 +19,9 @@ import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './
 const CALL_TIMEOUT_MS = 120_000
 const HISTORY_TURNS = 6
 const SOURCE_LANG = 'en' // Claude writes English
+// What an answer still running when its attachment ends says: whether its call
+// finished is unknown, so it is never sent again on its own.
+const INTERRUPTED = 'Interrupted: the terminal went away before the answer came back. Ask again to retry.'
 
 const CLI_NOTICE = [
   'A CLI engine runs the command from your config file with that CLI\'s own permissions, and only for questions you type here.',
@@ -363,8 +366,8 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
       put(r.text)
       msg.meta = r.footer
     } catch (err) {
-      const isCancelled = signal?.aborted === true
-      if (!isCancelled) msg.error = String(err.message ?? err)
+      const isCancelled = signal?.aborted === true && !isClosed
+      if (!isCancelled) msg.error = isClosed ? INTERRUPTED : String(err.message ?? err)
       msg.meta = { engine: profiles[id]?.label ?? id, latencyMs: Date.now() - started, claudeQuota: msg.files || profiles[id]?.type.startsWith('claude-') ? undefined : 0, ...(isCancelled && { isCancelled }) }
       if (!isCancelled) log(`${id} failed: ${err}`)
     }
@@ -719,9 +722,10 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
       appendChat({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new thread', done: true })
       threadStart = chat.length
     },
-    // Ends this attachment: its running and queued work is cancelled, its pending
-    // mod calls settle at once (a late result's usage still counts here), and the
-    // helper processes it started die, tree and all. Other attachments are untouched.
+    // Ends this attachment: its running and queued Asks are interrupted (never
+    // retried on their own), its pending mod calls settle at once (a late result's
+    // usage still counts here), and the helper processes it started die, tree and
+    // all. Other attachments are untouched.
     async close() {
       if (isClosed) return
       isClosed = true

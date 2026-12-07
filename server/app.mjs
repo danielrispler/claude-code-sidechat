@@ -1,0 +1,282 @@
+// The window's local HTTP server, run inside the user's daemon (SPEC #19):
+// one per daemon, serving every joined terminal's session tab on 127.0.0.1.
+// It streams every tab to the window over one SSE stream, calls
+// OpenAI-compatible APIs directly (a plain model call: no tools, no files),
+// and hands each attachment's Claude calls to that terminal's bridge, which
+// long-polls for them. Each session's data and work live in its attachment
+// (attachment.mjs); what the OS user shares lives in the user scope
+// (user-scope.mjs).
+//
+// Credentials: the browser holds a cookie got through a single-use launch
+// code; each attachment holds its own token (the `x-sidechat-token` header),
+// which reaches only that attachment's routes and commands. Browser writes
+// name their tab (`?tab=`); a tab id is an address, not a credential.
+
+import { randomBytes } from 'node:crypto'
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createApple } from './apple.mjs'
+import { createAttachment } from './attachment.mjs'
+import { profileStore, validEndpoint } from './profile-store.mjs'
+import { validApiKey } from './openai.mjs'
+import { configDir, launch, launchCommands, tempDir } from './platform.mjs'
+import { createUserScope } from './user-scope.mjs'
+
+const UI = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8')
+const POLL_MS = 20_000 // the longest a bridge's command poll is held open
+
+const readJson = req =>
+  new Promise(resolve => {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', c => {
+      body += c
+      if (body.length > 20_000_000) req.destroy()
+    })
+    // Always an object: `null` or a bare value from a caller reads as an empty body.
+    req.on('end', () => { try { const v = JSON.parse(body || '{}'); resolve(v && typeof v === 'object' ? v : {}) } catch { resolve({}) } })
+  })
+
+const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+
+const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/model-result', '/reset', '/commands'])
+const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/new-chat'])
+const userPosts = new Set(['/profiles', '/models'])
+
+// Resolves { url, attach, detach, close } once it listens. `startHelper`
+// spawns a child the daemon owns; `onEnd(tab)` is told when a terminal ends
+// its attachment (POST /end), so the daemon can let its bridge go.
+export async function startApp({ startHelper, onEnd }) {
+  // Only the log lives on disk; a fresh folder per daemon, so two never collide.
+  const dir = mkdtempSync(join(process.env.SIDECHAT_TMP ?? tempDir(), 'sidechat-'))
+  const log = line => { try { appendFileSync(join(dir, 'server.log'), `${new Date().toISOString()} ${line}\n`) } catch {} }
+  const store = profileStore(process.env.SIDECHAT_CONFIG ?? configDir())
+  const user = createUserScope({ store, stored: store.settings(), log })
+  const apple = createApple({ start: startHelper, log })
+
+  const clients = new Set()
+  const tabs = new Map() // tab id -> { tab, token, attachment, outbox, seq, poll }
+  const byToken = new Map()
+
+  const broadcast = text => {
+    for (const res of clients) {
+      if (res.destroyed) clients.delete(res)
+      else res.write(text)
+    }
+  }
+  const tabList = () => [...tabs.values()].map(e => ({ tab: e.tab, title: e.attachment.title() }))
+  setInterval(() => {
+    if (clients.size) {
+      try { user.refresh() } catch { /* The next request retries reading the config. */ }
+    }
+  }, 1000).unref()
+  // Prunes dead connections, so a closed window stops auto-translate.
+  setInterval(() => broadcast(frame('ping', {})), 15_000).unref()
+
+  // ---- commands: the bridge's long poll ------------------------------------
+  // Each command waits in its attachment's outbox, numbered, until a poll
+  // acknowledges it (`after`): a poll whose answer was lost gets it again,
+  // and the bridge prints each number once.
+  const answerPoll = entry => {
+    const poll = entry.poll
+    if (!poll) return
+    entry.poll = undefined
+    clearTimeout(poll.timer)
+    poll.res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ commands: entry.outbox }))
+  }
+  function poll(entry, body, res) {
+    const after = Number.isSafeInteger(body.after) ? body.after : 0
+    entry.outbox = entry.outbox.filter(c => c.seq > after)
+    answerPoll(entry) // a newer poll replaces one still held
+    entry.poll = { res, timer: setTimeout(() => answerPoll(entry), Math.min(Number(body.waitMs) || POLL_MS, POLL_MS)) }
+    res.on('close', () => { if (entry.poll?.res === res) { clearTimeout(entry.poll.timer); entry.poll = undefined } })
+    if (entry.outbox.length) answerPoll(entry)
+  }
+
+  // ---- attachments ---------------------------------------------------------
+  function attach({ session, cwd }) {
+    const entry = { tab: randomBytes(16).toString('hex'), token: randomBytes(32).toString('hex'), outbox: [], seq: 0, poll: undefined }
+    entry.attachment = createAttachment({
+      // The saved defaults as they are now: each join snapshots them.
+      user, session, cwd, defaults: store.settings(), dir,
+      send: (event, data) => broadcast(frame(event, { tab: entry.tab, data })),
+      isWatched: () => clients.size > 0,
+      deliver: command => {
+        entry.outbox.push({ seq: ++entry.seq, command })
+        answerPoll(entry)
+      },
+      startHelper, apple, log,
+    })
+    tabs.set(entry.tab, entry)
+    byToken.set(entry.token, entry)
+    broadcast(frame('tabs', tabList()))
+    broadcast(frame('snapshot', { tab: entry.tab, data: entry.attachment.snapshot() }))
+    log(`attached, ${tabs.size} now`)
+    return { tab: entry.tab, token: entry.token }
+  }
+
+  // Ends one attachment: its credential stops working at once, then its work
+  // is cancelled and its helpers die. Idempotent.
+  async function detach(tab) {
+    const entry = tabs.get(tab)
+    if (!entry) return
+    tabs.delete(tab)
+    byToken.delete(entry.token)
+    if (entry.poll) { clearTimeout(entry.poll.timer); entry.poll.res.writeHead(410).end(); entry.poll = undefined }
+    await entry.attachment.close()
+    broadcast(frame('tabs', tabList()))
+    log(`detached, ${tabs.size} left`)
+  }
+
+  // ---- HTTP ----------------------------------------------------------------
+  const browserSecret = randomBytes(32).toString('hex')
+  const launchCodes = new Map() // code -> { expires, tab }
+  function launchUrl(base, tab) {
+    const code = randomBytes(32).toString('hex')
+    launchCodes.set(code, { expires: Date.now() + 60_000, tab })
+    setTimeout(() => launchCodes.delete(code), 60_000).unref()
+    return `${base}/?code=${code}`
+  }
+
+  let port = 0
+  const server = createServer(async (req, res) => {
+    // Defense against DNS rebinding: only our own address.
+    if (req.headers.host !== `127.0.0.1:${port}`) { res.writeHead(403).end('forbidden'); return }
+    const base = `http://127.0.0.1:${port}`
+    const url = new URL(req.url, base)
+    const cookie = `sidechat_${port}=${browserSecret}`
+    const hasCookie = req.headers.cookie?.split(';').some(part => part.trim() === cookie)
+    const forbidden = () => res.writeHead(403).end('forbidden')
+
+    if (req.method === 'GET' && url.pathname === '/') {
+      const code = url.searchParams.get('code')
+      let tab = ''
+      if (code !== null) {
+        const launched = launchCodes.get(code)
+        if (!launchCodes.delete(code) || launched.expires <= Date.now()) return forbidden()
+        tab = tabs.has(launched.tab) ? launched.tab : ''
+        res.setHeader('set-cookie', `${cookie}; Path=/; HttpOnly; SameSite=Lax`)
+      } else if (!hasCookie) return forbidden()
+      const nonce = randomBytes(16).toString('base64')
+      const title = tabs.get(tab)?.attachment.title() ?? [...tabs.values()].at(-1)?.attachment.title() ?? 'sidechat'
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+        'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+      })
+      res.end(UI.replaceAll('__NONCE__', nonce).replaceAll('__TAB__', tab).replaceAll('__TITLE__', () => escapeHtml(title)))
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/events') {
+      if (!hasCookie) return forbidden()
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
+      try { user.refresh() } catch { return res.end() }
+      clients.add(res)
+      res.write(frame('tabs', tabList()))
+      for (const entry of tabs.values()) {
+        entry.attachment.windowOpened()
+        res.write(frame('snapshot', { tab: entry.tab, data: entry.attachment.snapshot() }))
+      }
+      req.on('close', () => clients.delete(res))
+      return
+    }
+    if (req.method !== 'POST') { res.writeHead(404).end(); return }
+
+    let entry
+    if (modPosts.has(url.pathname)) {
+      entry = byToken.get(req.headers['x-sidechat-token'])
+      if (!entry) return forbidden()
+    } else if (tabPosts.has(url.pathname) || userPosts.has(url.pathname)) {
+      const sameOrigin = req.headers.origin === undefined ? req.headers['sec-fetch-site'] === 'same-origin' : req.headers.origin === base
+      if (!hasCookie || !sameOrigin) return forbidden()
+      if (tabPosts.has(url.pathname)) {
+        entry = tabs.get(url.searchParams.get('tab'))
+        if (!entry) { res.writeHead(404).end(); return }
+      }
+    } else { res.writeHead(404).end(); return }
+
+    const body = await readJson(req)
+    if (!modPosts.has(url.pathname)) {
+      try { user.refresh() } catch { return res.writeHead(503).end() }
+    }
+    const attachment = entry?.attachment
+    let result
+    switch (url.pathname) {
+      case '/commands': return poll(entry, body, res)
+      case '/profiles': {
+        try {
+          const status = store.saveProfile(body, user.reserved())
+          if (status === 204) user.refresh()
+          return res.writeHead(status).end()
+        } catch { return res.writeHead(503).end() }
+      }
+      case '/models': {
+        if (!validEndpoint(body.baseUrl)) return res.writeHead(400).end()
+        if (body.id !== undefined && typeof body.id !== 'string') return res.writeHead(400).end()
+        const p = Object.hasOwn(user.profiles, body.id) ? user.profiles[body.id] : undefined
+        const key = body.key !== undefined ? body.key : (p && p.baseUrl === body.baseUrl && p.revision === body.revision ? p.key : undefined)
+        if (!validApiKey(key)) return res.writeHead(400).end()
+        try {
+          const upstream = await fetch(body.baseUrl.replace(/\/+$/, '') + '/models', {
+            headers: key ? { authorization: `Bearer ${key}` } : {}, redirect: 'error', signal: AbortSignal.timeout(5000),
+          })
+          if (!upstream.ok) { await upstream.body?.cancel(); return res.writeHead(502).end() }
+          const { data } = await upstream.json()
+          const models = data.map(m => m.id).filter(id => typeof id === 'string' && (!key || !id.includes(key)))
+          return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(models))
+        } catch { return res.writeHead(502).end() }
+      }
+      case '/transcript': result = attachment.receiveTranscript(body); break
+      case '/mirror': result = attachment.receiveMirror(body); break
+      case '/translate': result = attachment.translate(body); break
+      case '/investigate': result = attachment.investigate(body); break
+      case '/ask': result = attachment.ask(body); break
+      case '/cancel': result = attachment.cancel(body); break
+      case '/settings': result = attachment.updateSettings(body); break
+      case '/new-chat':
+      case '/reset': result = attachment.newThread(); break
+      // Only the attachment that issued a call takes its result, and only once.
+      case '/model-result': result = attachment.receiveModelResult(body) ? undefined : 409; break
+      case '/launch-code':
+        res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(launchUrl(base, entry.tab))
+        return
+      case '/open': {
+        // One window: a connected one is never duplicated.
+        let state = 'failed'
+        if ([...clients].some(c => !c.destroyed)) state = 'already-open'
+        else for (const cmd of launchCommands(launchUrl(base, entry.tab))) if (await launch(cmd)) { state = cmd.kind; break }
+        log(`open: ${state}`)
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ state, url: base }))
+        return
+      }
+      case '/end':
+        res.writeHead(204).end()
+        onEnd(entry.tab)
+        return
+      default:
+        res.writeHead(404).end()
+        return
+    }
+    if (typeof result === 'number') return res.writeHead(result).end()
+    if (result?.json) return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(result.json))
+    res.writeHead(204).end()
+  })
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  port = server.address().port
+
+  return {
+    url: `http://127.0.0.1:${port}`,
+    attach,
+    detach,
+    // Ends every stream and removes the temp folder; the daemon kills the helpers.
+    close() {
+      for (const res of clients) res.end()
+      server.close()
+      server.closeAllConnections?.()
+      try { rmSync(dir, { recursive: true, force: true }) } catch {}
+    },
+  }
+}

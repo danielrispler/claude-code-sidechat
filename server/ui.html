@@ -152,7 +152,10 @@
 <script nonce="__NONCE__">
 if (location.search) history.replaceState(null, '', '/')
 const $ = id => document.getElementById(id)
-const post = (path, body) => fetch(path, {
+// The session tab this window shows: the one its launch named, else the newest.
+// Every write for a session names it; engine profiles belong to no tab.
+let tab = '__TAB__'
+const post = (path, body) => fetch(path === '/profiles' || path === '/models' ? path : `${path}?tab=${encodeURIComponent(tab)}`, {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 })
 
@@ -643,53 +646,67 @@ document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(ST
 function banner(text) { $('banner').textContent = text || ''; $('banner').classList.toggle('show', !!text) }
 
 // ---- live updates
-const events = new EventSource('/events')
 function showUsage(usage) {
   const warning = usage?.estimatedBudgetTokens >= 1_600_000 ? STR.budgetWarning : ''
   if ($('budget').textContent !== warning) $('budget').textContent = warning
 }
-events.addEventListener('usage', e => showUsage(JSON.parse(e.data)))
-events.addEventListener('snapshot', e => {
-  const s = JSON.parse(e.data)
-  showUsage(s.usage)
-  languages = s.languages
-  shownLanguage = undefined
-  $('language').innerHTML = [...languages.map(l => `<option value="${esc(l.code)}" lang="${esc(l.code)}">${esc(l.native)}</option>`), `<option value="">${STR.otherLanguage}</option>`].join('')
-  showPreferences(s)
-  $('auto').checked = !!settings.autoTranslate
-  setScope(settings.scope === 'full' ? 'full' : 'last', false)
-  engines = s.engines
-  presets = s.presets ?? {}
-  $('profile-preset').innerHTML = options([['', STR.custom], ...Object.keys(presets).map(id => [id, id])])
-  fillProfiles()
-  fillEngines()
-  setTitle(s.title)
-  view.chat = new Map(s.chat.map(m => [m.id, m]))
-  view.blocks = new Map(s.mirror.blocks.map(b => [b.key, b]))
-  view.history = s.mirror.history
-  paint()
-})
-events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner(STR.closed) }
-events.onopen = () => { if ($('banner').textContent === STR.closed) banner('') }
-events.addEventListener('profiles', e => {
-  const s = JSON.parse(e.data)
-  engines = s.engines
-  showPreferences(s)
-  fillProfiles()
-  fillEngines()
-  paint()
-})
-events.addEventListener('settings', e => {
-  showPreferences(JSON.parse(e.data))
-  $('ask-engine').value = settings.askEngine
-  $('smart-engine').value = settings.smartEngine
-  setScope(settings.scope === 'full' ? 'full' : 'last', false)
-  showScope()
-  paint()
-})
-events.addEventListener('msg', e => { const m = JSON.parse(e.data); view.chat.set(m.id, m); if (m.kind === 'answer') followDirection(m, m.text); paint() })
-events.addEventListener('block', e => { const b = JSON.parse(e.data); view.blocks.set(b.key, b); followDirection(b, b.translation); paint() })
-events.addEventListener('title', e => setTitle(JSON.parse(e.data)))
+// One stream carries every tab: `tabs` lists them, and each other event is
+// { tab, data } for one tab. When the shown tab ends, the window moves to the
+// newest one on a fresh stream, which starts with that tab's snapshot.
+function connect() {
+  const stream = new EventSource('/events')
+  let isFirst = true
+  const on = (name, fn) => stream.addEventListener(name, e => { const m = JSON.parse(e.data); if (m.tab === tab) fn(m.data) })
+  stream.addEventListener('tabs', e => {
+    const list = JSON.parse(e.data)
+    const wasFirst = isFirst
+    isFirst = false
+    if (!list.length || list.some(t => t.tab === tab)) return
+    tab = list.at(-1).tab
+    if (!wasFirst) { stream.close(); connect() }
+  })
+  on('usage', showUsage)
+  on('snapshot', s => {
+    showUsage(s.usage)
+    languages = s.languages
+    shownLanguage = undefined
+    $('language').innerHTML = [...languages.map(l => `<option value="${esc(l.code)}" lang="${esc(l.code)}">${esc(l.native)}</option>`), `<option value="">${STR.otherLanguage}</option>`].join('')
+    showPreferences(s)
+    $('auto').checked = !!settings.autoTranslate
+    setScope(settings.scope === 'full' ? 'full' : 'last', false)
+    engines = s.engines
+    presets = s.presets ?? {}
+    $('profile-preset').innerHTML = options([['', STR.custom], ...Object.keys(presets).map(id => [id, id])])
+    fillProfiles()
+    fillEngines()
+    setTitle(s.title)
+    view.chat = new Map(s.chat.map(m => [m.id, m]))
+    view.blocks = new Map(s.mirror.blocks.map(b => [b.key, b]))
+    view.history = s.mirror.history
+    paint()
+  })
+  stream.onerror = () => { if (stream.readyState === EventSource.CLOSED) banner(STR.closed) }
+  stream.onopen = () => { if ($('banner').textContent === STR.closed) banner('') }
+  on('profiles', s => {
+    engines = s.engines
+    showPreferences(s)
+    fillProfiles()
+    fillEngines()
+    paint()
+  })
+  on('settings', s => {
+    showPreferences(s)
+    $('ask-engine').value = settings.askEngine
+    $('smart-engine').value = settings.smartEngine
+    setScope(settings.scope === 'full' ? 'full' : 'last', false)
+    showScope()
+    paint()
+  })
+  on('msg', m => { view.chat.set(m.id, m); if (m.kind === 'answer') followDirection(m, m.text); paint() })
+  on('block', b => { view.blocks.set(b.key, b); followDirection(b, b.translation); paint() })
+  on('title', setTitle)
+}
+connect()
 </script>
 </body>
 </html>

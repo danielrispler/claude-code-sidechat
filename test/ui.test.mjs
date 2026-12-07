@@ -11,17 +11,28 @@ function openUi(snapshot) {
   const window = new Window({ url: 'http://127.0.0.1:1/?code=abc' })
   const { document } = window
   document.write(UI.replace(/<script\b[^>]*>[\s\S]*<\/script>/, ''))
+  // Each post's path, and the tab it named (`?tab=`) in `tabs`.
   const posts = []
-  let events
+  const tabs = []
+  // Every stream the window opened; `emit` feeds the newest, as tab t1 unless told otherwise.
+  const sources = []
   class FakeEventSource {
     static CLOSED = 2
-    constructor() { events = this; this.on = {} }
+    constructor(url) { sources.push(this); this.url = url; this.on = {} }
     addEventListener(name, fn) { this.on[name] = fn }
+    close() { this.closed = true }
   }
-  const fetch = async (path, init) => { posts.push([path, JSON.parse(init.body)]); return { ok: path !== '/models', json: async () => ({ estimate: 42, confirmation: 'current' }) } }
-  new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1])(document, window.location, window.history, fetch, FakeEventSource)
+  const fetch = async (path, init) => {
+    const url = new URL(path, 'http://127.0.0.1:1')
+    posts.push([url.pathname, JSON.parse(init.body)])
+    tabs.push(url.searchParams.get('tab'))
+    return { ok: url.pathname !== '/models', json: async () => ({ estimate: 42, confirmation: 'current' }) }
+  }
+  // The launch named tab t1, as the server writes it into the page.
+  new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1].replaceAll('__TAB__', 't1'))(document, window.location, window.history, fetch, FakeEventSource)
   assert.equal(window.location.search, '')
-  const emit = (name, data) => events.on[name]({ data: JSON.stringify(data) })
+  const emit = (name, data, tab = 't1') => sources.at(-1).on[name]({ data: JSON.stringify(name === 'tabs' ? data : { tab, data }) })
+  emit('tabs', [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }])
   emit('snapshot', {
     chat: [], mirror: { blocks: [], history: [] }, engines: [],
     settings: { language: 'en', style: 'as-written', scope: 'last' },
@@ -31,7 +42,7 @@ function openUi(snapshot) {
   })
   const $ = selector => document.querySelector(selector)
   const change = (selector, value) => { const el = $(selector); el.value = value; el.dispatchEvent(new window.Event('change')) }
-  return { window, document, emit, posts, $, change }
+  return { window, document, emit, posts, tabs, sources, $, change }
 }
 
 const CODE = 'Run:\n```\nnpm test\n```'
@@ -439,4 +450,24 @@ test('Investigate asks for confirmation and safely renders file activity', async
   assert.match(ui.$('#m-inv').textContent, /<img src=x>/)
   assert.match(ui.$('#m-inv').textContent, /last saved turn/)
   assert.equal(ui.$('#m-inv img'), null)
+})
+
+test('the window shows the tab its launch named, names that tab in each write, and moves to the newest tab when its own ends', () => {
+  const ui = openUi()
+  assert.equal(ui.sources[0].url, '/events')
+  ui.emit('msg', { id: 'other', kind: 'user', text: 'from B', done: true }, 't2')
+  assert.equal(ui.document.getElementById('m-other'), null, "another tab's events are not shown")
+  ui.change('#language', 'he')
+  assert.deepEqual(ui.posts.at(-1), ['/settings', { language: 'he' }])
+  assert.equal(ui.tabs.at(-1), 't1')
+
+  ui.emit('tabs', [{ tab: 't2', title: 'sidechat · b' }])
+  assert.equal(ui.sources.length, 2, 'a fresh stream for the tab it moves to')
+  assert.equal(ui.sources[0].closed, true)
+  ui.emit('tabs', [{ tab: 't2', title: 'sidechat · b' }])
+  ui.emit('snapshot', { chat: [{ id: 'b1', kind: 'user', text: 'B asked', done: true }], mirror: { blocks: [], history: [] }, engines: [],
+    settings: { language: 'en', style: 'as-written', scope: 'last' }, target: { code: 'en', dir: 'ltr' }, languages: [{ code: 'en', native: 'English' }] }, 't2')
+  assert.match(ui.$('#m-b1').textContent, /B asked/)
+  ui.$('#new-chat').click()
+  assert.deepEqual([ui.posts.at(-1), ui.tabs.at(-1)], [['/new-chat', {}], 't2'])
 })

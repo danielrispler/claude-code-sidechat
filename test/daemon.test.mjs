@@ -8,6 +8,7 @@ import net from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { PROTOCOL } from '../server/discovery.mjs'
 import { controlEndpoint, launch, launchCommands, runtimeDir } from '../server/platform.mjs'
 import { terminals } from './clients.mjs'
 
@@ -180,7 +181,7 @@ const proof = (secret, ...parts) => createHmac('sha256', secret).update(parts.jo
 
 test('a foreign peer on the endpoint is refused with what to do, and is sent nothing but a hello', async () => {
   const t = terminals()
-  const peer = await squatter(t, m => ({ type: 'hello', protocol: 1, state: 'serving', nonce: 'n', proof: 'f'.repeat(64) }))
+  const peer = await squatter(t, m => ({ type: 'hello', protocol: PROTOCOL, state: 'serving', nonce: 'n', proof: 'f'.repeat(64) }))
   try {
     const a = await t.start()
     assert.equal(a.result?.type, 'failed', JSON.stringify(a.lines))
@@ -211,7 +212,7 @@ test('the daemon answers a peer without the owner proof with nothing and does no
       const got = []
       const socket = net.connect(controlEndpoint(t.runtime).path)
       let buf = ''
-      socket.on('connect', () => socket.write(`${JSON.stringify({ type: 'hello', protocol: 1, nonce: 'abc' })}\n`))
+      socket.on('connect', () => socket.write(`${JSON.stringify({ type: 'hello', protocol: PROTOCOL, nonce: 'abc' })}\n`))
       socket.on('data', d => {
         buf += d
         for (const line of buf.split('\n').slice(0, -1)) {
@@ -320,7 +321,7 @@ test('an attach that lands while the daemon drains is refused, and the next star
     const closed = new Promise(resolve => socket.on('close', resolve))
     socket.on('error', () => {})
     socket.setTimeout(4000, () => socket.destroy())
-    socket.write(`${JSON.stringify({ type: 'hello', protocol: 1, nonce: 'late' })}\n`)
+    socket.write(`${JSON.stringify({ type: 'hello', protocol: PROTOCOL, nonce: 'late' })}\n`)
     await helloSeen
     assert.equal(hello.state, 'serving')
 
