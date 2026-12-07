@@ -8,9 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { bootstrapSecret, handshake, paths } from '../server/discovery.mjs'
-import { terminals } from './clients.mjs'
+import { isAlive, terminals } from './clients.mjs'
 
-const isAlive = pid => { try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' } }
 const waitFor = async (check, ms = 8000) => {
   const end = Date.now() + ms
   while (Date.now() < end) { if (await check()) return true; await new Promise(r => setTimeout(r, 50)) }

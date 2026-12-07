@@ -30,4 +30,6 @@ const answer = async m => {
   return fetch(`${server.url}/model-result`, { method: 'POST', headers: { 'x-sidechat-token': server.token }, body: JSON.stringify(result) })
 }
 process.stdout.write(JSON.stringify({ type: 'pid', pid: child.pid }) + '\n')
+// Tells the tests its pid is free again, so they never kill it by pid.
+child.on('exit', () => process.stdout.write(JSON.stringify({ type: 'bridge-exit' }) + '\n'))
 setInterval(() => {}, 1000)

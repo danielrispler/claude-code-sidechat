@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { PROTOCOL } from '../server/discovery.mjs'
 import { controlEndpoint, launch, launchCommands, runtimeDir } from '../server/platform.mjs'
-import { terminals } from './clients.mjs'
+import { isAlive, killRunning, terminals } from './clients.mjs'
 import { bootstrapSecret, paths } from '../server/discovery.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -53,7 +53,6 @@ test('two spellings of one runtime folder reach one endpoint, as a Windows 8.3 s
   assert.equal(short.runtime, long.runtime)
 })
 
-const isAlive = pid => { try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' } }
 const waitFor = async (check, ms = 8000) => {
   const end = Date.now() + ms
   while (Date.now() < end) { if (await check()) return true; await new Promise(r => setTimeout(r, 50)) }
@@ -114,7 +113,7 @@ test('the first terminal dying leaves the daemon to the second; the last one end
     if (process.platform !== 'win32') assert.ok(!existsSync(join(t.runtime, 'daemon.sock')), 'the socket file is gone')
   } finally {
     t.cleanup()
-    for (const pid of Object.values(tree)) try { process.kill(pid, 'SIGKILL') } catch {}
+    for (const pid of Object.values(tree)) killRunning(pid)
   }
 })
 
@@ -132,6 +131,31 @@ test('a killed daemon leaves a stale endpoint that the next terminal recovers', 
     assert.equal(b.result.role, 'started')
     assert.notEqual(b.result.generation, a.result.generation, 'a new generation')
   } finally { t.cleanup() }
+})
+
+// Windows hands an exited process's pid to the next process at once, so
+// SIGKILL to a pid that already exited can end another test's daemon.
+test('cleanup kills only processes still running, never the pid of one that already exited', async () => {
+  const t = terminals()
+  const sent = []
+  const kill = process.kill
+  try {
+    const a = await t.start()
+    const daemon = a.result?.pid
+    assert.ok(daemon)
+    process.kill(daemon, 'SIGKILL')
+    assert.ok(await waitFor(() => a.lines.some(m => m.type === 'daemon-lost')), 'the bridge saw its daemon go')
+    assert.ok(await waitFor(() => !isAlive(a.bridgePid)), 'the bridge exited')
+    const b = await t.start()
+    assert.equal(b.result?.role, 'started')
+    process.kill = (pid, signal) => { sent.push([pid, signal]); return kill.call(process, pid, signal) }
+    t.cleanup()
+    process.kill = kill
+    const killed = sent.filter(([, signal]) => signal === 'SIGKILL').map(([pid]) => pid)
+    assert.ok(!killed.includes(daemon), 'the exited daemon’s pid is left alone')
+    assert.ok(!killed.includes(a.bridgePid), 'the exited bridge’s pid is left alone')
+    assert.ok(killed.includes(b.result.pid) && killed.includes(b.bridgePid), 'the running daemon and bridge are killed')
+  } finally { process.kill = kill; t.cleanup() }
 })
 
 test('a startup lock left by a dead process, or held far too long, does not block startup', async () => {
@@ -160,7 +184,7 @@ test('a candidate that never gets ready is killed and startup retries', async ()
     const [hung, ...rest] = startsOf(log)
     assert.equal(a.result.pid, rest.at(-1), 'the retry became the daemon')
     assert.ok(await waitFor(() => !isAlive(hung)), 'the hung candidate was killed')
-  } finally { t.cleanup(); for (const pid of startsOf(log)) try { process.kill(pid, 'SIGKILL') } catch {} }
+  } finally { t.cleanup(); for (const pid of startsOf(log)) killRunning(pid) }
 })
 
 test('startup gives up after a bounded number of failed candidates, saying where to look', async () => {
