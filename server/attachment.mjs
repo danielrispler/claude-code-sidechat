@@ -100,6 +100,9 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
   // and its translation is their prose: [{ header, question, options: [description] }].
   let mirror = { blocks: [], history: [] }
   let blockKeys = new Set()
+  // The mod numbers its buffer's blocks (`n`) per session; the watermark is the
+  // highest applied, so a block pushed again is skipped however it comes.
+  let watermark = 0
   const jobs = new WeakMap()
   const translationCache = new WeakMap()
   let activeTranslationKey
@@ -452,23 +455,30 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
 
   // ---- mirror ------------------------------------------------------------
   const blockKey = b => {
-    const { uuid, index, ...content } = b
+    const { uuid, index, n, ...content } = b
     return `${sessionId}:${uuid}:${index}:${createHash('sha256').update(JSON.stringify(content)).digest('hex').slice(0, 16)}`
   }
   const showBlock = b => send('block', b)
 
-  // Merges blocks from the mod. A block already held is skipped, so a re-sent
-  // buffer never overwrites a translation or translates twice. Blocks of the
-  // opening load, or that land while no window is open, stay untranslated.
-  function receiveMirror({ session: next, cwd: nextCwd, blocks, history, isOpening }) {
+  // Merges blocks from the mod, in its order. A block already held (by its
+  // number or its key) is skipped, so a re-sent buffer never overwrites a
+  // translation or translates twice. Blocks of the opening load, blocks the mod
+  // replays after a gap (numbered up to `replayThrough`), and blocks that land
+  // while no window is open or the attachment is Reconnecting, stay untranslated
+  // earlier originals: translatable by hand, never automatically.
+  function receiveMirror({ session: next, cwd: nextCwd, blocks, history, isOpening, replayThrough }) {
     followSession(next, nextCwd)
     if (Array.isArray(history) && history.length) mirror.history = history
     for (const b of Array.isArray(blocks) ? blocks : []) {
+      const n = Number.isSafeInteger(b?.n) ? b.n : undefined
+      if (n !== undefined && n <= watermark) continue
+      if (n !== undefined) watermark = n
+      const isReplay = n !== undefined && Number.isSafeInteger(replayThrough) && n <= replayThrough
       const key = blockKey(b)
       if (blockKeys.has(key)) continue
       blockKeys.add(key)
       const { input, ...rest } = b
-      const block = { ...(b.kind === 'ask' ? { ...rest, questions: questionsOf(input) } : b), key, seq: ++seq, isEarlier: isOpening === true || !isWatched() }
+      const block = { ...(b.kind === 'ask' ? { ...rest, questions: questionsOf(input) } : b), key, seq: ++seq, isEarlier: isOpening === true || isReplay || !isWatched() }
       mirror.blocks.push(block)
       showBlock(block)
       // A live prompt follows auto-mirror only while the path is free (pass-through, or Fast
@@ -635,6 +645,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     messages = []
     mirror = { blocks: [], history: [] }
     blockKeys = new Set()
+    watermark = 0
     chat.push({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new session', done: true })
     threadStart = chat.length
     send('snapshot', snapshot())

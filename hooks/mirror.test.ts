@@ -1,9 +1,14 @@
 import { expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+type Pushed = { uuid: string; n: number }
+
+declare const setTimeout: (run: () => void, ms: number) => unknown
+
 // Stands in for the engine and the sidechat bridge: its attached line
 // comes over the spawned child's stdout, and every POST the mod makes is kept.
-function fakeServer(on: On, opts: { session?: () => string; rows?: () => unknown[] } = {}) {
+// `fails(body)` makes that /mirror post fail; `later` is a bridge line printed after attaching.
+function fakeServer(on: On, opts: { session?: () => string; rows?: () => unknown[]; fails?: (body: any) => boolean; later?: Promise<string> } = {}) {
   const posts: { path: string; body: any }[] = []
   let release = () => {}
   const held = new Promise<void>(r => { release = r })
@@ -16,11 +21,15 @@ function fakeServer(on: On, opts: { session?: () => string; rows?: () => unknown
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } as never }))
   on('process.spawn', async function* () {
     yield { stream: 'stdout' as const, text: '{"type":"attached","role":"started","pid":1,"generation":"g1","url":"http://127.0.0.1:1","tab":"t1","token":"t"}\n' }
+    if (opts.later) yield { stream: 'stdout' as const, text: await opts.later }
     await held
     return { value: { code: 0, signal: null } }
   })
   on('http.fetch', (_, e) => {
-    posts.push({ path: new URL(e.url).pathname, body: JSON.parse(String(e.init?.body ?? '{}')) })
+    const path = new URL(e.url).pathname
+    const body = JSON.parse(String(e.init?.body ?? '{}'))
+    posts.push({ path, body })
+    if (path === '/mirror' && opts.fails?.(body)) return { value: { status: 503, ok: false, headers: {}, text: '' } }
     return { value: { status: 204, ok: true, headers: {}, text: '' } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -55,11 +64,11 @@ test('the mirror keeps prompts, replies, tool steps and AskUserQuestion, and dro
   expect(load?.body.session).toBe('s1')
   expect(load?.body.isOpening).toBe(true)
   expect(load?.body.blocks).toEqual([
-    { kind: 'prompt', uuid: 'p1', index: 0, text: 'fix the bug' },
-    { kind: 'tool', uuid: 'r2', index: 0, toolUseId: 'tu1', tool: 'Bash', input: '{"command":"ls"}' },
-    { kind: 'tool-result', uuid: 'r3', index: 0, toolUseId: 'tu1', text: 'a.txt', isError: false },
-    { kind: 'reply', uuid: 'r4', index: 0, text: 'Fixed.' },
-    { kind: 'ask', uuid: 'r5', index: 0, toolUseId: 'tu2', input: { questions: [{ question: 'Ship it?' }] } },
+    { kind: 'prompt', uuid: 'p1', index: 0, text: 'fix the bug', n: 1 },
+    { kind: 'tool', uuid: 'r2', index: 0, toolUseId: 'tu1', tool: 'Bash', input: '{"command":"ls"}', n: 2 },
+    { kind: 'tool-result', uuid: 'r3', index: 0, toolUseId: 'tu1', text: 'a.txt', isError: false, n: 3 },
+    { kind: 'reply', uuid: 'r4', index: 0, text: 'Fixed.', n: 4 },
+    { kind: 'ask', uuid: 'r5', index: 0, toolUseId: 'tu2', input: { questions: [{ question: 'Ship it?' }] }, n: 5 },
   ])
   fake.release()
 })
@@ -106,7 +115,7 @@ test('turns from before the mod loaded come from the session message list as pla
     { kind: 'tool', text: 'Read {"file_path":"a.ts"}' },
     { kind: 'reply', text: 'old reply' },
   ])
-  expect(load?.body.blocks).toEqual([{ kind: 'prompt', uuid: 'p1', index: 0, text: 'new prompt' }])
+  expect(load?.body.blocks).toEqual([{ kind: 'prompt', uuid: 'p1', index: 0, text: 'new prompt', n: 1 }])
   fake.release()
 })
 
@@ -125,5 +134,42 @@ test('rows the message list never shows (attachments, hooks) do not hide earlier
   await append($, 'a1', 'attachment', 'attachment', [{ type: 'text', text: 'env' }])
   await open($)
   expect(fake.mirror()[0]?.body.history).toEqual([{ kind: 'prompt', text: 'resumed prompt' }])
+  fake.release()
+})
+
+const pushes = (fake: ReturnType<typeof fakeServer>) =>
+  fake.mirror().map(p => [p.body.blocks.map((b: Pushed) => [b.uuid, b.n]), p.body.replayThrough])
+
+test('rows whose push failed are replayed, numbered and in order, ahead of the next live rows; once taken they are not sent again', async ($, on) => {
+  let lost = 0 // the first push of r1 is lost
+  const fake = fakeServer(on, { fails: body => body.blocks.some((b: Pushed) => b.uuid === 'r1') && lost++ === 0 })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await append($, 'p1', 'prompt', 'user', [{ type: 'text', text: 'first' }])
+  await open($)
+  await append($, 'r1', 'response', 'assistant', [{ type: 'text', text: 'lost reply' }])
+  await append($, 'p2', 'prompt', 'user', [{ type: 'text', text: 'next' }])
+  await append($, 'r2', 'response', 'assistant', [{ type: 'text', text: 'live reply' }])
+  for (let i = 0; i < 100 && fake.mirror().length < 4; i++) await new Promise<void>(r => setTimeout(r, 10))
+  expect(pushes(fake)).toEqual([
+    [[['p1', 1]], undefined],
+    [[['r1', 2]], undefined],
+    [[['r1', 2], ['p2', 3]], 2],
+    [[['r2', 4]], undefined],
+  ])
+  fake.release()
+})
+
+test('when the bridge reconnects, rows whose push failed are replayed at once', async ($, on) => {
+  let lost = 0 // the first push of r1 is lost
+  let reconnect = () => {}
+  const later = new Promise<string>(resolve => { reconnect = () => resolve('{"type":"reconnected"}\n') })
+  const fake = fakeServer(on, { fails: body => body.blocks.some((b: Pushed) => b.uuid === 'r1') && lost++ === 0, later })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  await append($, 'r1', 'response', 'assistant', [{ type: 'text', text: 'lost reply' }])
+  for (let i = 0; i < 100 && fake.mirror().length < 2; i++) await new Promise<void>(r => setTimeout(r, 10))
+  reconnect()
+  for (let i = 0; i < 100 && fake.mirror().length < 3; i++) await new Promise<void>(r => setTimeout(r, 10))
+  expect(pushes(fake).at(-1)).toEqual([[['r1', 1]], 1])
   fake.release()
 })

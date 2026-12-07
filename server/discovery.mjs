@@ -12,7 +12,8 @@ import { join } from 'node:path'
 import { controlEndpoint, killTree, privacyProblem } from './platform.mjs'
 
 // 2: the attach carries the session, and `attached` the window address and the attachment's credential.
-export const PROTOCOL = 2
+// 3: heartbeats, the terminal's `end`, and resuming an attachment (`resume`, answered `gone` when it is over).
+export const PROTOCOL = 3
 const MAX_LINE = 16 * 1024
 const HANDSHAKE_MS = 2000
 const LOCK_WAIT_MS = 5000
@@ -135,9 +136,11 @@ export const sendLine = (socket, m) => socket.write(`${JSON.stringify(m)}\n`)
 // Connects and checks the peer proves it holds the credential. With `attach`,
 // proves this side too, sending `joining` (the session it attaches) only then,
 // and resolves { socket, welcome }; without, it only identifies the owner and
-// hangs up. Rejects with a DiscoveryError: absent,
-// foreign, incompatible, draining, closed or timeout.
-export function handshake(endpoint, secret, { attach = true, joining = {}, timeoutMs = HANDSHAKE_MS } = {}) {
+// hangs up. With `resume` ({ tab, token, generation }) it takes back that
+// attachment over this connection, proving its credential without sending it.
+// Rejects with a DiscoveryError: absent, foreign, incompatible, draining,
+// closed, timeout, or gone (the attachment to resume is over).
+export function handshake(endpoint, secret, { attach = true, joining = {}, resume, timeoutMs = HANDSHAKE_MS } = {}) {
   return new Promise((resolve, reject) => {
     const nonce = randomBytes(16).toString('hex')
     const socket = net.connect(endpoint.path)
@@ -166,9 +169,13 @@ export function handshake(endpoint, secret, { attach = true, joining = {}, timeo
           return resolve({ welcome: m })
         }
         step = 'attach'
-        return sendLine(socket, { ...joining, type: 'attach', proof: hmac(secret, 'client', m.nonce, nonce), pid: process.pid })
+        return sendLine(socket, {
+          ...joining, type: 'attach', proof: hmac(secret, 'client', m.nonce, nonce), pid: process.pid,
+          ...(resume && { resume: { tab: resume.tab, generation: resume.generation, proof: hmac(resume.token, 'resume', m.nonce, nonce) } }),
+        })
       }
       if (step === 'attach') {
+        if (m?.type === 'gone') return fail('gone', 'sidechat: this terminal\'s window tab has ended; run /sidechat again.')
         if (m?.type !== 'attached') return fail('foreign', foreign(endpoint))
         clearTimeout(timer)
         step = 'done'

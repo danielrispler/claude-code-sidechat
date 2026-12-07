@@ -2,9 +2,13 @@
 // (server/bridge.mjs) as an election candidate. It wins by binding the control
 // endpoint under the startup lock, and loses (exit 0) when a live owner proves
 // itself there. Once elected it starts the window's HTTP server (app.mjs).
-// Each bridge holds one attachment for as long as its control connection
-// lasts; the `attached` reply gives it the window's address and the
-// attachment's own credential. Once the last attachment ends the daemon stops
+// Each bridge holds one attachment's lease (lease.mjs) over its control
+// connection, renewed by a heartbeat; the `attached` reply gives it the
+// window's address and the attachment's own credential. A broken connection or
+// missed heartbeats leave the attachment Reconnecting for a grace, in which the
+// same bridge may resume it over a new connection by proving its credential.
+// An attachment ends once: on the terminal's confirmed end, at once, or when
+// its grace runs out. Once the last attachment ends the daemon stops
 // accepting, kills every helper tree it owns and exits.
 
 import { randomBytes } from 'node:crypto'
@@ -13,6 +17,7 @@ import net from 'node:net'
 import { bootstrapSecret, handshake, hmac, paths, PROTOCOL, readLines, sameProof, sendLine, withStartupLock } from './discovery.mjs'
 import { killTree, runtimeDir, spawnHelper } from './platform.mjs'
 import { startApp } from './app.mjs'
+import { createLeases, GRACE_MS, HEARTBEAT_MS } from './lease.mjs'
 
 const HANDSHAKE_MS = 2000
 const UNCLAIMED_MS = 10_000 // a candidate its starter never attached to goes away
@@ -21,7 +26,18 @@ let p
 // Lines name events and counts only, never a credential.
 const log = line => { try { appendFileSync(p.log, `${new Date().toISOString()} ${process.pid} ${line}\n`, { mode: 0o600 }) } catch {} }
 const generation = randomBytes(8).toString('hex') // tells daemons apart across restarts; not a secret
-const attachments = new Map() // tab -> control socket
+const attachments = new Map() // tab -> { token, socket? }: its credential and current control connection
+// Tests shorten the heartbeat and the grace.
+const heartbeatMs = Number(process.env.SIDECHAT_HEARTBEAT_MS) || HEARTBEAT_MS
+const leases = createLeases({
+  heartbeatMs,
+  graceMs: Number(process.env.SIDECHAT_GRACE_MS) || GRACE_MS,
+  onChange: (tab, state) => {
+    log(`lease ${state}`)
+    if (state === 'expired') void end(tab, 'expired')
+    else app.setLive(tab, state === 'live')
+  },
+})
 const helpers = new Set()
 let app
 let appStarted
@@ -44,7 +60,9 @@ const server = net.createServer(socket => {
   let step = 'hello'
   socket.on('error', () => {})
   socket.setTimeout(HANDSHAKE_MS, () => { if (step !== 'attached') socket.destroy() })
+  let onHeld // once attached: the lease's own line handler
   readLines(socket, async m => {
+    if (step === 'attached') return onHeld?.(m)
     if (step === 'hello') {
       if (m?.type !== 'hello' || typeof m.nonce !== 'string' || m.nonce.length > 64) return socket.destroy()
       const now = state
@@ -59,6 +77,11 @@ const server = net.createServer(socket => {
       log('refused a peer without the owner proof')
       return socket.destroy()
     }
+    if (m.resume !== undefined) {
+      step = 'attached'
+      await appReady
+      return resume(socket, Object(m.resume), nonce, peerNonce, held => { onHeld = held })
+    }
     const session = typeof m.session === 'string' && m.session.length <= 200 ? m.session : 'dev'
     const cwd = typeof m.cwd === 'string' && m.cwd.length <= 4096 ? m.cwd : p.runtime
     step = 'attached'
@@ -72,17 +95,61 @@ const server = net.createServer(socket => {
       log(`attach failed: ${err.code ?? err.message}`)
       return socket.destroy()
     }
-    attachments.set(tab, socket)
-    socket.on('close', async () => {
-      attachments.delete(tab)
-      await app.detach(tab)
-      log(`detached, ${attachments.size} left`)
-      if (!attachments.size) void shutdown('the last attachment ended')
-    })
+    attachments.set(tab, { token, socket })
+    onHeld = hold(socket, tab, leases.open(tab))
     sendLine(socket, { type: 'attached', pid: process.pid, generation, url: app.url, tab, token })
     log(`attached, ${attachments.size} now`)
   })
 })
+
+// The same attachment, back over a new connection: it proves its credential
+// (`proof`, over both nonces) for a tab of this generation. The connection it
+// had, if any, is dropped and heard no more. Anything else is told `gone`.
+function resume(socket, { tab, generation: of, proof } = {}, nonce, peerNonce, setHeld) {
+  const attachment = typeof tab === 'string' ? attachments.get(tab) : undefined
+  if (state !== 'serving' || socket.destroyed) return socket.destroy()
+  if (!attachment || of !== generation || !sameProof(proof, hmac(attachment.token, 'resume', nonce, peerNonce))) {
+    log('refused a resume')
+    sendLine(socket, { type: 'gone' })
+    return socket.end()
+  }
+  socket.setTimeout(0)
+  const old = attachment.socket
+  attachment.socket = socket
+  setHeld(hold(socket, tab, leases.resume(tab)))
+  old?.destroy()
+  sendLine(socket, { type: 'attached', resumed: true, pid: process.pid, generation, url: app.url, tab })
+  log('resumed')
+}
+
+// The lease's current connection: its heartbeats renew the lease, its `end`
+// is the terminal's confirmed end, and its close leaves the attachment
+// Reconnecting. A replaced connection (an older `epoch`) is heard no more.
+// Returns the handler for its lines.
+function hold(socket, tab, epoch) {
+  socket.on('close', () => {
+    if (attachments.get(tab)?.socket === socket) attachments.get(tab).socket = undefined
+    leases.broke(tab, epoch)
+  })
+  return m => {
+    if (!leases.isCurrent(tab, epoch)) return
+    if (m?.type === 'heartbeat') leases.heard(tab, epoch)
+    else if (m?.type === 'end') void end(tab, 'terminal ended')
+  }
+}
+
+// Ends one attachment, once: its connection is told (`ended`) or dropped, its
+// credential revoked and its work cancelled. The last one ending stops the daemon.
+async function end(tab, why) {
+  const attachment = attachments.get(tab)
+  if (!attachment) return
+  attachments.delete(tab)
+  leases.end(tab)
+  attachment.socket?.end(`${JSON.stringify({ type: 'ended' })}\n`)
+  log(`ended (${why}), ${attachments.size} left`)
+  await app.detach(tab)
+  if (!attachments.size) void shutdown('the last attachment ended')
+}
 
 const listen = () => new Promise((resolve, reject) => {
   const onError = err => {
@@ -121,7 +188,7 @@ async function shutdown(why) {
   log(`shutting down: ${why}`)
   clearTimeout(unclaimed)
   server.close() // stops accepting and removes the socket file
-  for (const socket of attachments.values()) socket.destroy()
+  for (const { socket } of attachments.values()) socket?.destroy()
   await Promise.all([...helpers].map(killTree))
   app?.close()
   process.exit(0)
@@ -146,14 +213,15 @@ log(`elected, generation ${generation}`)
 try {
   app = await startApp({
     startHelper,
-    // A terminal that ended its session lets its bridge go; the close detaches it.
-    onEnd: tab => attachments.get(tab)?.end(`${JSON.stringify({ type: 'ended' })}\n`),
+    // A terminal that ended its session: no grace, and its bridge goes.
+    onEnd: tab => void end(tab, 'terminal ended'),
   })
 } catch (err) {
   log(`the window server did not start: ${err.code ?? err.message}`)
   await shutdown('no window server')
 }
 appStarted()
+setInterval(() => leases.tick(), heartbeatMs).unref()
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => void shutdown(sig))
 unclaimed = setTimeout(() => void shutdown('nobody attached'), UNCLAIMED_MS)
 // Tests stand a stub in for the helpers the daemon will own.
