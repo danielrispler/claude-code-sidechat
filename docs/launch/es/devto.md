@@ -11,28 +11,28 @@
 
 ```markdown
 ---
-title: Leer tu sesión de Claude Code en español, en una ventana aparte
+title: Lee tu sesión de Claude Code en español, en una ventana aparte
 published: false
-description: sidechat abre una ventana lateral que traduce cada turno de Claude Code a tu idioma y deja hacer preguntas sin ensuciar el contexto principal.
+description: Sidechat abre una ventana lateral que traduce cada turno de Claude Code a tu idioma y te permite hacer preguntas sin ensuciar el contexto principal.
 tags: spanish, showdev, opensource, claudecode
 canonical_url: https://github.com/danielrispler/claude-code-sidechat
 ai_disclosure_level: some_ai
 ---
 
-Trabajo con Claude Code todos los días y casi todo lo que muestra está en inglés. Leerlo con calma y, además, hacer preguntas sobre lo que acaba de pasar me obligaba a saltar entre la terminal y un traductor. Así que hice sidechat, un mod de Claude Code (código abierto, licencia MIT).
+Trabajo con Claude Code todos los días y casi todo lo que muestra está en inglés. Para leerlo con calma y hacer preguntas sobre lo que acaba de pasar, tenía que alternar entre la terminal y un traductor. Así que creé Sidechat, un plugin de código abierto para Claude Code con licencia MIT.
 
 ## Qué hace
 
 Escribes `/sidechat` en tu sesión y se abre una ventana en el navegador, al lado de la terminal:
 
-- Mirror traduce cada turno al idioma que elijas, sea cual sea, también los que se escriben de derecha a izquierda, como el árabe.
-- Ask es una caja para preguntar sobre la sesión. Ni la pregunta ni la respuesta entran en el contexto de la sesión principal.
-- Investigate responde a una pregunta después de revisar los archivos del repositorio, solo en modo lectura.
+- Mirror traduce cada turno al idioma que elijas, cualquiera que sea, incluidos los que se escriben de derecha a izquierda, como el árabe.
+- Ask te permite hacer preguntas sobre la sesión. Ni la pregunta ni la respuesta entran en el contexto de la sesión principal.
+- Investigate responde a una pregunta después de revisar los archivos del repositorio, en modo de solo lectura.
 - Cada sesión de Claude Code tiene su propia pestaña en la misma ventana.
 
-## Qué motor usa y qué envía
+## Qué motor usa y qué datos envía
 
-En macOS 26 o superior, la traducción rápida usa el traductor de Apple en tu equipo, sin enviar nada fuera. Si no, puedes usar Claude (con tu propio inicio de sesión) o una API compatible con OpenAI con tu clave; las preguntas también pueden ir a una herramienta de línea de comandos que ya uses. Un motor que no elijas no recibe nada. El servidor local solo escucha en `127.0.0.1`.
+En macOS 26 o superior, la traducción rápida usa el traductor de Apple en tu equipo, sin enviar nada fuera. Si no, puedes usar Claude (con tu propio inicio de sesión) o una API compatible con OpenAI con tu clave; las preguntas también pueden ir a una herramienta de línea de comandos que ya uses. Los motores que no selecciones no reciben ningún dato. El servidor local solo escucha en `127.0.0.1`.
 
 Como lee tu sesión, el README tiene una sección propia, "What Sidechat runs, sends and stores", con lo que ejecuta, lo que envía y a quién, y lo que guarda en disco.
 
@@ -42,7 +42,7 @@ Como lee tu sesión, el README tiene una sección propia, "What Sidechat runs, s
 /plugin install sidechat --marketplace danielrispler/claude-code-sidechat
 ```
 
-Después, en Claude Code, `/sidechat` y elige tu idioma en el menú **Language**.
+Después, ejecuta `/sidechat` en Claude Code y elige tu idioma en el menú **Language**.
 
 - README en español: https://github.com/danielrispler/claude-code-sidechat/blob/main/README.es.md
 - Código: https://github.com/danielrispler/claude-code-sidechat
