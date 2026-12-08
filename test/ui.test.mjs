@@ -470,7 +470,9 @@ function openSpaces({ tab = 't1', tabs = TABS } = {}) {
     spaces: () => names('#spaces'), sessions: () => names('#tabs'),
     space: () => chosen('#spaces')?.textContent.trim(), session: () => chosen('#tabs')?.textContent.trim(),
     shown: () => [...ui.document.querySelectorAll('#log .msg.user .body')].map(el => el.textContent.trim()),
-    tabNamed: (selector, name) => [...ui.document.querySelectorAll(`${selector} [role="tab"]`)].find(el => el.textContent.trim() === name),
+    tabNamed: (selector, name) => [...ui.document.querySelectorAll(`${selector} [role="tab"]`)].find(el => (el.querySelector('.name') ?? el).textContent.trim() === name),
+    // Each item's whole text, markers included: what a screen reader names it.
+    read: selector => [...ui.document.querySelectorAll(`${selector} [role="tab"]`)].map(el => el.textContent.replace(/\s+/g, ' ').trim()),
     key: (el, key) => el.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key, bubbles: true })),
   }
 }
@@ -626,6 +628,134 @@ test('the budget warning follows the selected tab\'s usage', () => {
   assert.match(w.$('#budget').textContent, /80%/)
   w.tabNamed('#tabs', 'main #1').click()
   assert.equal(w.$('#budget').textContent, '')
+})
+
+// ---- unread activity and pending questions (#59)
+const live = (kind, fields) => block(kind, { isNew: true, ...fields })
+
+test('a new reply in another tab marks that tab and its space unread in their names, and selecting the tab clears it', () => {
+  const w = openSpaces()
+  w.emit('block', live('reply', { text: 'done in t3' }), 't3')
+  assert.deepEqual(w.read('#spaces'), ['app (alpha)', 'app (beta) new'])
+  w.tabNamed('#spaces', 'app (beta)').click()
+  assert.deepEqual(w.read('#tabs'), ['main'], 'the newest activity is in view')
+  assert.deepEqual(w.read('#spaces'), ['app (alpha)', 'app (beta)'])
+})
+
+test('a reader scrolled back in the selected tab keeps their place, and the tab stays unread until they scroll to the newest', () => {
+  const w = openSpaces()
+  const log = w.$('#log')
+  let height = 1000
+  Object.defineProperty(log, 'scrollHeight', { get: () => height })
+  Object.defineProperty(log, 'clientHeight', { value: 100 })
+  log.scrollTop = 200
+  height = 1400
+  w.emit('block', live('reply', { text: 'more in t1' }))
+  assert.equal(log.scrollTop, 200, 'the reader stays where they were')
+  assert.deepEqual(w.read('#tabs'), ['main #1 new', 'main #2'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new', 'app (beta)'])
+  log.scrollTop = 1300
+  log.dispatchEvent(new w.window.Event('scroll'))
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha)', 'app (beta)'])
+})
+
+test('activity in the selected tab while the window is hidden stays unread until the window is visible again; losing focus alone changes nothing', () => {
+  const w = openSpaces()
+  let state = 'hidden'
+  Object.defineProperty(w.document, 'visibilityState', { get: () => state, configurable: true })
+  w.document.dispatchEvent(new w.window.Event('visibilitychange'))
+  w.emit('block', live('prompt', { text: 'next step' }))
+  assert.deepEqual(w.read('#tabs'), ['main #1 new', 'main #2'])
+  state = 'visible'
+  w.document.dispatchEvent(new w.window.Event('visibilitychange'))
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2'])
+
+  w.window.dispatchEvent(new w.window.Event('blur'))
+  w.emit('block', live('reply', { text: 'answered while unfocused' }))
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2'], 'visible but unfocused still counts as read')
+})
+
+test('an Ask answer arriving in a tab the reader left marks it unread; the question itself and its queued placeholder do not', () => {
+  const w = openSpaces()
+  w.emit('msg', { id: 'q', kind: 'user', text: 'why?', done: true, seq: 1 }, 't2')
+  w.emit('msg', { id: 'a', kind: 'answer', text: '', done: false, queued: true, seq: 2 }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2'])
+  w.emit('msg', { id: 'a', kind: 'answer', text: 'Because', done: false, seq: 2 }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new'])
+  w.tabNamed('#tabs', 'main #2').click()
+  w.tabNamed('#tabs', 'main #1').click()
+  w.emit('msg', { id: 'a', kind: 'answer', text: 'Because', done: false, seq: 2, activity: 'server/app.mjs' }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2'], 'a re-sent answer with nothing new to read is quiet')
+  w.emit('msg', { id: 'a', kind: 'answer', text: 'Because', done: true, seq: 2, meta: { engine: 'X', latencyMs: 1 } }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new'], 'the finished answer is')
+})
+
+test('each waiting question card counts on its tab and space apart from unread; reading leaves it, and only its terminal answer clears it', () => {
+  const w = openSpaces()
+  w.emit('block', live('ask', { toolUseId: 'u1', questions: QUESTIONS }), 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 1 question'], 'reading the card leaves the decision outstanding')
+  w.tabNamed('#tabs', 'main #1').click()
+  w.emit('block', live('ask', { toolUseId: 'u2', questions: QUESTIONS }), 't2')
+  w.emit('block', live('ask', { toolUseId: 'u3', questions: QUESTIONS }), 't3')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 2 questions'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new 2 questions', 'app (beta) new 1 question'])
+  w.emit('block', live('tool-result', { toolUseId: 'u1', text: 'Per-port cookie' }), 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'], 'the answer to one card clears that card only')
+  w.emit('block', live('tool-result', { toolUseId: 'u3', text: 'localStorage' }), 't3')
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new 1 question', 'app (beta) new'], 'unread stays when the question clears')
+})
+
+test('a clear or resume clears the tab\'s unread and question markers, and a tab that ends takes its markers off its space', () => {
+  const w = openSpaces()
+  w.emit('block', live('ask', { toolUseId: 'u1', questions: QUESTIONS }), 't2')
+  w.emit('block', live('reply', { text: 'busy' }), 't1')
+  w.emit('block', live('ask', { toolUseId: 'u2', questions: QUESTIONS }), 't1')
+  w.$('#log').scrollTop = 0
+  assert.deepEqual(w.read('#tabs'), ['main #1 1 question', 'main #2 new 1 question'])
+  // t2's /clear: the daemon resets its Mirror and sends its boundary snapshot.
+  w.emit('snapshot', { ...snapshotOf('t2'), chat: [...snapshotOf('t2').chat, { id: 'd', kind: 'divider', text: 'new session', done: true }] }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1 1 question', 'main #2'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) 1 question', 'app (beta)'])
+
+  w.emit('block', live('ask', { toolUseId: 'u3', questions: QUESTIONS }), 't3')
+  w.emit('tabs', TABS.filter(e => e.tab !== 't3'))
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) 1 question'])
+  w.emit('block', live('reply', { text: 'more' }), 't2')
+  w.emit('tabs', TABS.filter(e => e.tab === 't1'))
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) 1 question'], 't2 ended: only t1\'s own question remains')
+})
+
+test('the opening load, replayed blocks, tool steps and re-sent translations stay quiet, while a replayed card still counts as waiting', () => {
+  const w = openSpaces()
+  const r = live('reply', { text: 'Looking.' })
+  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [prompt('go'), r], history: [{ kind: 'reply', text: 'old' }] } }, 't2')
+  w.emit('block', prompt('opening load'), 't2')
+  w.emit('block', reply('replayed after a gap'), 't2')
+  w.emit('block', card('u1', QUESTIONS), 't2')
+  w.emit('block', live('tool', { toolUseId: 'u2', tool: 'Bash', input: 'ls' }), 't2')
+  w.emit('block', live('tool-result', { toolUseId: 'u2' }), 't2')
+  w.emit('block', { ...r, isTranslating: true }, 't2')
+  w.emit('block', { ...r, translation: 'מחפש', via: 'smart' }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 1 question'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) 1 question', 'app (beta)'])
+})
+
+test('markers change in place: activity elsewhere never moves focus or the selection, whether the reader is typing or on a tab', () => {
+  const w = openSpaces()
+  w.$('#input').focus()
+  w.emit('block', live('reply', { text: 'done' }), 't2')
+  w.emit('block', live('ask', { toolUseId: 'u1', questions: QUESTIONS }), 't3')
+  assert.ok(w.document.activeElement === w.$('#input'), 'typing keeps focus')
+  const focused = w.tabNamed('#tabs', 'main #1')
+  focused.focus()
+  w.emit('block', live('ask', { toolUseId: 'u2', questions: QUESTIONS }), 't2')
+  w.emit('msg', { id: 'a', kind: 'answer', text: 'yes', done: true }, 't1')
+  assert.ok(w.document.activeElement === focused, 'the same item keeps focus')
+  assert.equal(w.tabNamed('#spaces', 'app (alpha)').getAttribute('aria-selected'), 'true')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
 })
 
 test('the window reports the selected tab and page visibility over its stream, never focus, and nothing before the stream names itself', () => {
