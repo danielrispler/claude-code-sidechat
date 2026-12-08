@@ -509,7 +509,9 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
       if (blockKeys.has(key)) continue
       blockKeys.add(key)
       const { input, ...rest } = b
-      const block = { ...(b.kind === 'ask' ? { ...rest, questions: questionsOf(input) } : b), key, seq: ++seq, isEarlier: isOpening === true || isReplay || !isWatched() }
+      // New activity for the window's unread markers: neither the opening load nor a replay, whatever `isEarlier` says.
+      const isNew = isOpening !== true && !isReplay
+      const block = { ...(b.kind === 'ask' ? { ...rest, questions: questionsOf(input) } : b), key, seq: ++seq, isEarlier: !isNew || !isWatched(), isNew }
       mirror.blocks.push(block)
       showBlock(block)
       // A live prompt follows auto-mirror only while the path is free (pass-through, or Fast
