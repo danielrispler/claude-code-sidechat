@@ -133,11 +133,12 @@ export async function startApp({ startHelper, onEnd }) {
   }
 
   // ---- attachments ---------------------------------------------------------
-  function attach({ session, cwd }) {
+  // `env` is the terminal's PATH and Claude config folder, for its helpers.
+  function attach({ session, cwd, env }) {
     const entry = { tab: randomBytes(16).toString('hex'), token: randomBytes(32).toString('hex'), outbox: [], seq: 0, poll: undefined, isLive: true, isWatched: false }
     entry.attachment = createAttachment({
       // The saved defaults as they are now: each join snapshots them.
-      user, session, cwd, defaults: store.settings(), dir,
+      user, session, cwd, env, defaults: store.settings(), dir,
       send: (event, data) => broadcast(frame(event, { tab: entry.tab, data })),
       // A Reconnecting attachment starts no automatic work.
       isWatched: () => isWatched(entry),

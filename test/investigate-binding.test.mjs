@@ -4,11 +4,11 @@
 // stand-in Claude (test/stub-investigate.mjs): no paid calls. Each terminal
 // works in its own folder, so where an Investigate ran is where its stub wrote.
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { browserPost, cookieOf, isAlive, modPost, openWindow, terminals, waitFor } from './clients.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -208,6 +208,75 @@ test("a terminal that dies mid-Investigate kills only its own run, which ends In
     assert.ok(!existsSync(join(cwdA, 'invocation.json')), "A's run is not started again")
     assert.equal(items(w, a).filter(m => m.investigate && m.kind === 'answer' && m.done).length, 1)
     assert.equal(items(w, b).filter(m => m.investigate && m.kind === 'user').length, 1, 'B ran one Investigate')
+    await w.close()
+  } finally {
+    t.cleanup()
+  }
+})
+
+// Terminals A and B with their own PATH and Claude config folder, each in its
+// own folder, and an open window. A starts the daemon, so the daemon's own
+// environment is A's. `env(n)` is terminal n's environment additions.
+async function joinTwoWith(t, env) {
+  const [cwdA, cwdB] = [folder(), folder()]
+  mkdirSync(join(t.tmp, 'config'), { recursive: true })
+  writeFileSync(join(t.tmp, 'config', 'settings.json'), JSON.stringify({ askEngine: 'claude-haiku' }))
+  const a = await t.start(env('a'), ['--session', 'session-a', '--cwd', cwdA])
+  const b = await t.start(env('b'), ['--session', 'session-b', '--cwd', cwdB])
+  assert.equal(a.result?.type, 'attached', JSON.stringify(a.lines))
+  assert.equal(b.result?.type, 'attached', JSON.stringify(b.lines))
+  const cookie = await cookieOf(a)
+  const w = await openWindow(a.result.url, cookie)
+  assert.ok(await waitFor(() => w.snapshot(a.result.tab) && w.snapshot(b.result.tab)), w.raw())
+  return { a, b, cookie, w, cwdA, cwdB }
+}
+const invocationIn = cwd => JSON.parse(readFileSync(join(cwd, 'invocation.json'), 'utf8'))
+const pathOf = dir => `${dir}${delimiter}${process.env.PATH}`
+
+test("an Investigate runs with its own terminal's PATH and Claude config folder, not those of the terminal that started the daemon", async () => {
+  const t = investigateTerminals()
+  try {
+    const [binA, binB, configA] = [folder(), folder(), folder()]
+    // B has no CLAUDE_CONFIG_DIR of its own: its Investigate must not get A's.
+    const { a, b, cookie, w, cwdA, cwdB } = await joinTwoWith(t, n => (n === 'a'
+      ? { PATH: pathOf(binA), CLAUDE_CONFIG_DIR: configA }
+      : { PATH: pathOf(binB), CLAUDE_CONFIG_DIR: undefined }))
+    await investigate(b, cookie)
+    await investigate(a, cookie)
+    for (const cwd of [cwdA, cwdB]) { await heldIn(cwd); release(cwd) }
+    assert.ok(await waitFor(() => investigation(w, a)?.done && investigation(w, b)?.done), w.raw())
+
+    const [inA, inB] = [invocationIn(cwdA).env, invocationIn(cwdB).env]
+    assert.equal(inA.CLAUDE_CONFIG_DIR, configA)
+    assert.equal(inB.CLAUDE_CONFIG_DIR, undefined, "B's run has no config folder of A's")
+    assert.equal(inA.PATH.split(delimiter)[0], binA)
+    assert.equal(inB.PATH.split(delimiter)[0], binB)
+    assert.ok(!inB.PATH.split(delimiter).includes(binA), "B's run has none of A's PATH")
+    await w.close()
+  } finally {
+    t.cleanup()
+  }
+})
+
+// Windows has no script a bare `claude.exe` can be: there, the test above covers the environment.
+test("an Investigate runs the claude found on its own terminal's PATH", { skip: process.platform === 'win32' }, async () => {
+  const t = investigateTerminals()
+  try {
+    // A `claude` per terminal, each running the stand-in.
+    const fakeClaude = () => {
+      const bin = folder()
+      writeFileSync(join(bin, 'claude'), `#!${process.execPath}\nimport(${JSON.stringify(pathToFileURL(join(here, 'stub-investigate.mjs')).href)})\n`, { mode: 0o755 })
+      return bin
+    }
+    const [binA, binB] = [fakeClaude(), fakeClaude()]
+    const { a, b, cookie, w, cwdA, cwdB } = await joinTwoWith(t, n => ({ PATH: pathOf(n === 'a' ? binA : binB), SIDECHAT_STUB_CLAUDE: undefined }))
+    await investigate(b, cookie)
+    await investigate(a, cookie)
+    for (const cwd of [cwdA, cwdB]) { await heldIn(cwd); release(cwd) }
+    assert.ok(await waitFor(() => investigation(w, a)?.done && investigation(w, b)?.done), w.raw())
+    assert.equal(investigation(w, b).error, undefined)
+    assert.equal(realpathSync(invocationIn(cwdA).program), realpathSync(join(binA, 'claude')))
+    assert.equal(realpathSync(invocationIn(cwdB).program), realpathSync(join(binB, 'claude')), "B ran B's claude")
     await w.close()
   } finally {
     t.cleanup()

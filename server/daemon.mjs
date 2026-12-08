@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto'
 import { appendFileSync, rmSync } from 'node:fs'
 import net from 'node:net'
 import { bootstrapSecret, handshake, hmac, paths, PROTOCOL, readLines, sameProof, sendLine, withStartupLock } from './discovery.mjs'
-import { killTree, runtimeDir, spawnHelper } from './platform.mjs'
+import { killTree, runtimeDir, spawnHelper, terminalEnv } from './platform.mjs'
 import { startApp } from './app.mjs'
 import { createLeases, GRACE_MS, HEARTBEAT_MS } from './lease.mjs'
 
@@ -84,6 +84,8 @@ const server = net.createServer(socket => {
     }
     const session = typeof m.session === 'string' && m.session.length <= 200 ? m.session : 'dev'
     const cwd = typeof m.cwd === 'string' && m.cwd.length <= 4096 ? m.cwd : p.runtime
+    // Only the variables its helpers take from the terminal (PATH, CLAUDE_CONFIG_DIR).
+    const env = terminalEnv({ env: Object(m.env) })
     step = 'attached'
     await appReady
     // Raced the last detach: the bridge retries discovery against a new generation.
@@ -91,7 +93,7 @@ const server = net.createServer(socket => {
     socket.setTimeout(0)
     clearTimeout(unclaimed)
     let tab, token
-    try { ({ tab, token } = app.attach({ session, cwd })) } catch (err) {
+    try { ({ tab, token } = app.attach({ session, cwd, env })) } catch (err) {
       log(`attach failed: ${err.code ?? err.message}`)
       return socket.destroy()
     }

@@ -219,3 +219,33 @@ export function startDetached(command, args, { cwd } = {}) {
     middle.stdout.on('close', over)
   })
 }
+
+// What a terminal's helpers (Investigate, CLI engines) take from that terminal
+// rather than from the daemon, which inherited the first terminal's
+// environment: where its programs are, and which Claude configuration it uses.
+// Nothing else crosses, so no key or token ever does (SPEC #19).
+const TERMINAL_ENV = ['PATH', 'CLAUDE_CONFIG_DIR']
+const MAX_VALUE = 32_767 // the longest variable Windows allows
+// Windows names are case-insensitive: `Path` is PATH.
+const isNamed = (key, name, platform) => (platform === 'win32' ? key.toUpperCase() === name : key === name)
+
+// The terminal's own values of those variables, as its bridge sends them (and
+// as the daemon takes them back, dropping anything else).
+export function terminalEnv({ platform = process.platform, env = process.env } = {}) {
+  const picked = {}
+  for (const [key, value] of Object.entries(env)) {
+    const name = TERMINAL_ENV.find(n => isNamed(key, n, platform))
+    if (name && typeof value === 'string' && value.length <= MAX_VALUE) picked[name] = value
+  }
+  return picked
+}
+
+// The environment for a terminal's helper: the daemon's own (`base`), its
+// PATH and Claude config folder replaced by the terminal's, or removed where
+// the terminal has none. Every spelling of a replaced name goes, so Windows
+// never sees two PATHs; the rest (PATHEXT, SystemRoot) stays.
+export function helperEnv(terminal, { platform = process.platform, base = process.env } = {}) {
+  const env = Object.fromEntries(Object.entries(base).filter(([key]) => !TERMINAL_ENV.some(n => isNamed(key, n, platform))))
+  for (const name of TERMINAL_ENV) if (typeof terminal[name] === 'string') env[name] = terminal[name]
+  return env
+}

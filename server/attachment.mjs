@@ -12,7 +12,7 @@ import { directionOf, isLanguage, normalizeLanguage, targetOf, LANGUAGES } from 
 import { investigate } from './investigate.mjs'
 import { keepsFences, splitMarkdown } from './markdown.mjs'
 import { chatCompletion, PRESETS } from './openai.mjs'
-import { killTree, shimRefusal } from './platform.mjs'
+import { helperEnv, killTree, shimRefusal } from './platform.mjs'
 import { lookupSpace } from './space.mjs'
 import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './prompts.mjs'
 
@@ -82,8 +82,10 @@ const sameRoute = (a, b) => a?.kind === b.kind && a.token === b.token
 // reaches this attachment's window and `isWatched()` says whether the window
 // shows this tab, selected and visible: only then does automatic work start.
 // `startHelper` spawns a child process; this attachment owns it until `close()`.
+// With `env` (its terminal's PATH and Claude config folder), each child runs
+// with those in place of the daemon's own.
 // `moved()` is told when the session's space or branch changed.
-export function createAttachment({ user, session, cwd, defaults = {}, dir, send, isWatched, deliver, startHelper: spawnChild, apple, log, moved = () => {} }) {
+export function createAttachment({ user, session, cwd, env, defaults = {}, dir, send, isWatched, deliver, startHelper: spawnChild, apple, log, moved = () => {} }) {
   const { profiles } = user
   const PROJECT = basename(cwd)
   let sessionId = session
@@ -271,8 +273,9 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
       : capped(`The session's first request (its goal):\n${firstPrompt()}\n\nThe latest turn:\n${lastTurn()}`, max)
 
   // ---- engines -----------------------------------------------------------
+  const childEnv = env ? helperEnv(env) : process.env
   function startHelper(command, args, options) {
-    const child = spawnChild(command, args, options)
+    const child = spawnChild(command, args, { env: childEnv, ...options })
     helpers.add(child)
     child.on('exit', () => helpers.delete(child))
     return child
@@ -462,7 +465,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
             if (!sameContext(quote)) throw Error('staleInvestigate')
             const started = Date.now()
             const result = await investigate({ session: sessionId, cwd: sessionDirectory, prompt: withInstruction(tutor, sideChat),
-              startHelper, signal, onChunk, timeoutMs: Math.min(Number(process.env.SIDECHAT_INVESTIGATE_TIMEOUT_MS) || CALL_TIMEOUT_MS, CALL_TIMEOUT_MS),
+              startHelper, env: childEnv, signal, onChunk, timeoutMs: Math.min(Number(process.env.SIDECHAT_INVESTIGATE_TIMEOUT_MS) || CALL_TIMEOUT_MS, CALL_TIMEOUT_MS),
               onActivity(path) { msg.activity = path; send('msg', msg) },
               onFiles(paths) {
                 msg.files = [...new Set([...msg.files, ...paths])]

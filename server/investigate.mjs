@@ -3,10 +3,11 @@ import { delimiter, isAbsolute, join, relative, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import { killTree } from './platform.mjs'
 
-// Resolve before spawn: on Windows a bare executable can be taken from the child's cwd.
-function installedClaude(cwd) {
+// Resolve before spawn, on the PATH it runs with: on Windows a bare executable
+// can be taken from the child's cwd.
+function installedClaude(cwd, path) {
   const repo = realpathSync(cwd)
-  for (const dir of (process.env.PATH ?? '').split(delimiter).filter(isAbsolute)) {
+  for (const dir of (path ?? '').split(delimiter).filter(isAbsolute)) {
     try {
       const exe = realpathSync(join(dir, process.platform === 'win32' ? 'claude.exe' : 'claude'))
       const path = relative(repo, exe)
@@ -18,14 +19,15 @@ function installedClaude(cwd) {
   throw Error('investigateExecutable')
 }
 
-export function investigate({ session, cwd, prompt, signal, startHelper, onChunk, onActivity, onFiles, timeoutMs }) {
+// `env` is the environment it runs with: its terminal's PATH finds `claude`.
+export function investigate({ session, cwd, prompt, signal, startHelper, env = process.env, onChunk, onActivity, onFiles, timeoutMs }) {
   signal.throwIfAborted()
   const args = ['-p', '--resume', session, '--fork-session', '--no-session-persistence',
     '--restricted', '--tools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk',
     '--strict-mcp-config', '--output-format', 'stream-json', '--verbose']
   const stub = process.env.SIDECHAT_STUB_CLAUDE
-  const child = startHelper(stub ? process.execPath : installedClaude(cwd), stub ? [stub, ...args] : args,
-    { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
+  const child = startHelper(stub ? process.execPath : installedClaude(cwd, env.PATH), stub ? [stub, ...args] : args,
+    { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })
   return new Promise((resolve, reject) => {
     let steps = 0
     const requested = new Map()

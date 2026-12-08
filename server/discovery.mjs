@@ -12,9 +12,10 @@ import { join } from 'node:path'
 import { controlEndpoint, privacyProblem } from './platform.mjs'
 
 // 2: the attach carries the session, and `attached` the window address and the attachment's credential.
-// 3: heartbeats, the terminal's `end`, and resuming an attachment (`resume`, answered `gone` when it is over).
+// 3: heartbeats, the terminal's `end`, resuming an attachment (`resume`, answered `gone` when it is over),
+//    and the terminal's helper environment (`env`) in the attach.
 export const PROTOCOL = 3
-const MAX_LINE = 16 * 1024
+const MAX_LINE = 96 * 1024 // an attach carries a PATH, up to 32,767 characters on Windows
 const HANDSHAKE_MS = 2000
 const LOCK_WAIT_MS = 5000
 const LOCK_STALE_MS = 10_000 // a holder needs well under this: one bind and one identity check
@@ -194,7 +195,7 @@ const foreign = endpoint =>
 // Attaches to the running daemon, or starts candidates until one is elected:
 // at most ATTEMPTS, each waiting at most READY_MS. A candidate that never got
 // ready is killed. `startCandidate` resolves startDetached's { pid, exited(),
-// kill() }. `joining` is what the attachment is for ({ session, cwd }).
+// kill() }. `joining` is what the attachment is for ({ session, cwd, env }).
 // Resolves { socket, welcome, candidate? }.
 export async function discover(p, { startCandidate, joining }) {
   const secret = bootstrapSecret(p)
