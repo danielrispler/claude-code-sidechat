@@ -200,9 +200,10 @@ test("a terminal killed mid-call ends its tab, interrupts its call for a deliber
       assert.ok(await waitFor(() => answers(w, a.result.tab).length === 1), 'the answer settled')
       const [interrupted] = answers(w, a.result.tab)
       assert.match(interrupted.error ?? '', /interrupted.*ask again/i, JSON.stringify(interrupted))
-      assert.ok(await waitFor(() => w.frames().filter(f => f.event === 'tabs').at(-1).data.length === 1), 'the tab left the window')
-      assert.deepEqual(w.frames().filter(f => f.event === 'tabs').at(-1).data.map(x => x.tab), [b.result.tab])
-      assert.equal((await browserPost(a, cookie, '/ask', a.result.tab, { question: 'more' })).status, 404, 'an ended tab takes no writes')
+      const states = () => w.frames().filter(f => f.event === 'tabs').at(-1).data.map(x => [x.tab, x.state])
+      assert.ok(await waitFor(() => states()[0][1] === 'ended'), 'the tab is Ended')
+      assert.deepEqual(states(), [[a.result.tab, 'ended'], [b.result.tab, 'live']])
+      assert.equal((await browserPost(a, cookie, '/ask', a.result.tab, { question: 'more' })).status, 410, 'an ended tab takes no writes')
       assert.equal((await modPost(a, '/transcript', { messages: [] })).status, 403, "the ended terminal's credential is revoked")
 
       assert.equal((await askHaiku(b, cookie, b.result.tab, 'question for B')).status, 204)

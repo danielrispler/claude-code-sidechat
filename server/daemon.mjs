@@ -190,7 +190,7 @@ async function shutdown(why) {
   server.close() // stops accepting and removes the socket file
   for (const { socket } of attachments.values()) socket?.destroy()
   await Promise.all([...helpers].map(killTree))
-  app?.close()
+  await app?.close()
   process.exit(0)
 }
 
@@ -213,8 +213,9 @@ log(`elected, generation ${generation}`)
 try {
   app = await startApp({
     startHelper,
-    // A terminal that ended its session: no grace, and its bridge goes.
-    onEnd: tab => void end(tab, 'terminal ended'),
+    // A terminal that ended its session, or a live tab the window dismissed:
+    // no grace, and its bridge goes.
+    onEnd: (tab, why) => void end(tab, why),
   })
 } catch (err) {
   log(`the window server did not start: ${err.code ?? err.message}`)

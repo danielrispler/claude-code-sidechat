@@ -27,7 +27,7 @@ async function playBridge(t, session = 'session-x') {
 const stateOf = (list, tab) => list?.find(e => e.tab === tab)?.state
 const ends = (t, why) => readFileSync(join(t.runtime, 'daemon.log'), 'utf8').split('\n').filter(l => l.includes(`ended (${why})`)).length
 
-test('an attachment whose heartbeats stop is Reconnecting, then expires exactly once: its credential is revoked and its tab leaves', async () => {
+test('an attachment whose heartbeats stop is Reconnecting, then expires exactly once: its credential is revoked and its tab is Ended', async () => {
   const t = terminals(FAST)
   try {
     const a = await t.start({}, ['--session', 'session-a', '--cwd', t.tmp])
@@ -37,7 +37,7 @@ test('an attachment whose heartbeats stop is Reconnecting, then expires exactly 
     try {
       assert.ok(await waitFor(() => w.tabs().some(l => stateOf(l, x.result.tab) === 'reconnecting')), w.raw())
       assert.equal((await modPost(x, '/transcript', { messages: [] })).status, 204, 'still its attachment while Reconnecting')
-      assert.ok(await waitFor(() => !w.tabs().at(-1).some(e => e.tab === x.result.tab)), 'the tab leaves once the grace is over')
+      assert.ok(await waitFor(() => stateOf(w.tabs().at(-1), x.result.tab) === 'ended'), 'the tab is Ended once the grace is over')
       assert.ok(await waitFor(() => x.isClosed()), 'its connection is closed')
       assert.equal((await modPost(x, '/transcript', { messages: [] })).status, 403, 'its credential is revoked')
       assert.equal((await modPost(x, '/end')).status, 403, 'a late end ends nothing')
@@ -142,7 +142,7 @@ test('a broken connection is Reconnecting; the same attachment resumes with its 
 
       stops.forEach(stop => stop())
       third.socket.destroy()
-      assert.ok(await waitFor(() => !w.tabs().at(-1).some(e => e.tab === tab)), 'expired after its grace')
+      assert.ok(await waitFor(() => stateOf(w.tabs().at(-1), tab) === 'ended'), 'expired after its grace')
       await assert.rejects(resume(token), { code: 'gone' }, 'an expired attachment cannot be resumed')
     } finally { await w.close() }
   } finally { stops.forEach(stop => stop()); t.cleanup() }
