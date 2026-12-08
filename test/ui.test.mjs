@@ -103,6 +103,45 @@ test('the language is picked from native names or typed', () => {
 })
 
 // What the window saved of its own accord on first open.
+test('the top bar opens Mirror and Ask settings, and changing Style saves while the panel stays open', () => {
+  const ui = openUi()
+  const gear = ui.$('header button[aria-label="Settings"]')
+  assert.ok(gear, 'the top bar has a named Settings button')
+  for (const id of ['title', 'language', 'language-other', 'fast', 'smart', 'budget']) assert.ok(ui.$(`header #${id}`), id)
+  const panel = ui.document.getElementById(gear.getAttribute('aria-controls'))
+  assert.ok(panel?.matches('[popover]') && !panel.closest('header'))
+  const controls = name => [...panel.querySelectorAll('fieldset')].find(group => group.querySelector('legend').textContent === name)
+  const ids = group => [...group.querySelectorAll('input, select, button')].map(el => el.id)
+  assert.deepEqual(ids(controls('Mirror')), ['auto', 'style', 'smart-engine'])
+  assert.deepEqual(ids(controls('Ask')), ['ask-engine', 'scope-last', 'scope-full'])
+
+  gear.click()
+  assert.equal(gear.getAttribute('aria-expanded'), 'true')
+  assert.equal(panel.hidden, false)
+  ui.change('#style', 'explain-simply')
+  assert.deepEqual(ui.posts.at(-1), ['/settings', { style: 'explain-simply' }])
+  ui.emit('settings', { settings: { language: 'en', style: 'explain-simply' }, target: { code: 'en', dir: 'ltr' } })
+  assert.equal(gear.getAttribute('aria-expanded'), 'true')
+})
+
+test('Escape and a click outside dismiss Settings and return focus to its button', () => {
+  const ui = openUi()
+  const gear = ui.$('header button[aria-label="Settings"]')
+  gear.click()
+  const style = ui.$('#style')
+  style.focus()
+  style.dispatchEvent(new ui.window.KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+  assert.equal(gear.getAttribute('aria-expanded'), 'false', 'Escape closes Settings')
+  assert.equal(ui.document.activeElement, gear)
+
+  gear.click()
+  const input = ui.$('#input')
+  input.focus()
+  input.click()
+  assert.equal(gear.getAttribute('aria-expanded'), 'false', 'clicking outside closes Settings')
+  assert.equal(ui.document.activeElement, gear)
+})
+
 const settingsPosts = ui => ui.posts.filter(([path]) => path === '/settings')
 
 test('on first open, the first non-English browser language becomes the target language, posted once', () => {
