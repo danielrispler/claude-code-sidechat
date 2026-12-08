@@ -1,6 +1,6 @@
 {
   "name": "sidechat",
-  "version": "0.1.0",
+  "version": "1.1.0",
   "description": "A side window for a live Claude Code session: read each turn in your own language and ask follow-up questions, answered off the main context.",
   "author": { "name": "Daniel Rispler" },
   "license": "MIT"
