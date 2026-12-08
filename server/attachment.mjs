@@ -235,7 +235,8 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   selectTranslations()
 
   // This attachment's choices become the defaults the next session starts with.
-  const savePrefs = () => user.saveDefaults({ ...settings, freeAuto: policy.freeAuto })
+  const prefs = () => ({ ...settings, freeAuto: policy.freeAuto })
+  const savePrefs = () => user.saveDefaults(prefs())
 
   function preferences() {
     const target = targetOf(settings.language)
@@ -246,7 +247,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       smartUsesCredit: !isPassThrough(target, settings.style),
     }
   }
-  const snapshot = () => ({ chat, mirror, engines: user.engines(), presets: PRESETS, languages: LANGUAGES, usage, title, ...preferences() })
+  const snapshot = () => ({ chat, mirror, engines: user.engines(), presets: PRESETS, languages: LANGUAGES, languageChosen: user.languageChosen(), usage, title, ...preferences() })
   // The shared engine list changed: fall back from a removed engine and drop consent for a changed destination.
   const unwatch = user.watch(() => {
     if (!Object.hasOwn(profiles, settings.smartEngine)) settings.smartEngine = 'claude-haiku'
@@ -647,7 +648,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     showBlock(block)
   }
 
-  // Checked on first use, when a window opens (the mirror runs only then), and
+  // Checked on first use, when a window opens (the mirror runs only then) or picks a new language, and
   // again on each new window while Fast is disabled: a pack may have been downloaded since.
   function checkFast() {
     const target = targetOf(settings.language)
@@ -807,7 +808,8 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       applySettings(body)
       if (previousLanguage !== settings.language) fast = { state: 'checking' }
       syncMirrorPolicy(previous, body.mirrorRoute === undefined || sameRoute(body.mirrorRoute, previous) ? body.autoTranslate : undefined)
-      if (!savePrefs()) {
+      const saved = 'language' in body && VALID.language(body.language) ? user.saveLanguageChoice(prefs()) : savePrefs()
+      if (!saved) {
         ;({ settings, fast, policy } = before)
         send('settings', preferences())
         return 503
@@ -821,7 +823,8 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         }
       }
       send('settings', preferences())
-      if (isWatched()) checkFast()
+      // A new language comes from an open window, watched or not yet (the first-open guess), so Fast never stays checking.
+      if (isWatched() || previousLanguage !== settings.language) checkFast()
       log(`settings: ${JSON.stringify(settings)}`)
     },
     // A new Ask thread: the Mirror stays, and running and queued Asks keep the thread they were asked in.

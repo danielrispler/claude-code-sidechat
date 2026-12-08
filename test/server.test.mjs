@@ -1123,6 +1123,47 @@ test('language names and codes normalize to a code and its direction', async () 
   } finally { s.parent.kill('SIGKILL') }
 })
 
+test('the target language is never chosen until one is set', async () => {
+  const s = await start({ settings: {} })
+  try {
+    assert.equal((await snapshotOf(s)).languageChosen, false)
+    await post(s, '/settings', { language: 'es' })
+    const snapshot = await snapshotOf(s)
+    assert.equal(snapshot.languageChosen, true)
+    assert.equal(snapshot.settings.language, 'es')
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('saving another setting leaves the target language never chosen', async () => {
+  const s = await start({ settings: {} })
+  try {
+    await post(s, '/settings', { style: 'explain-simply', scope: 'full' })
+    const snapshot = await snapshotOf(s)
+    assert.equal(snapshot.settings.style, 'explain-simply')
+    assert.equal(snapshot.languageChosen, false)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a non-English language saved before choices were recorded counts as chosen', async () => {
+  const s = await start({ settings: { language: 'he' } })
+  try {
+    assert.equal((await snapshotOf(s)).languageChosen, true)
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a chosen target language stays chosen, with that language, after a restart', async () => {
+  const first = await start({ settings: {} })
+  await post(first, '/settings', { language: 'zh' })
+  first.parent.kill('SIGKILL')
+  const second = await start({ tmp: first.tmp })
+  try {
+    await post(second, '/settings', { scope: 'full' })
+    const snapshot = await snapshotOf(second)
+    assert.equal(snapshot.languageChosen, true)
+    assert.equal(snapshot.settings.language, 'zh')
+  } finally { second.parent.kill('SIGKILL') }
+})
+
 test('Ask and mirror prompts name the target language and style, and what is in it carries its direction', async () => {
   const s = await start({ settings: { askEngine: 'test', smartEngine: 'test' } })
   try {
@@ -1215,6 +1256,26 @@ test('each Fast eligibility failure disables Fast with its own reason and fix, c
   const s = await start({ settings: { language: 'he' }, env })
   const win = await openWindow(s)
   try { assert.deepEqual(await settledFast(win), { state: 'ready', target: 'he' }) } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+// The first-open language guess can land before the window reports its tab watched.
+test('a language picked before the window shows its tab is checked for Fast once the tab is shown', async () => {
+  const { env } = appleEnv()
+  const s = await start({ settings: { language: 'he' }, env })
+  const res = await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
+  const win = { frames: () => tabFrames(s, text) }
+  try {
+    assert.deepEqual(await settledFast(win), { state: 'ready', target: 'he' })
+    assert.equal((await post(s, '/settings', { language: 'es' })).status, 204)
+    await showsTab(s, text)
+    let fast
+    assert.ok(await waitFor(() => (fast = win.frames().findLast(f => f.data?.fast)?.data.fast)?.target === 'es', 5000), `Fast left checking for the new language, got ${JSON.stringify(fast)}`)
+    assert.equal(fast.state, 'ready')
+  } finally { await reader.cancel(); s.parent.kill('SIGKILL') }
 })
 
 // A live reply block on the Fast mirror, as the open window sees it once it settles.

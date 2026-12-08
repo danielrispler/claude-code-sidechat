@@ -652,6 +652,26 @@ $('language').onchange = e => {
 }
 $('language-other').onchange = e => { if (e.target.value.trim()) save({ language: e.target.value.trim() }) }
 $('style').onchange = e => { save({ style: e.target.value }); showStyle() }
+// First open: until a target language was ever chosen, the browser's first
+// non-English language is saved once, like a picker choice. The region goes,
+// except where it decides the script (Traditional Chinese): unlike a typed tag,
+// which normalizeLanguage keeps with its region (pt-BR), the guess only picks a
+// primary language for the picker.
+let hasTriedLanguageGuess = false
+function guessLanguage(s) {
+  if (hasTriedLanguageGuess) return
+  hasTriedLanguageGuess = true
+  if (s.languageChosen) return
+  let list
+  try { list = navigator.languages } catch { return }
+  if (!Array.isArray(list)) return
+  for (const tag of list) {
+    const [primary, ...rest] = String(tag).toLowerCase().split(/[-_]/)
+    if (!primary || primary === 'en') continue
+    save({ language: primary === 'zh' && rest.some(x => ['tw', 'hk', 'hant'].includes(x)) ? 'zh-TW' : primary })
+    return
+  }
+}
 $('new-chat').onclick = () => post('/new-chat', {})
 // Dismiss: an ended tab goes at once; a live one only once the developer
 // confirms, having read which session it is, what history goes and what
@@ -984,6 +1004,7 @@ function connect() {
     showSnapshot(s)
     showTitle()
     paint()
+    guessLanguage(s)
   })
   // A transport error alone proves nothing ended: tabs keep their state and
   // what is shown stays, while the browser retries. Only the daemon's final

@@ -7,8 +7,8 @@ import { Window } from 'happy-dom'
 
 const UI = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
 
-// `tab` is the tab the launch named; `tabs` the first `tabs` list.
-function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }] } = {}) {
+// `tab` is the tab the launch named; `tabs` the first `tabs` list; `browserLanguages` the browser's language list.
+function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }], browserLanguages = ['en-US'] } = {}) {
   const window = new Window({ url: 'http://127.0.0.1:1/?code=abc' })
   const { document } = window
   document.write(UI.replace(/<script\b[^>]*>[\s\S]*<\/script>/, ''))
@@ -30,7 +30,8 @@ function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidec
     return { ok: url.pathname !== '/models', json: async () => ({ estimate: 42, confirmation: 'current' }) }
   }
   // The launch named `tab`, as the server writes it into the page.
-  new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1].replaceAll('__TAB__', tab))(document, window.location, window.history, fetch, FakeEventSource)
+  const navigator = { languages: browserLanguages }
+  new Function('document', 'location', 'history', 'fetch', 'EventSource', 'navigator', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1].replaceAll('__TAB__', tab))(document, window.location, window.history, fetch, FakeEventSource, navigator)
   assert.equal(window.location.search, '')
   const emit = (name, data, to = tab) => sources.at(-1).on[name]?.({ data: JSON.stringify(name === 'tabs' || name === 'select' || name === 'hello' ? data : { tab: to, data }) })
   emit('tabs', list)
@@ -99,6 +100,43 @@ test('the language is picked from native names or typed', () => {
   ui.emit('settings', { settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' } })
   assert.equal(ui.$('#language').value, 'he')
   assert.equal(ui.$('#input').getAttribute('dir'), 'rtl')
+})
+
+// What the window saved of its own accord on first open.
+const settingsPosts = ui => ui.posts.filter(([path]) => path === '/settings')
+
+test('on first open, the first non-English browser language becomes the target language, posted once', () => {
+  const ui = openUi({ languageChosen: false }, { browserLanguages: ['en-US', 'zh-CN'] })
+  assert.deepEqual(settingsPosts(ui), [['/settings', { language: 'zh' }]])
+  assert.equal(ui.tabs.at(-1), 't1', 'for the tab the window opened on')
+  ui.emit('snapshot', { chat: [], mirror: { blocks: [], history: [] }, engines: [], languageChosen: false,
+    settings: { language: 'en', style: 'as-written' }, target: { code: 'en', dir: 'ltr' }, languages: [{ code: 'en', native: 'English' }] })
+  assert.equal(settingsPosts(ui).length, 1, 'a later snapshot guesses nothing more')
+})
+
+test('a saved target language is never overridden by the browser language', () => {
+  const ui = openUi({ languageChosen: true }, { browserLanguages: ['zh-CN'] })
+  assert.deepEqual(settingsPosts(ui), [])
+})
+
+test('an English-only or empty browser language list leaves the target English', () => {
+  for (const browserLanguages of [['en-US', 'en-GB', 'en'], []]) {
+    const ui = openUi({ languageChosen: false }, { browserLanguages })
+    assert.deepEqual(settingsPosts(ui), [], JSON.stringify(browserLanguages))
+  }
+})
+
+test('a browser language loses its region, except where it decides the Chinese script', () => {
+  for (const [browser, language] of [['es-MX', 'es'], ['pt-BR', 'pt'], ['zh-CN', 'zh'], ['zh-TW', 'zh-TW'], ['zh-HK', 'zh-TW'], ['zh-Hant', 'zh-TW']]) {
+    const ui = openUi({ languageChosen: false }, { browserLanguages: [browser] })
+    assert.deepEqual(settingsPosts(ui), [['/settings', { language }]], browser)
+  }
+})
+
+test('a browser language the picker does not list is posted as typed', () => {
+  const ui = openUi({ languageChosen: false }, { browserLanguages: ['en-US', 'sw-KE'] })
+  assert.equal(ui.$('#language option[value="sw"]'), null, 'not in the picker')
+  assert.deepEqual(settingsPosts(ui), [['/settings', { language: 'sw' }]])
 })
 
 test('New thread posts the browser reset, labels its divider and only offers Cancel once an answer starts', () => {

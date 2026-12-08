@@ -4,6 +4,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { readCliProfile } from './cli.mjs'
+import { isLanguage, normalizeLanguage } from './language.mjs'
 import { validEndpoint } from './profile-store.mjs'
 import { validApiKey } from './openai.mjs'
 
@@ -60,6 +61,18 @@ export function createUserScope({ store, stored, log }) {
   const watchers = new Set()
   // Set once the CLI engine's responsibility notice has been shown; the window can't set it.
   let cliNoticeShown = stored.cliNoticeShown === true
+  // Whether a target language was ever set through the window, by the picker or the browser
+  // guess: every save writes a language, so the saved one alone can't tell a choice from the default.
+  // A non-English one saved before this was recorded was a choice.
+  let languageChosen = stored.languageChosen === true
+    || (isLanguage(stored.language) && normalizeLanguage(stored.language) !== 'en')
+  // A failed save leaves the language unchosen.
+  const save = (prefs, chosen) => {
+    try { store.saveSettings({ ...prefs, ...(cliNoticeShown && { cliNoticeShown }), ...(chosen && { languageChosen: chosen }) }) }
+    catch (err) { log(`prefs not saved: ${err.code ?? 'configuration error'}`); return false }
+    languageChosen = chosen
+    return true
+  }
 
   return {
     store,
@@ -87,11 +100,15 @@ export function createUserScope({ store, stored, log }) {
       cliNoticeShown = true
       return true
     },
+    languageChosen: () => languageChosen,
     // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
     saveDefaults(prefs) {
-      try { store.saveSettings({ ...prefs, ...(cliNoticeShown && { cliNoticeShown }) }) }
-      catch (err) { log(`prefs not saved: ${err.code ?? 'configuration error'}`); return false }
-      return true
+      return save(prefs, languageChosen)
+    },
+    // Like saveDefaults, for defaults that carry a language the window set:
+    // the language counts as chosen once they are saved, across sessions.
+    saveLanguageChoice(prefs) {
+      return save(prefs, true)
     },
   }
 }
