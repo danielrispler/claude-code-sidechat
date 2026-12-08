@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { PROTOCOL } from '../server/discovery.mjs'
 import { controlEndpoint, launch, launchCommands, runtimeDir } from '../server/platform.mjs'
-import { isAlive, killRunning, terminals } from './clients.mjs'
+import { descendants, isAlive, killRunning, modPost, terminals } from './clients.mjs'
 import { bootstrapSecret, paths } from '../server/discovery.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -115,6 +115,26 @@ test('the first terminal dying leaves the daemon to the second; the last one end
     t.cleanup()
     for (const pid of Object.values(tree)) killRunning(pid)
   }
+})
+
+// Claude Code's /exit kills its children by parent chain, not by process group
+// (#49's macOS probe): the daemon must not descend from the terminal that started it.
+test("killing the starting terminal's whole process tree, as Claude Code's /exit does, leaves the daemon serving the second", async () => {
+  const t = terminals()
+  try {
+    const a = await t.start()
+    const b = await t.start()
+    assert.equal(b.result?.pid, a.result?.pid, 'one daemon')
+    const daemon = a.result.pid
+    const tree = descendants(a.parent.pid)
+    assert.ok(tree.includes(a.bridgePid), 'the bridge is in the terminal\'s tree')
+    for (const pid of [a.parent.pid, ...tree]) killRunning(pid)
+    assert.ok(!tree.includes(daemon), 'the daemon does not descend from the terminal that started it')
+    await new Promise(r => setTimeout(r, 500))
+    assert.ok(isAlive(daemon), 'the daemon outlives the tree kill')
+    assert.equal((await modPost(b, '/launch-code')).status, 200, 'the second terminal is still served')
+    assert.ok(!b.lines.some(m => m.type === 'daemon-lost'), 'the second terminal stays attached')
+  } finally { t.cleanup() }
 })
 
 test('a killed daemon leaves a stale endpoint that the next terminal recovers', async () => {

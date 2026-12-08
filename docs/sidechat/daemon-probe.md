@@ -30,7 +30,7 @@ To list the processes:
 
 1. In terminal A, run `/sidechat`. Expect `started daemon <P> (generation <G>)`.
 2. In terminal B, run `/sidechat`. Expect `joined daemon <P>` with the same generation.
-3. List the processes and record the result. There should be one bridge per terminal, each a child of its Claude Code process, and a single `daemon.mjs`. Its parent should be init or launchd, or gone on Windows, and on POSIX its session should differ from both terminals'.
+3. List the processes and record the result. There should be one bridge per terminal, each a child of its Claude Code process, and a single `daemon.mjs`. Its parent should be init or launchd, or gone on Windows, and on POSIX its session should differ from both terminals'. The bridge starts the daemon through `server/detach.mjs`, which exits at once; if one still shows, record it.
 
 ## 2. Fallback: stale and failed startup
 
@@ -42,7 +42,7 @@ To list the processes:
 
 ## 3. First exit
 
-1. Exit terminal A, the one that started the current daemon. Try each variant on its own run: `/exit`, closing the terminal window, and on Windows closing the console window, which terminates the whole process tree.
+1. Exit terminal A, the one that started the current daemon. Try each variant on its own run: `/exit`, closing the terminal window, and on Windows closing the console window, which terminates the whole process tree. `/exit` also kills its own process tree by parent (seen on macOS in the first #49 run), which is why the daemon must not descend from the terminal that started it.
 2. List the processes. Expect A's bridge gone and the daemon still running.
 3. In terminal B, run `/sidechat`. Expect the same daemon and generation, and no `the daemon went away`.
 

@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process'
 import { existsSync, lstatSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { posix, win32 } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const KILL_GRACE_MS = 1000
 const LAUNCH_SETTLE_MS = 1500 // a launcher still running by then is a browser that stayed up
@@ -96,19 +97,25 @@ export const spawnHelper = (command, args, options = {}) =>
 // On POSIX the group outlives its leader, so this reaches grandchildren of a
 // helper that already exited; on Windows those are out of reach (a caveat).
 export async function killTree(child) {
+  if (process.platform === 'win32' && (child.exitCode !== null || child.signalCode !== null)) return
+  await killGroup(child.pid)
+}
+
+// Kills the process `pid` and its tree: on POSIX its process group (it must
+// lead one), on Windows its tree by parent.
+async function killGroup(pid) {
   if (process.platform === 'win32') {
-    if (child.exitCode !== null || child.signalCode !== null) return
     await new Promise(resolve => {
-      const t = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      const t = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
       t.on('exit', resolve)
       t.on('error', resolve)
     })
     return
   }
-  if (!signalGroup(child.pid, 'SIGTERM')) return
+  if (!signalGroup(pid, 'SIGTERM')) return
   const end = Date.now() + KILL_GRACE_MS
-  while (Date.now() < end && signalGroup(child.pid, 0)) await new Promise(r => setTimeout(r, 50))
-  signalGroup(child.pid, 'SIGKILL')
+  while (Date.now() < end && signalGroup(pid, 0)) await new Promise(r => setTimeout(r, 50))
+  signalGroup(pid, 'SIGKILL')
 }
 
 // Signals a process group; false when no process is left in it.
@@ -177,12 +184,38 @@ export function privacyProblem(path, kind, { platform = process.platform } = {})
   return undefined
 }
 
-// Starts a process that outlives its starter and the terminal: on POSIX it
-// leads its own session, so a hangup or the terminal's group kill misses it;
-// on Windows it is detached from the console and from the starter's
-// kill-on-close job.
+const DETACH = fileURLToPath(new URL('./detach.mjs', import.meta.url))
+
+// Starts a process that outlives its starter and the terminal, and is no
+// descendant of either: Claude Code's /exit kills its children's whole tree
+// by parent, not by process group (#49). A middle process (detach.mjs) starts
+// it detached and exits at once. On POSIX it then leads its own session, so a
+// hangup or the terminal's group kill misses it, and init or launchd adopts it.
+// On Windows its recorded parent is gone, so a tree kill by parent (taskkill
+// /T) can't find it, and being detached keeps it out of the middle process's
+// kill-on-close job; the starter's own job lets its children break away
+// silently (libuv's does). Its command line carries no credential.
+// Resolves { pid, exited(), kill() }: `pid` is undefined if it never started,
+// and `exited()` turns true once it has exited, seen as end-of-file on a pipe
+// only it still holds, never by a pid that may already be another process's.
 export function startDetached(command, args, { cwd } = {}) {
-  const child = spawn(command, args, { cwd, detached: true, stdio: 'ignore', windowsHide: true })
-  child.unref()
-  return child
+  return new Promise(resolve => {
+    const middle = spawn(process.execPath, [DETACH, command, ...args], { cwd, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+    let gone = false
+    let out = ''
+    const started = {
+      pid: undefined,
+      exited: () => gone,
+      kill: async () => { if (!gone && started.pid) await killGroup(started.pid) },
+    }
+    const over = () => { gone = true; resolve(started) }
+    middle.on('error', over)
+    middle.stdout.setEncoding('utf8')
+    middle.stdout.on('data', d => {
+      out += d
+      const pid = /^(\d+)\n/.exec(out)?.[1]
+      if (pid && !started.pid) { started.pid = Number(pid); resolve(started) }
+    })
+    middle.stdout.on('close', over)
+  })
 }
