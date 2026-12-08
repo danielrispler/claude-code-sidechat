@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { isAlive, killRunning } from './clients.mjs'
 import { startFakeOpenAI } from './fake-openai.mjs'
-import { argumentsFit, cacheDir, configDir, launchCommands, macosVersion, shimRefusal, writePrivateFile } from '../server/platform.mjs'
+import { argumentsFit, cacheDir, configDir, helperEnv, launchCommands, macosVersion, shimRefusal, terminalEnv, writePrivateFile } from '../server/platform.mjs'
 
 const api = await startFakeOpenAI()
 test.after(() => api.close())
@@ -439,6 +439,17 @@ test('on Windows a .cmd or .bat CLI profile is refused with how to fix it', () =
   assert.ok(shimRefusal('agy.bat', 'win32'))
   assert.equal(shimRefusal('C:\\Program Files\\agy\\agy.exe', 'win32'), undefined)
   assert.equal(shimRefusal('/usr/local/bin/gemini.cmd', 'darwin'), undefined, 'only Windows routes .cmd through a shell')
+})
+
+test("a terminal's helpers get its PATH and Claude config folder over the daemon's, whatever case Windows spells them in", () => {
+  // Windows names are case-insensitive: the terminal's `Path` is its PATH.
+  assert.deepEqual(terminalEnv({ platform: 'win32', env: { Path: 'C:\\b', PATHEXT: '.EXE', claude_config_dir: 'C:\\c', SECRET: 'x' } }), { PATH: 'C:\\b', CLAUDE_CONFIG_DIR: 'C:\\c' })
+  assert.deepEqual(terminalEnv({ platform: 'linux', env: { Path: '/x', PATH: '/b', ANTHROPIC_API_KEY: 'k' } }), { PATH: '/b' }, 'nothing else, and never a key')
+
+  const daemon = { Path: 'C:\\a', PATHEXT: '.COM;.EXE', SystemRoot: 'C:\\Windows', CLAUDE_CONFIG_DIR: 'C:\\a-config' }
+  assert.deepEqual(helperEnv({ PATH: 'C:\\b' }, { platform: 'win32', base: daemon }),
+    { PATH: 'C:\\b', PATHEXT: '.COM;.EXE', SystemRoot: 'C:\\Windows' }, "one PATH, the terminal's; no config folder of the daemon's; the system's own variables stay")
+  assert.deepEqual(helperEnv({ PATH: '/b', CLAUDE_CONFIG_DIR: '/c' }, { platform: 'darwin', base: { PATH: '/a', HOME: '/h' } }), { PATH: '/b', CLAUDE_CONFIG_DIR: '/c', HOME: '/h' })
 })
 
 test('the argument cap follows each OS limit, in bytes, with headroom', () => {

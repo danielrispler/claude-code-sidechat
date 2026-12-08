@@ -1,5 +1,6 @@
 // A terminal's bridge to the shared daemon (SPEC #19: Daemon-to-mod channel).
-// The mod spawns it with `--session <id> --cwd <folder>` and reads its stdout.
+// The mod spawns it with `--session <id> --cwd <folder>` and reads its stdout;
+// it inherits the terminal's environment.
 // It attaches to the user's daemon, starting a detached candidate when none
 // answers, and holds the attachment until its parent goes (a write to the
 // closed stdout pipe fails) or it is sent SIGTERM or SIGHUP: then it tells the
@@ -18,10 +19,11 @@
 // message } with what the developer can do.
 
 import { dirname, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { bootstrapSecret, discover, handshake, paths, readLines, sendLine } from './discovery.mjs'
-import { GRACE_MS, HEARTBEAT_MS } from './lease.mjs'
-import { runtimeDir, startDetached } from './platform.mjs'
+import { graceMs, heartbeatMs } from './lease.mjs'
+import { runtimeDir, startDetached, terminalEnv } from './platform.mjs'
 
 const PING_MS = 2000
 const RETRY_MS = 500
@@ -31,7 +33,6 @@ const arg = name => {
   return i > 0 ? process.argv[i + 1] : undefined
 }
 const say = (m, then) => process.stdout.write(`${JSON.stringify(m)}\n`, then)
-const sleep = ms => new Promise(r => setTimeout(r, ms))
 const leave = type => say({ type }, () => process.exit(0))
 
 let control // the control connection, while attached
@@ -40,13 +41,14 @@ let control // the control connection, while attached
 // before the mod's session end runs), or the terminal hangs up (its window closed).
 const endAttachment = () => {
   if (!control || control.destroyed) process.exit(0)
-  control.end(`${JSON.stringify({ type: 'end' })}\n`, () => process.exit(0))
+  sendLine(control, { type: 'end' })
+  control.end(() => process.exit(0))
   setTimeout(() => process.exit(0), 1000).unref()
 }
 process.stdout.on('error', endAttachment)
 for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, endAttachment)
 setInterval(() => say({ type: 'ping' }), PING_MS)
-setInterval(() => { if (control && !control.destroyed) sendLine(control, { type: 'heartbeat' }) }, Number(process.env.SIDECHAT_HEARTBEAT_MS) || HEARTBEAT_MS)
+setInterval(() => { if (control && !control.destroyed) sendLine(control, { type: 'heartbeat' }) }, heartbeatMs)
 
 // Each poll acknowledges the commands printed so far; a command sent again
 // (its earlier answer lost) is never printed twice.
@@ -80,7 +82,7 @@ async function reconnect(p, welcome) {
   control = undefined
   say({ type: 'reconnecting' })
   const { tab, token, generation } = welcome
-  const end = Date.now() + (Number(process.env.SIDECHAT_GRACE_MS) || GRACE_MS)
+  const end = Date.now() + graceMs
   while (Date.now() < end) {
     try {
       const { socket } = await handshake(p.endpoint, bootstrapSecret(p), { resume: { tab, token, generation } })
@@ -100,7 +102,8 @@ try {
   const { socket, welcome, candidate } = await discover(p, {
     // Run from the private folder, so the daemon holds no project directory open.
     startCandidate: () => startDetached(process.execPath, [DAEMON], { cwd: p.runtime }),
-    joining: { session: arg('session'), cwd: arg('cwd') },
+    // The attachment's helpers run with this terminal's PATH and Claude config folder.
+    joining: { session: arg('session'), cwd: arg('cwd'), env: terminalEnv() },
   })
   say({
     type: 'attached',
