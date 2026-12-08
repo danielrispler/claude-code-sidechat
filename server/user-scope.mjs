@@ -66,6 +66,13 @@ export function createUserScope({ store, stored, log }) {
   // A non-English one saved before this was recorded was a choice.
   let languageChosen = stored.languageChosen === true
     || (isLanguage(stored.language) && normalizeLanguage(stored.language) !== 'en')
+  // A failed save leaves the language unchosen.
+  const save = (prefs, chosen) => {
+    try { store.saveSettings({ ...prefs, ...(cliNoticeShown && { cliNoticeShown }), ...(chosen && { languageChosen: chosen }) }) }
+    catch (err) { log(`prefs not saved: ${err.code ?? 'configuration error'}`); return false }
+    languageChosen = chosen
+    return true
+  }
 
   return {
     store,
@@ -95,13 +102,13 @@ export function createUserScope({ store, stored, log }) {
     },
     languageChosen: () => languageChosen,
     // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
-    // `choosesLanguage`: these defaults carry a language the window set.
-    saveDefaults(prefs, { choosesLanguage = false } = {}) {
-      const chosen = languageChosen || choosesLanguage
-      try { store.saveSettings({ ...prefs, ...(cliNoticeShown && { cliNoticeShown }), ...(chosen && { languageChosen: chosen }) }) }
-      catch (err) { log(`prefs not saved: ${err.code ?? 'configuration error'}`); return false }
-      languageChosen = chosen
-      return true
+    saveDefaults(prefs) {
+      return save(prefs, languageChosen)
+    },
+    // Like saveDefaults, for defaults that carry a language the window set:
+    // the language counts as chosen once they are saved, across sessions.
+    saveLanguageChoice(prefs) {
+      return save(prefs, true)
     },
   }
 }

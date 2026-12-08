@@ -108,7 +108,7 @@ const settingsPosts = ui => ui.posts.filter(([path]) => path === '/settings')
 test('on first open, the first non-English browser language becomes the target language, posted once', () => {
   const ui = openUi({ languageChosen: false }, { browserLanguages: ['en-US', 'zh-CN'] })
   assert.deepEqual(settingsPosts(ui), [['/settings', { language: 'zh' }]])
-  assert.deepEqual(ui.tabs.at(-1), 't1', 'for the tab the window opened on')
+  assert.equal(ui.tabs.at(-1), 't1', 'for the tab the window opened on')
   ui.emit('snapshot', { chat: [], mirror: { blocks: [], history: [] }, engines: [], languageChosen: false,
     settings: { language: 'en', style: 'as-written' }, target: { code: 'en', dir: 'ltr' }, languages: [{ code: 'en', native: 'English' }] })
   assert.equal(settingsPosts(ui).length, 1, 'a later snapshot guesses nothing more')

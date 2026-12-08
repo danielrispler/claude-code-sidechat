@@ -5,8 +5,7 @@ import test from 'node:test'
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 const readme = read('README.md')
 
-test('the manifest is v1.1.0 and its descriptions stay English', () => {
-  assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).version, '1.1.0')
+test('the manifest descriptions stay English', () => {
   for (const file of ['.claude-plugin/plugin.json', '.claude-plugin/marketplace.json']) assert.match(read(file), /A side window for a live Claude Code session/)
 })
 

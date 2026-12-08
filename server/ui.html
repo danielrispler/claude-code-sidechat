@@ -654,11 +654,13 @@ $('language-other').onchange = e => { if (e.target.value.trim()) save({ language
 $('style').onchange = e => { save({ style: e.target.value }); showStyle() }
 // First open: until a target language was ever chosen, the browser's first
 // non-English language is saved once, like a picker choice. The region goes,
-// except where it decides the script (Traditional Chinese).
-let isLanguageGuessed = false
+// except where it decides the script (Traditional Chinese): unlike a typed tag,
+// which normalizeLanguage keeps with its region (pt-BR), the guess only picks a
+// primary language for the picker.
+let hasTriedLanguageGuess = false
 function guessLanguage(s) {
-  if (isLanguageGuessed) return
-  isLanguageGuessed = true
+  if (hasTriedLanguageGuess) return
+  hasTriedLanguageGuess = true
   if (s.languageChosen) return
   let list
   try { list = navigator.languages } catch { return }

@@ -24,6 +24,7 @@
 - 任意语言，包括阿拉伯语、希伯来语这类从右到左的文字。
 - 每个终端的会话在同一个窗口里按标签页并存；自动翻译默认关闭，换引擎或换 key 会再次征求同意。
 - README 里单独一节说明它运行什么、发送什么给谁、保存什么。
+- 中文说明: https://github.com/danielrispler/claude-code-sidechat/blob/main/README.zh-CN.md
 
 **示例代码:**
 

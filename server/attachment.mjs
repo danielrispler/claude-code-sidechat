@@ -235,7 +235,8 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   selectTranslations()
 
   // This attachment's choices become the defaults the next session starts with.
-  const savePrefs = choosesLanguage => user.saveDefaults({ ...settings, freeAuto: policy.freeAuto }, { choosesLanguage })
+  const prefs = () => ({ ...settings, freeAuto: policy.freeAuto })
+  const savePrefs = () => user.saveDefaults(prefs())
 
   function preferences() {
     const target = targetOf(settings.language)
@@ -807,7 +808,8 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       applySettings(body)
       if (previousLanguage !== settings.language) fast = { state: 'checking' }
       syncMirrorPolicy(previous, body.mirrorRoute === undefined || sameRoute(body.mirrorRoute, previous) ? body.autoTranslate : undefined)
-      if (!savePrefs('language' in body && VALID.language(body.language))) {
+      const saved = 'language' in body && VALID.language(body.language) ? user.saveLanguageChoice(prefs()) : savePrefs()
+      if (!saved) {
         ;({ settings, fast, policy } = before)
         send('settings', preferences())
         return 503
