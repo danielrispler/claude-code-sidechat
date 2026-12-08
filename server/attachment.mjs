@@ -722,6 +722,8 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     snapshot,
     title: () => title,
     space: () => space,
+    // Settles once the space and branch read so far are known.
+    located: () => titleQueue,
     // A window opened on this attachment.
     windowOpened: checkFast,
     receiveTranscript({ session: next, cwd: nextCwd, messages: incoming }) {

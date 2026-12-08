@@ -29,7 +29,8 @@ type Block =
 // Earlier turns read from the session message list: untranslated, read-only, no keys.
 type HistoryBlock = { kind: 'prompt' | 'reply' | 'tool'; text: string }
 type Numbered = Block & { n: number }
-type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string }
+// `selected`: the space and tab label of this session in the window, once known.
+type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string; selected?: { space: string; label: string } }
 type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string; session?: string }
 
 const clip = (s: string) =>
@@ -318,13 +319,15 @@ export const register: Register = on => {
     await pushTranscript($)
     await sendOpening($)
     // The server owns the launch (its platform adapter picks the command per OS),
-    // and launches nothing while a window is connected.
+    // launches nothing while a window is connected, and takes launches in turn.
     const res = await post($, '/open', {})
     let opened: Opened | undefined
     try { opened = JSON.parse(res?.text ?? '') } catch {}
-    if (opened?.state === 'already-open') return shown(`sidechat window is already open: ${opened.url}`)
-    if (opened?.state === 'app') return shown('sidechat: opened the window.')
-    if (opened?.state === 'browser') return shown('sidechat: opened the window in your default browser.')
+    // The daemon selects this session's tab; the answer names it, and focus stays where it is.
+    const where = opened?.selected ? `${opened.selected.space} · ${opened.selected.label}` : 'this session'
+    if (opened?.state === 'already-open') return shown(`sidechat: selected ${where} in the open window: ${opened.url}`)
+    if (opened?.state === 'app') return shown(`sidechat: opened the window on ${where}.`)
+    if (opened?.state === 'browser') return shown(`sidechat: opened the window in your default browser on ${where}.`)
     if (opened?.state === 'failed') {
       const manual = await post($, '/launch-code', {})
       if (manual?.ok && manual.text) {

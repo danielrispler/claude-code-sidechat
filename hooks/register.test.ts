@@ -136,7 +136,7 @@ for (const failure of [{ reason: 'nothing-to-fork' }, { reason: 'empty-reply', u
   })
 }
 
-test('/sidechat with a window already connected prints where it is and launches nothing', async ($, on) => {
+test('/sidechat selects this session in the open window and says which space and tab it selected, launching nothing', async ($, on) => {
   let state = 'already-open'
   let codes = 0
   const runs: string[][] = []
@@ -158,7 +158,7 @@ test('/sidechat with a window already connected prints where it is and launches 
   on('http.fetch', (_, e) => {
     posted.push(e.url)
     let text = ''
-    if (e.url.endsWith('/open')) text = JSON.stringify({ state, url: 'http://127.0.0.1:5555' })
+    if (e.url.endsWith('/open')) text = JSON.stringify({ state, url: 'http://127.0.0.1:5555', selected: { space: 'app (beta)', label: 'main #2' } })
     if (e.url.endsWith('/launch-code')) text = `http://127.0.0.1:5555/?code=${++codes}`
     return { value: { status: text ? 200 : 204, ok: true, headers: {}, text } }
   })
@@ -167,9 +167,12 @@ test('/sidechat with a window already connected prints where it is and launches 
 
   const shown = await $.command.run({ command: 'sidechat', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
   expect(shown.isTextDisplayOnly).toBe(true)
-  expect(shown.text).toBe('sidechat window is already open: http://127.0.0.1:5555')
+  expect(shown.text).toBe('sidechat: selected app (beta) · main #2 in the open window: http://127.0.0.1:5555')
   expect(posted).toContain('http://127.0.0.1:5555/open')
   expect(codes).toBe(0)
+  state = 'app'
+  const launched = await $.command.run({ command: 'sidechat', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  expect(launched.text).toBe('sidechat: opened the window on app (beta) · main #2.')
   state = 'failed'
   for (const code of [1, 2]) {
     const manual = await $.command.run({ command: 'sidechat', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
