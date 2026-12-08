@@ -59,8 +59,10 @@ const LINK = new Set(['attached', 'reconnecting', 'reconnected'])
 // Windows hands an exited process's pid to the next process at once, so
 // SIGKILL to the pid of a process that already exited can end any other
 // process, another test file's daemon included. A pid seen gone, or already
-// killed here, is never killed again.
+// killed here, is never killed again, until a new process reports it as its
+// own (a bridge's or daemon's pid in its output): then the pid is that one's.
 const exited = new Set()
+const reported = pid => { if (pid) exited.delete(pid) }
 export function isAlive(pid) {
   if (exited.has(pid)) return false
   try { process.kill(pid, 0); return true } catch (err) {
@@ -108,7 +110,8 @@ export function startClient(env, args = []) {
         let m
         try { m = JSON.parse(line) } catch { continue }
         client.lines.push(m)
-        if (m.type === 'pid') client.bridgePid = m.pid
+        if (m.type === 'pid') { client.bridgePid = m.pid; reported(m.pid) }
+        if (m.type === 'attached') reported(m.pid)
         if (m.type === 'attached' || m.type === 'failed') { Object.assign(client, { result: m }); resolve(client) }
       }
       buf = buf.slice(buf.lastIndexOf('\n') + 1)
