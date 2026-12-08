@@ -49,7 +49,6 @@
   button:disabled, select:disabled { opacity: .5; cursor: default; }
   input[type="checkbox"] { accent-color: var(--accent); }
   input:not([type="checkbox"]) { min-inline-size: 0; padding: 4px 8px; }
-  #language-other { inline-size: 130px; }
   a { color: var(--accent); }
 
   select { color-scheme: dark; padding: 4px 8px; max-inline-size: min(190px, 100%); min-inline-size: 0; }
@@ -120,9 +119,38 @@
       position-try-fallbacks: flip-block, flip-inline; }
   }
 
-  #session > header { padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 13px; }
-  #session > header label { display: inline-flex; gap: 4px; align-items: center; color: var(--dim); min-inline-size: 0; }
-  #title { flex-basis: 100%; font-size: 15px; overflow-wrap: anywhere; }
+  #session > header { padding: 10px 16px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, auto) auto;
+    gap: 6px 10px; align-items: center; font-size: 13px; }
+  #title { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #language-other { grid-area: 2 / 2 / auto / -1; justify-self: start; inline-size: 150px; max-inline-size: 100%; }
+  #budget { grid-column: 1 / -1; }
+  #budget:empty { position: absolute; }
+  #settings-button { display: grid; place-items: center; inline-size: 32px; block-size: 32px; padding: 0;
+    background: transparent; color: var(--dim); font-size: 20px; line-height: 1; }
+  #settings-button:hover, #settings-button:focus-visible, #settings-button[aria-expanded="true"] { color: var(--text); }
+  #settings-panel { position: fixed; inset: auto; inset-block-start: var(--settings-top, 56px); inset-inline-end: 16px;
+    margin: 0; border: 0; padding: 14px; border-radius: var(--r2); inline-size: min(320px, calc(100vi - 24px));
+    max-block-size: calc(100dvb - var(--settings-top, 56px) - 8px); overflow: auto;
+    background: var(--bg-2); color: var(--text); box-shadow: 0 8px 24px #0008; font-size: 13px; z-index: 1; }
+  @supports (position-area: block-end) and (position-try-fallbacks: flip-block) {
+    #settings-button { anchor-name: --settings-button; }
+    #settings-panel:popover-open { inset: auto; max-block-size: calc(100dvb - 16px);
+      position-anchor: --settings-button; position-area: block-end span-inline-start;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; margin-block: 6px; }
+  }
+  #settings-panel fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; display: grid; gap: 10px; }
+  #settings-panel fieldset + fieldset { margin-block-start: 16px; }
+  #settings-panel legend { padding: 0; margin-block-end: 6px; font-weight: 650; }
+  #settings-panel label, #scope:not([hidden]) { display: grid; gap: 4px; color: var(--dim); }
+  #settings-panel select { max-inline-size: 100%; }
+  #settings-panel .auto-setting { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text); }
+  #auto { appearance: none; position: relative; flex: none; margin: 0; inline-size: 34px; block-size: 20px;
+    border-radius: 999px; background: var(--bg-4); cursor: pointer; }
+  #auto::before { content: ""; position: absolute; inset-block-start: 3px; inset-inline-start: 3px;
+    inline-size: 14px; block-size: 14px; border-radius: 50%; background: var(--text); }
+  #auto:checked { background: var(--accent); }
+  #auto:checked::before { inset-inline-start: 17px; background: var(--accent-ink); }
+  #auto:disabled { opacity: .5; cursor: default; }
   .seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--bg-3); }
   .seg[hidden] { display: none; }
   .seg button { padding: 3px 9px; border-radius: var(--r1); background: transparent; color: var(--dim); }
@@ -233,25 +261,37 @@
 <div id="session" role="tabpanel">
 <header>
   <strong id="title" dir="ltr">__TITLE__</strong>
-  <label><span data-str="language"></span> <select id="language"></select></label>
+  <select id="language" data-str-label="language"></select>
   <input id="language-other" data-str-label="languageOther" data-str-placeholder="languageOther" maxlength="60" hidden>
-  <label><span data-str="style"></span> <select id="style">
-    <option value="as-written" data-str="asWritten"></option>
-    <option value="explain-simply" data-str="explainSimply"></option>
-  </select></label>
   <span class="seg" id="mode" role="group" data-str-label="mode">
     <button id="fast" data-str="fast" aria-pressed="false" disabled></button>
     <button id="smart" data-str="smart" aria-pressed="true"></button>
   </span>
-  <span class="seg" id="scope" role="group" data-str-label="scope">
-    <button id="scope-last" aria-pressed="true" data-str="scopeLast" data-str-title="scopeLastTitle"></button>
-    <button id="scope-full" aria-pressed="false" data-str="scopeFull" data-str-title="scopeFullTitle"></button>
-  </span>
-  <label><span data-str="askEngine"></span> <select id="ask-engine"></select></label>
-  <label><input type="checkbox" id="auto"> <span id="auto-label" data-str="auto"></span></label>
-  <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
+  <button id="settings-button" type="button" popovertarget="settings-panel" aria-controls="settings-panel" data-str-label="settings"><span aria-hidden="true">⚙</span></button>
   <span id="budget" role="status" class="warn"></span>
 </header>
+<div id="settings-panel" popover="auto" hidden>
+  <fieldset>
+    <legend data-str="mirror"></legend>
+    <label class="auto-setting"><span id="auto-label" data-str="auto"></span> <input type="checkbox" id="auto" role="switch"></label>
+    <label><span data-str="style"></span> <select id="style">
+      <option value="as-written" data-str="asWritten"></option>
+      <option value="explain-simply" data-str="explainSimply"></option>
+    </select></label>
+    <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
+  </fieldset>
+  <fieldset>
+    <legend data-str="send"></legend>
+    <label><span data-str="askEngine"></span> <select id="ask-engine"></select></label>
+    <div id="scope" role="group" aria-labelledby="scope-label">
+      <span id="scope-label" data-str="scope"></span>
+      <span class="seg">
+        <button id="scope-last" aria-pressed="true" data-str="scopeLast" data-str-title="scopeLastTitle"></button>
+        <button id="scope-full" aria-pressed="false" data-str="scopeFull" data-str-title="scopeFullTitle"></button>
+      </span>
+    </div>
+  </fieldset>
+</div>
 <div id="banner" role="status"></div>
 <div id="tab-state" role="status"></div>
 <main id="log"></main>
@@ -333,7 +373,7 @@ const STR = {
   listModels: 'List models', saveProfile: 'Save profile', saved: 'Profile saved.', modelFallback: 'Type a model ID manually.',
   modelsReady: 'Choose or type a model ID.', failedSave: 'Could not save the profile. Try again.',
   staleProfile: 'This profile changed. Select it again to load its latest values.',
-  language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code',
+  language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code', settings: 'Settings',
   style: 'Style', asWritten: 'As written', explainSimply: 'Explain simply',
   mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', smartPaid: 'Smart (uses quota or API credit)', autoPaid: 'Auto-mirror (uses quota or API credit)', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
   scope: 'Context scope', scopeLast: 'Latest turn', scopeFull: 'Whole session',
@@ -778,6 +818,41 @@ function fillEngines() {
 const showScope = () => { $('scope').hidden = engines.find(e => e.id === settings.askEngine)?.hasScope === false }
 
 // ---- controls (choices are saved by the server, so they survive new windows)
+const settingsButton = $('settings-button')
+const settingsPanel = $('settings-panel')
+const topBar = settingsButton.closest('header')
+// Keep the fixed fallback below the bar when Other… or the budget warning adds a row.
+const positionSettings = () => settingsPanel.style.setProperty('--settings-top', `${topBar.getBoundingClientRect().bottom + 6}px`)
+const ResizeObserver = document.defaultView.ResizeObserver
+if (ResizeObserver) new ResizeObserver(positionSettings).observe(topBar)
+if (typeof settingsPanel.showPopover === 'function') {
+  settingsPanel.hidden = false
+  settingsPanel.addEventListener('beforetoggle', e => { if (e.newState === 'open') positionSettings() })
+  settingsPanel.addEventListener('toggle', e => {
+    // Light dismiss can leave focus on the outside click target.
+    if (e.newState === 'closed' && !document.querySelector('dialog[open]')) settingsButton.focus()
+  })
+} else {
+  const setSettingsOpen = open => {
+    settingsPanel.hidden = !open
+    settingsButton.setAttribute('aria-expanded', String(open))
+    if (open) positionSettings()
+  }
+  const dismissSettings = () => {
+    setSettingsOpen(false)
+    settingsButton.focus()
+  }
+  setSettingsOpen(false)
+  settingsButton.onclick = () => setSettingsOpen(settingsPanel.hidden)
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.defaultPrevented || settingsPanel.hidden || e.target.closest?.('dialog[open]')) return
+    e.preventDefault()
+    dismissSettings()
+  })
+  document.addEventListener('click', e => {
+    if (!settingsPanel.hidden && !settingsPanel.contains(e.target) && !settingsButton.contains(e.target)) dismissSettings()
+  })
+}
 let scope = 'last'
 const setScope = (s, isSaved) => {
   scope = s
