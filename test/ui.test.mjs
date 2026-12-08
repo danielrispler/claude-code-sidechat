@@ -196,6 +196,16 @@ test('New thread posts the browser reset, labels its divider and only offers Can
   assert.deepEqual([...ui.document.querySelectorAll('#log .msg')].map(el => el.id), ['m-a', 'm-d'])
 })
 
+test('a running answer shows Thinking… until its first text arrives', () => {
+  const ui = openUi()
+  ui.emit('msg', { id: 'a', kind: 'answer', text: '', done: false, seq: 1 })
+  assert.equal(ui.$('#m-a .body').textContent.trim(), 'Thinking…')
+  ui.emit('msg', { id: 'a', kind: 'answer', text: 'The first words', done: false, seq: 1 })
+  assert.equal(ui.$('#m-a .body').textContent.trim(), 'The first words')
+  ui.emit('msg', { id: 'b', kind: 'answer', text: '', done: true, error: 'failed', seq: 2 })
+  assert.equal(ui.$('#m-b .body').textContent.trim(), '', 'a finished answer never says Thinking…')
+})
+
 test('for an unrecognized language the input keeps the direction of the last text written in it', () => {
   const ui = openUi({ target: { name: 'Klingon' } })
   ui.emit('msg', { id: 'a', kind: 'answer', text: 'שלום', done: true, dir: 'rtl' })

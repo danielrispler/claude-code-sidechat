@@ -223,6 +223,12 @@
     .typing::after { animation: blink 1s steps(1) infinite; }
   }
   @keyframes blink { 50% { opacity: 0; } }
+  .thinking { color: var(--dim); }
+  @media (prefers-reduced-motion: no-preference) {
+    .thinking { color: transparent; background: linear-gradient(90deg, var(--faint) 30%, var(--text) 50%, var(--faint) 70%) 0 0 / 300% 100%;
+      background-clip: text; animation: shimmer 1.6s linear infinite; }
+  }
+  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
   .empty { color: var(--dim); text-align: center; margin-block-start: 30px; }
   table { border-collapse: collapse; margin-block: 6px; font-size: 14px; }
   th, td { padding: 3px 8px; }
@@ -437,7 +443,7 @@ const STR = {
   question: 'Question', placeholder: 'Ask about the session…', send: 'Ask', askSettings: 'Ask',
   composerHint: 'Enter to send · Shift+Enter for a new line',
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
-  user: 'You', answer: 'Answer', queued: 'Queued', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
+  user: 'You', answer: 'Answer', thinking: 'Thinking…', queued: 'Queued', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
   budgetDenied: 'Claude declined this call because its budget was reached.',
   switchTo: 'Switch to', setupEngine: 'Set up an engine',
   budgetWarning: 'Claude usage has reached 80% of the estimated 2M-token budget for this session.',
@@ -599,7 +605,10 @@ function toolsHtml(group) {
 const askHtml = m => {
   if (m.kind === 'divider') return `<div class="tag">${m.text === 'new thread' ? STR.newChat : STR.divider}</div>`
   if (m.queued) return `<div class="tag">${STR.answer} · ${STR.queued}</div>`
-  const body = `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
+  // Until the first text arrives, a running answer says it is thinking.
+  const body = !m.done && !m.text
+    ? `<div class="body" dir="ltr"><span class="thinking">${STR.thinking}</span></div>`
+    : `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
   const files = m.files?.map(path => `<div dir="ltr"><code>${esc(path)}</code></div>`).join('') ?? ''
   const activity = m.activity ? `<div dir="ltr">${STR.activity}: <code>${esc(m.activity)}</code></div>` : ''
   const saved = m.files && m.done ? `<div class="foot" dir="ltr">${STR.savedTurn}</div>` : ''
