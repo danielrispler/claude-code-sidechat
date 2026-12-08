@@ -178,11 +178,15 @@
   #banner.show { display: block; }
   #tab-state { padding: 6px 12px; background: var(--bg-2); color: var(--warn); font-size: 13px; }
   #tab-state:empty { display: none; }
-  #profile-editor { margin-inline: 8px; padding: 4px 8px; overflow-y: auto; background: var(--bg-2); border-radius: var(--r1); }
-  #profile-editor summary { cursor: pointer; }
-  #profile-form { display: grid; gap: 6px; padding-block: 8px; }
-  #profile-form input { max-inline-size: 100%; }
-  #gemini-warning { color: var(--warn); }
+  #profile-editor { inline-size: 440px; padding: 20px; overflow-y: auto; }
+  #profile-title { margin: 0 0 14px; font-size: 17px; }
+  #profile-form { display: grid; gap: 10px; }
+  #profile-form label { display: grid; gap: 4px; min-inline-size: 0; }
+  #profile-form select { max-inline-size: 100%; }
+  #profile-form .row { justify-content: flex-end; }
+  #profile-form #list-models { justify-self: start; }
+  #key-state:empty { display: none; }
+  #gemini-warning { margin: 0; padding: 8px 10px; border-radius: var(--r1); color: var(--warn); background: var(--warn-bg); }
   dialog:modal { background: var(--bg-2); color: inherit; border: 0; border-radius: var(--r3);
     max-inline-size: min(32em, calc(100vi - 32px)); overscroll-behavior: contain; }
   dialog::backdrop { background: #0009; overflow: hidden; overscroll-behavior: contain; }
@@ -216,23 +220,6 @@
   <button id="dismiss" data-str="dismiss"></button>
   <span id="budget" role="status" class="warn"></span>
 </header>
-<details id="profile-editor">
-  <summary data-str="profiles"></summary>
-  <form id="profile-form">
-    <label><span data-str="profile"></span> <select id="profile-choice" name="profile"></select></label>
-    <label><span data-str="preset"></span> <select id="profile-preset" name="preset"></select></label>
-    <label><span data-str="profileName"></span> <input id="profile-name" name="label" required></label>
-    <label><span data-str="baseUrl"></span> <input id="profile-url" name="baseUrl" type="url" required></label>
-    <p id="gemini-warning" data-str="geminiWarning" hidden></p>
-    <label><span data-str="key"></span> <input id="profile-key" name="key" type="password" autocomplete="off"></label>
-    <span id="key-state"></span>
-    <label><span data-str="model"></span> <input id="profile-model" name="model" list="model-options" required></label>
-    <datalist id="model-options"></datalist>
-    <button id="list-models" type="button" data-str="listModels"></button>
-    <button type="submit" data-str="saveProfile"></button>
-    <span id="profile-status" role="status"></span>
-  </form>
-</details>
 <div id="banner" role="status"></div>
 <div id="tab-state" role="status"></div>
 <main id="log"></main>
@@ -254,6 +241,26 @@
 </footer>
 </div>
 </div>
+<dialog id="profile-editor" aria-labelledby="profile-title">
+  <h1 id="profile-title" data-str="profiles"></h1>
+  <form id="profile-form">
+    <label><span data-str="profile"></span> <select id="profile-choice" name="profile" autofocus></select></label>
+    <label><span data-str="preset"></span> <select id="profile-preset" name="preset"></select></label>
+    <label><span data-str="profileName"></span> <input id="profile-name" name="label" required></label>
+    <label><span data-str="baseUrl"></span> <input id="profile-url" name="baseUrl" type="url" required></label>
+    <p id="gemini-warning" data-str="geminiWarning" hidden></p>
+    <label><span data-str="key"></span> <input id="profile-key" name="key" type="password" autocomplete="off" aria-describedby="key-state"></label>
+    <span id="key-state"></span>
+    <label><span data-str="model"></span> <input id="profile-model" name="model" list="model-options" required></label>
+    <datalist id="model-options"></datalist>
+    <button id="list-models" type="button" data-str="listModels"></button>
+    <div class="row">
+      <button id="close-profile" type="button" data-str="close"></button>
+      <button type="submit" data-str="saveProfile"></button>
+    </div>
+    <span id="profile-status" role="status"></span>
+  </form>
+</dialog>
 <dialog id="investigate-dialog" aria-labelledby="investigate-title" aria-describedby="investigate-estimate">
   <h1 id="investigate-title" data-str="investigate"></h1>
   <p id="investigate-estimate"></p>
@@ -288,7 +295,7 @@ const STR = {
   ask1: 'Ask', asks: 'Asks', translation1: 'translation', translations: 'translations',
   reconnectingNote: 'Reconnecting to its terminal… Automatic work is paused.',
   endedNote: 'This session ended. Its timeline stays readable until you dismiss it.',
-  profiles: 'Engine profiles', profile: 'Profile', newProfile: 'New profile', preset: 'Preset', custom: 'Custom',
+  profiles: 'Engine profiles', profile: 'Profile', newProfile: 'New profile', preset: 'Preset', custom: 'Custom', close: 'Close',
   profileName: 'Name', baseUrl: 'Base URL', model: 'Model ID', key: 'API key (optional)', storedKey: 'Key saved for this URL',
   geminiWarning: 'Use a billed Gemini key for private code. Google may use content sent with a free-tier key for training.',
   listModels: 'List models', saveProfile: 'Save profile', saved: 'Profile saved.', modelFallback: 'Type a model ID manually.',
@@ -306,7 +313,7 @@ const STR = {
   investigateExecutable: 'Claude Code could not be found outside the session directory.',
   activity: 'Checking', staleInvestigate: 'This tab\'s session or folder changed, or the estimate is no longer current. Request a fresh estimate.',
   savedTurn: 'Based on the session up to its last saved turn.',
-  askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
+  askEngine: 'Ask engine', smartEngine: 'Smart engine', addEngine: 'Add engine…', auto: 'Auto-mirror', newChat: 'New thread',
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
   question: 'Question', placeholder: 'Ask about the session…', send: 'Ask',
   composerHint: 'Enter to send · Shift+Enter for a new line',
@@ -563,8 +570,7 @@ $('log').addEventListener('click', e => {
   const b = e.target.closest('button')
   if (!b) return
   if (b.dataset.setup !== undefined) {
-    $('profile-editor').open = true
-    $('profile-choice').focus()
+    openProfileEditor()
   } else if (b.dataset.switchAsk || b.dataset.switchSmart) {
     const patch = b.dataset.switchAsk ? { askEngine: b.dataset.switchAsk } : { smartEngine: b.dataset.switchSmart }
     post('/settings', patch).then(r => { if (!r.ok) banner(STR.down) }).catch(() => banner(STR.down))
@@ -665,6 +671,11 @@ const save = patch => { Object.assign(settings, patch); post('/settings', patch)
 let engines = []
 let presets = {}
 let editing
+const profileEditor = $('profile-editor')
+function openProfileEditor() {
+  if (!profileEditor.open) profileEditor.showModal()
+}
+$('close-profile').onclick = () => profileEditor.close()
 const options = pairs => pairs.map(([value, text]) => `<option value="${esc(value)}">${esc(text)}</option>`).join('')
 function fillProfiles() {
   const selected = $('profile-choice').value
@@ -726,6 +737,7 @@ function fillEngines() {
     }
     sel.innerHTML = Object.entries(groups).map(([g, es]) =>
       `<optgroup label="${esc(g)}">${es.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
+      + `<option value="__add" data-add-engine>${STR.addEngine}</option>`
     sel.value = settings[key]
   }
   showScope()
@@ -743,9 +755,18 @@ const setScope = (s, isSaved) => {
 }
 $('scope-last').onclick = () => setScope('last', true)
 $('scope-full').onclick = () => setScope('full', true)
-$('ask-engine').onchange = e => { save({ askEngine: e.target.value }); showScope() }
+function changeEngine(select, key) {
+  if (select.options[select.selectedIndex]?.hasAttribute('data-add-engine')) {
+    select.value = settings[key]
+    openProfileEditor()
+    return
+  }
+  save({ [key]: select.value })
+  if (key === 'askEngine') showScope()
+}
+$('ask-engine').onchange = e => changeEngine(e.target, 'askEngine')
 $('auto').onchange = e => post('/settings', { autoTranslate: e.target.checked, mirrorRoute: displayedRoute })
-$('smart-engine').onchange = e => save({ smartEngine: e.target.value })
+$('smart-engine').onchange = e => changeEngine(e.target, 'smartEngine')
 $('language').onchange = e => {
   $('language-other').hidden = !!e.target.value
   if (e.target.value) save({ language: e.target.value })

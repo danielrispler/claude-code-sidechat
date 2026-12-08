@@ -417,9 +417,35 @@ test('a line starting with an inline triple-backtick span keeps the next paragra
   assert.match(body.textContent, /Read this\./)
 })
 
+function chooseAddEngine(ui, selector) {
+  const menu = ui.$(selector)
+  assert.equal(menu.options[menu.options.length - 1]?.textContent, 'Add engine…')
+  menu.selectedIndex = menu.options.length - 1
+  menu.dispatchEvent(new ui.window.Event('change'))
+}
+
+test('Add engine opens the dialog from both menus without posting or changing the selected engine', () => {
+  const ui = openUi({ settings: { askEngine: 'cli', smartEngine: 'api' }, engines: [
+    { id: 'claude-haiku', label: 'Haiku', usesClaudeQuota: true },
+    { id: 'cli', label: 'Local CLI', isAskOnly: true },
+    { id: 'api', label: 'Local API', revision: 'v1' },
+  ] })
+  for (const [selector, previous] of [['#ask-engine', 'cli'], ['#smart-engine', 'api']]) {
+    assert.equal(ui.$('#profile-editor').open, false)
+    assert.equal(ui.$(selector).value, previous)
+    chooseAddEngine(ui, selector)
+    assert.ok(ui.$('dialog#profile-editor[open]'))
+    assert.equal(ui.$(selector).value, previous)
+    assert.deepEqual(ui.posts, [])
+    ui.$('#close-profile').click()
+  }
+  assert.equal(ui.$('#profile-editor').open, false)
+})
+
 test('profile editor warns for Gemini and accepts a manual model after listing fails', async () => {
   const ui = openUi({ presets: { gemini: 'https://example.test/v1' } })
-  assert.ok(ui.$('#profile-editor'))
+  chooseAddEngine(ui, '#smart-engine')
+  assert.ok(ui.$('dialog#profile-editor[open]'))
   ui.change('#profile-preset', 'gemini')
   assert.equal(ui.$('#profile-url').value, 'https://example.test/v1')
   assert.equal(ui.$('#gemini-warning').hidden, false)
@@ -443,6 +469,8 @@ test('edit a saved profile without reading its key and select Ask and Smart inde
   ui.change('#ask-engine', 'claude-haiku')
   ui.change('#smart-engine', 'api')
   assert.deepEqual(ui.posts, [['/settings', { askEngine: 'claude-haiku' }], ['/settings', { smartEngine: 'api' }]])
+  chooseAddEngine(ui, '#ask-engine')
+  assert.ok(ui.$('dialog#profile-editor[open]'))
   ui.change('#profile-choice', 'api')
   assert.equal(ui.$('#profile-key').value, '')
   assert.match(ui.$('#key-state').textContent, /key saved/i)
@@ -473,6 +501,19 @@ test('the header warns at 80% of the session’s estimated Claude usage, live an
   ui.emit('usage', { estimatedBudgetTokens: 1600000 })
   assert.match(ui.$('header').textContent, /80%.*estimate.*this session/i)
   assert.doesNotMatch(ui.$('header').textContent, /server/i, 'the daemon is shared: the budget is the session’s')
+})
+
+test('Set up an engine on a budget-denied answer opens the engine dialog', () => {
+  const ui = openUi({ settings: { askEngine: 'claude-fork' }, engines: [
+    { id: 'claude-fork', label: 'Fork', usesClaudeQuota: true },
+  ] })
+  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: 'claudeBudgetDenied' })
+  const setup = ui.$('#m-a .error button')
+  assert.equal(setup?.textContent, 'Set up an engine')
+  assert.equal(ui.$('dialog#profile-editor[open]'), null)
+  setup.click()
+  assert.ok(ui.$('dialog#profile-editor[open]'))
+  assert.deepEqual(ui.posts, [])
 })
 
 test('a Claude budget denial switches Ask, while Smart opens setup when only a CLI is configured', () => {
