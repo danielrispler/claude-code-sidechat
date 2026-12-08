@@ -117,25 +117,27 @@ test('real repositories: worktrees share their main checkout\'s space, same-name
   // The daemon inherits the first bridge's environment: no Git above the fixtures.
   const t = terminals({ GIT_CEILING_DIRECTORIES: base })
   try {
-    const join_ = (session, cwd) => t.start({}, ['--session', session, '--cwd', cwd])
-    const one = await join_('s-one', main)
-    const two = await join_('s-two', main)
-    const feature = await join_('s-feature', worktree)
-    const head = await join_('s-detached', detached)
-    const cloned = await join_('s-clone', clone)
-    const plain = await join_('s-notes', notes)
+    const enter = (session, cwd) => t.start({}, ['--session', session, '--cwd', cwd])
+    const one = await enter('s-one', main)
+    const two = await enter('s-two', main)
+    const feature = await enter('s-feature', worktree)
+    const head = await enter('s-detached', detached)
+    const cloned = await enter('s-clone', clone)
+    const plain = await enter('s-notes', notes)
     const all = [one, two, feature, head, cloned, plain]
-    const said = await Promise.all(all.map(open))
-    assert.deepEqual(said.map(r => r.selected), [
-      { space: 'app (alpha)', label: 'main #1' },
-      { space: 'app (alpha)', label: 'main #2' },
-      { space: 'app (alpha)', label: 'feature' },
-      { space: 'app (alpha)', label: git(main, 'rev-parse', '--short', 'HEAD') },
-      { space: 'app (beta)', label: 'main' },
-      { space: 'notes', label: 'session' },
-    ])
+    assert.equal((await open(one)).state, 'app')
     const { w } = await browse(t.launches()[0])
     try {
+      const said = await Promise.all(all.map(open))
+      assert.deepEqual(said.map(r => r.state), Array(6).fill('already-open'))
+      assert.deepEqual(said.map(r => r.selected), [
+        { space: 'app (alpha)', label: 'main #1' },
+        { space: 'app (alpha)', label: 'main #2' },
+        { space: 'app (alpha)', label: 'feature' },
+        { space: 'app (alpha)', label: git(main, 'rev-parse', '--short', 'HEAD') },
+        { space: 'app (beta)', label: 'main' },
+        { space: 'notes', label: 'session' },
+      ])
       assert.ok(await waitFor(() => w.tabs().at(-1)?.length === 6 && w.tabs().at(-1).every(e => e.space)))
       const ids = w.tabs().at(-1).map(e => e.space.id)
       assert.equal(new Set(ids.slice(0, 4)).size, 1, 'the checkout and its worktrees are one space')
