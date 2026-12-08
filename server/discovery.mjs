@@ -48,8 +48,12 @@ export const paths = (folder, { platform = process.platform } = {}) => {
 
 const alive = pid => { try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' } }
 export const hmac = (secret, ...parts) => createHmac('sha256', secret).update(parts.join('\n')).digest('hex')
-export const sameProof = (given, expected) =>
-  typeof given === 'string' && given.length === expected.length && timingSafeEqual(Buffer.from(given), Buffer.from(expected))
+// Lengths compare in bytes: a string of as many characters can hold more of them.
+export const sameProof = (given, expected) => {
+  if (typeof given !== 'string') return false
+  const a = Buffer.from(given), b = Buffer.from(expected)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
 
 // The user's bootstrap credential, created once. Every contender reads the same
 // one: written whole to a temp file, then linked into place only if absent.

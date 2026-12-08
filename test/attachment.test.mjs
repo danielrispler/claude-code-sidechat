@@ -197,3 +197,33 @@ test('a call its mod refused for an ended session settles as a session change, a
   assert.equal(a.attachment.snapshot().usage.claudeQuota, 0)
   await a.attachment.close()
 })
+
+test('Asks queued behind a /clear settle as Interrupted when the attachment closes before the new session is known', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { askEngine: 'test' })
+  a.attachment.boundary({ session: 'session-a', reason: 'clear' })
+  ask(a, 'first, waiting for the new session')
+  ask(a, 'second, queued behind it')
+  await a.attachment.close()
+  const answers = await waitFor(() => {
+    const all = a.attachment.snapshot().chat.filter(m => m.kind === 'answer')
+    return all.length === 2 && all.every(m => m.done) && all
+  }, 'both Asks to settle')
+  for (const m of answers) assert.match(m.error, /^Interrupted: /)
+})
+
+test('Mirror translations still queued when the attachment closes are never sent', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { language: 'he', mirrorMode: 'smart', smartEngine: 'test' })
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, blocks: [
+    { kind: 'reply', uuid: 'r1', index: 0, text: 'First.' },
+    { kind: 'reply', uuid: 'r2', index: 0, text: 'Second.' },
+  ] })
+  const keys = a.attachment.snapshot().mirror.blocks.map(x => x.key)
+  const before = api.requests.length
+  a.attachment.translate({ keys, engine: shown(a, 'test') })
+  await waitFor(() => api.requests.length > before, 'the first block’s call')
+  await a.attachment.close()
+  await waitFor(() => a.attachment.snapshot().mirror.blocks.every(b => !b.isTranslating), 'the queue to drain')
+  assert.equal(api.requests.length - before, 1, 'only the call already in flight went out')
+})

@@ -178,7 +178,8 @@ function sendOpening($: EngineInterface) {
   mirrorQueue = mirrorQueue.then(async () => {
     const [session, cwd] = await Promise.all([currentSession(asked), directory])
     const res = await post($, '/mirror', { session, cwd, blocks: buffer, history: await earlierTurns($), isOpening: true })
-    if (res?.ok) taken = numbered
+    // Each opening is a fresh attachment's: it took nothing a previous one did.
+    taken = res?.ok ? numbered : 0
     isMirrorLoaded = true
   }).catch(err => $.ui.log(`sidechat: mirror load failed: ${err}`, { to: 'debug' }))
   return mirrorQueue

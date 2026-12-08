@@ -225,3 +225,54 @@ test('after a dismissal, nothing is pushed until a bare /sidechat joins again wi
   await $.session.end({ reason: 'prompt_input_exit', sessionId: 's1' } as never)
   expect(posts.filter(p => p.path === '/end').map(p => p.token)).toEqual(['token-2'])
 })
+
+// A fresh attachment has taken nothing: when its opening load fails, the next
+// push replays the whole buffer, not only what the previous attachment missed.
+test('after a rejoin whose opening load failed, the next push replays every block to the new attachment', async ($, on) => {
+  const posts: { path: string; token: string; body: any }[] = []
+  let spawns = 0
+  let dismiss = () => {}
+  const dismissed = new Promise<void>(r => { dismiss = r })
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('env.get', () => ({ value: undefined })) // no daemon probe
+  on('session.id', () => ({ value: 's1' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.messages', () => ({ value: [] }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('process.spawn', async function* () {
+    const n = ++spawns
+    yield { stream: 'stdout' as const, text: `{"type":"attached","role":"joined","pid":1,"generation":"g1","url":"http://127.0.0.1:1","tab":"t${n}","token":"token-${n}"}\n` }
+    if (n === 1) {
+      await dismissed
+      yield { stream: 'stdout' as const, text: '{"type":"ended"}\n' }
+      return { value: { code: 0, signal: null } }
+    }
+    await new Promise<never>(() => {})
+  })
+  on('http.fetch', (_, e) => {
+    const headers = (e.init?.headers ?? {}) as Record<string, string>
+    const post = { path: new URL(e.url).pathname, token: headers['x-sidechat-token'] ?? '', body: JSON.parse(String(e.init?.body ?? '{}')) }
+    posts.push(post)
+    if (post.path === '/mirror' && post.token === 'token-2' && post.body.isOpening) return { value: { status: 503, ok: false, headers: {}, text: '' } }
+    return { value: { status: 204, ok: true, headers: {}, text: '' } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await append($, 'p1', 'prompt', 'user', [{ type: 'text', text: 'first' }])
+  await open($)
+  await append($, 'r1', 'response', 'assistant', [{ type: 'text', text: 'taken by the first tab' }])
+  for (let i = 0; i < 100 && posts.filter(p => p.path === '/mirror').length < 2; i++) await new Promise<void>(r => setTimeout(r, 10))
+  dismiss()
+  await new Promise<void>(r => setTimeout(r, 50))
+
+  await open($)
+  await append($, 'p2', 'prompt', 'user', [{ type: 'text', text: 'next' }])
+  const second = () => posts.filter(p => p.path === '/mirror' && p.token === 'token-2')
+  for (let i = 0; i < 100 && second().length < 2; i++) await new Promise<void>(r => setTimeout(r, 10))
+  expect(second().map(p => [p.body.isOpening ?? false, p.body.blocks.map((b: Pushed) => [b.uuid, b.n]), p.body.replayThrough])).toEqual([
+    [true, [['p1', 1], ['r1', 2]], undefined],
+    [false, [['p1', 1], ['r1', 2], ['p2', 3]], 2],
+  ])
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 's1' } as never)
+})

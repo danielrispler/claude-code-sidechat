@@ -376,6 +376,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     const p = profiles[id]
     const started = Date.now()
     if (isWaiting) throw new Error(STALE) // nothing goes out while the new session is unknown
+    if (isClosed) throw new Error('closed') // nor once the attachment has ended, from any queue
     let r
     if (p.type === 'openai-compatible') {
       r = { ...(await chatCompletion({ ...p, system, messages: turns, onChunk, signal, timeoutMs: CALL_TIMEOUT_MS })), claudeQuota: 0 }
@@ -456,7 +457,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       delete msg.queued
       send('msg', msg)
       // Asked after a /clear or resume: it waits, cancellable, until the new session is known.
-      if (asked === epoch) await Promise.race([verified, new Promise(r => signal.addEventListener('abort', r, { once: true }))])
+      if (asked === epoch && !signal.aborted) await Promise.race([verified, new Promise(r => signal.addEventListener('abort', r, { once: true }))])
       try {
         await answerInto(msg, id, target, async onChunk => {
           signal.throwIfAborted()

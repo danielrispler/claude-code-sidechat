@@ -1,7 +1,7 @@
 // The shared daemon's discovery and process ownership (SPEC #19: Discovery and
 // startup races), through the production bridge and daemon with killable parents.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createHmac } from 'node:crypto'
@@ -12,7 +12,7 @@ import test from 'node:test'
 import { PROTOCOL } from '../server/discovery.mjs'
 import { controlEndpoint, launch, launchCommands, runtimeDir } from '../server/platform.mjs'
 import { descendants, isAlive, killRunning, modPost, terminals } from './clients.mjs'
-import { bootstrapSecret, paths } from '../server/discovery.mjs'
+import { bootstrapSecret, handshake, paths } from '../server/discovery.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 
@@ -322,6 +322,46 @@ test('the daemon answers a peer without the owner proof with nothing and does no
     a.kill()
     assert.ok(await waitFor(() => !isAlive(a.result.pid)), 'the refused peer held nothing open')
   } finally { t.cleanup() }
+})
+
+test('a peer whose proof has as many characters as the real one but more bytes is refused, and the daemon keeps serving', async () => {
+  const t = terminals()
+  try {
+    const a = await t.start()
+    assert.equal(a.result?.type, 'attached')
+    await new Promise(resolve => {
+      const socket = net.connect(paths(t.runtime).endpoint.path)
+      socket.on('connect', () => socket.write(`${JSON.stringify({ type: 'hello', protocol: PROTOCOL, nonce: 'abc' })}\n`))
+      socket.once('data', () => socket.write(`${JSON.stringify({ type: 'attach', proof: 'é'.repeat(64), pid: 1 })}\n`))
+      socket.on('close', resolve)
+      socket.on('error', () => {})
+      socket.setTimeout(3000, () => socket.destroy())
+    })
+    const b = await t.start()
+    assert.equal(b.result?.type, 'attached', JSON.stringify(b.lines))
+    assert.equal(b.result.pid, a.result.pid, 'the same daemon still serves')
+  } finally { t.cleanup() }
+})
+
+test('a daemon whose first attach fails still goes away when nobody else attaches', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'sc-'))
+  const runtime = join(tmp, 'run')
+  const config = join(tmp, 'config')
+  const daemon = spawn(process.execPath, [join(here, '..', 'server', 'daemon.mjs')], {
+    env: { ...process.env, SIDECHAT_RUNTIME: runtime, SIDECHAT_CONFIG: config, SIDECHAT_TMP: tmp, SIDECHAT_MACOS_VERSION: 'none', SIDECHAT_LAUNCHER: join(here, 'recorded-browser.mjs') },
+    stdio: 'ignore',
+  })
+  try {
+    const p = paths(runtime)
+    assert.ok(await waitFor(async () => {
+      try { await handshake(p.endpoint, bootstrapSecret(p), { attach: false }); return true } catch { return false }
+    }), 'the daemon is elected and serving')
+    // The saved settings turn unreadable before the first terminal attaches.
+    mkdirSync(config, { recursive: true })
+    writeFileSync(join(config, 'settings.json'), '{')
+    await assert.rejects(handshake(p.endpoint, bootstrapSecret(p), { joining: { session: 's', cwd: tmp } }))
+    assert.ok(await waitFor(() => daemon.exitCode !== null, 15_000), 'the unclaimed daemon exits')
+  } finally { if (daemon.exitCode === null) killRunning(daemon.pid) }
 })
 
 for (const [what, spoil] of [
