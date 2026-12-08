@@ -1,5 +1,6 @@
-// Plays Claude Code in tests: starts the server, relays its stdout, and answers
-// its Claude calls the way the mod does. SIDECHAT_FAKE_FORK=<reason>
+// Plays Claude Code in tests: starts the bridge (or another child), relays its
+// stdout, and answers its Claude calls the way the mod does, through the
+// window address and credential of its `attached` line. SIDECHAT_FAKE_FORK=<reason>
 // makes every fork fail with that reason (nothing-to-fork: nothing to fork yet). A prompt ending in SLOW (its
 // question) is answered after a delay, as a mod call that can't be aborted would be.
 // Detached: on Windows, libuv puts a child spawned without it in a job object that kills it with
@@ -17,7 +18,7 @@ child.stdout.on('data', d => {
     buffer = buffer.slice(nl + 1)
     let m
     try { m = JSON.parse(line) } catch { continue }
-    if (m.type === 'ready') server = m
+    if (m.type === 'attached') server = m
     if ((m.type === 'fork' || m.type === 'haiku') && server) void answer(m)
   }
 })
@@ -29,4 +30,6 @@ const answer = async m => {
   return fetch(`${server.url}/model-result`, { method: 'POST', headers: { 'x-sidechat-token': server.token }, body: JSON.stringify(result) })
 }
 process.stdout.write(JSON.stringify({ type: 'pid', pid: child.pid }) + '\n')
+// Tells the tests its pid is free again, so they never kill it by pid.
+child.on('exit', () => process.stdout.write(JSON.stringify({ type: 'bridge-exit' }) + '\n'))
 setInterval(() => {}, 1000)

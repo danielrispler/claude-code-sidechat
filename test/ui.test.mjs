@@ -7,31 +7,43 @@ import { Window } from 'happy-dom'
 
 const UI = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
 
-function openUi(snapshot) {
+// `tab` is the tab the launch named; `tabs` the first `tabs` list.
+function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }] } = {}) {
   const window = new Window({ url: 'http://127.0.0.1:1/?code=abc' })
   const { document } = window
   document.write(UI.replace(/<script\b[^>]*>[\s\S]*<\/script>/, ''))
+  // Each post's path, and the tab it named (`?tab=`) in `tabs`.
   const posts = []
-  let events
+  const tabs = []
+  // Every stream the window opened; `emit` feeds the newest, as the launch's tab unless told otherwise.
+  const sources = []
   class FakeEventSource {
     static CLOSED = 2
-    constructor() { events = this; this.on = {} }
+    constructor(url) { sources.push(this); this.url = url; this.on = {} }
     addEventListener(name, fn) { this.on[name] = fn }
+    close() { this.closed = true }
   }
-  const fetch = async (path, init) => { posts.push([path, JSON.parse(init.body)]); return { ok: path !== '/models', json: async () => ({ estimate: 42, confirmation: 'current' }) } }
-  new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1])(document, window.location, window.history, fetch, FakeEventSource)
+  const fetch = async (path, init) => {
+    const url = new URL(path, 'http://127.0.0.1:1')
+    posts.push([url.pathname, JSON.parse(init.body)])
+    tabs.push(url.searchParams.get('tab'))
+    return { ok: url.pathname !== '/models', json: async () => ({ estimate: 42, confirmation: 'current' }) }
+  }
+  // The launch named `tab`, as the server writes it into the page.
+  new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1].replaceAll('__TAB__', tab))(document, window.location, window.history, fetch, FakeEventSource)
   assert.equal(window.location.search, '')
-  const emit = (name, data) => events.on[name]({ data: JSON.stringify(data) })
+  const emit = (name, data, to = tab) => sources.at(-1).on[name]?.({ data: JSON.stringify(name === 'tabs' || name === 'select' || name === 'hello' ? data : { tab: to, data }) })
+  emit('tabs', list)
   emit('snapshot', {
     chat: [], mirror: { blocks: [], history: [] }, engines: [],
     settings: { language: 'en', style: 'as-written', scope: 'last' },
     target: { code: 'en', name: 'English', dir: 'ltr' },
     languages: [{ code: 'en', native: 'English' }, { code: 'he', native: 'עברית' }, { code: 'es', native: 'Español' }],
     ...snapshot,
-  })
+  }, tab)
   const $ = selector => document.querySelector(selector)
   const change = (selector, value) => { const el = $(selector); el.value = value; el.dispatchEvent(new window.Event('change')) }
-  return { window, document, emit, posts, $, change }
+  return { window, document, emit, posts, tabs, sources, $, change }
 }
 
 const CODE = 'Run:\n```\nnpm test\n```'
@@ -397,12 +409,13 @@ test('restored settings reset both engine selectors and scope after a failed sav
   assert.equal(ui.$('#scope').hidden, true)
 })
 
-test('the header warns at 80% of estimated Claude usage, live and on reload', () => {
+test('the header warns at 80% of the session’s estimated Claude usage, live and on reload', () => {
   const ui = openUi({ usage: { estimatedBudgetTokens: 1599999 } })
-  assert.doesNotMatch(ui.$('header').textContent, /server lifetime/i)
-  assert.match(openUi({ usage: { estimatedBudgetTokens: 1600000 } }).$('header').textContent, /80%.*estimate.*server lifetime/i)
+  assert.doesNotMatch(ui.$('header').textContent, /80%/i)
+  assert.match(openUi({ usage: { estimatedBudgetTokens: 1600000 } }).$('header').textContent, /80%.*estimate.*this session/i)
   ui.emit('usage', { estimatedBudgetTokens: 1600000 })
-  assert.match(ui.$('header').textContent, /80%.*estimate.*server lifetime/i)
+  assert.match(ui.$('header').textContent, /80%.*estimate.*this session/i)
+  assert.doesNotMatch(ui.$('header').textContent, /server/i, 'the daemon is shared: the budget is the session’s')
 })
 
 test('a Claude budget denial switches Ask, while Smart opens setup when only a CLI is configured', () => {
@@ -439,4 +452,481 @@ test('Investigate asks for confirmation and safely renders file activity', async
   assert.match(ui.$('#m-inv').textContent, /<img src=x>/)
   assert.match(ui.$('#m-inv').textContent, /last saved turn/)
   assert.equal(ui.$('#m-inv img'), null)
+})
+
+// ---- spaces and session tabs (#53): two clones of `app`, one with two sessions on main
+const ALPHA = { id: '/w/alpha/app/.git', label: 'app (alpha)' }
+const BETA = { id: '/w/beta/app/.git', label: 'app (beta)' }
+const entry = (tab, space, label) => ({ tab, title: 'sidechat · app · main', space, label, state: 'live' })
+const TABS = [entry('t1', ALPHA, 'main #1'), entry('t2', ALPHA, 'main #2'), entry('t3', BETA, 'main')]
+// A window on `TABS` (or `tabs`), launched from `tab`, each tab's snapshot holding one Ask naming it.
+function openSpaces({ tab = 't1', tabs = TABS } = {}) {
+  const ui = openUi({ chat: [{ id: `q-${tab}`, kind: 'user', text: `asked in ${tab}`, done: true }] }, { tab, tabs })
+  for (const t of tabs) if (t.tab !== tab) ui.emit('snapshot', snapshotOf(t.tab), t.tab)
+  const names = selector => [...ui.document.querySelectorAll(`${selector} [role="tab"]`)].map(el => el.textContent.trim())
+  const chosen = selector => ui.document.querySelector(`${selector} [role="tab"][aria-selected="true"]`)
+  return {
+    ...ui,
+    spaces: () => names('#spaces'), sessions: () => names('#tabs'),
+    space: () => chosen('#spaces')?.textContent.trim(), session: () => chosen('#tabs')?.textContent.trim(),
+    shown: () => [...ui.document.querySelectorAll('#log .msg.user .body')].map(el => el.textContent.trim()),
+    tabNamed: (selector, name) => [...ui.document.querySelectorAll(`${selector} [role="tab"]`)].find(el => (el.querySelector('.name') ?? el).textContent.trim() === name),
+    // Each item's whole text, markers included: what a screen reader names it.
+    read: selector => [...ui.document.querySelectorAll(`${selector} [role="tab"]`)].map(el => el.textContent.replace(/\s+/g, ' ').trim()),
+    key: (el, key) => el.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key, bubbles: true })),
+  }
+}
+const snapshotOf = tab => ({
+  chat: [{ id: `q-${tab}`, kind: 'user', text: `asked in ${tab}`, done: true }], mirror: { blocks: [], history: [] }, engines: [],
+  settings: { language: 'en', style: 'as-written', scope: 'last' }, target: { code: 'en', dir: 'ltr' },
+  languages: [{ code: 'en', native: 'English' }], title: 'sidechat · app · main',
+})
+
+test('the sidebar lists spaces and the tab row the selected space\'s sessions, each a named tablist; clicking switches the shown tab and title, and a space remembers its tab', () => {
+  const w = openSpaces()
+  assert.equal(w.$('#spaces')?.getAttribute('role'), 'tablist')
+  assert.equal(w.$('#spaces').getAttribute('aria-label'), 'Spaces')
+  assert.equal(w.$('#spaces').getAttribute('aria-orientation'), 'vertical')
+  assert.equal(w.$('#tabs').getAttribute('aria-label'), 'Session tabs')
+  assert.deepEqual(w.spaces(), ['app (alpha)', 'app (beta)'])
+  assert.deepEqual(w.sessions(), ['main #1', 'main #2'])
+  assert.deepEqual([w.space(), w.session()], ['app (alpha)', 'main #1'])
+  assert.deepEqual(w.shown(), ['asked in t1'])
+  assert.equal(w.document.title, 'sidechat · app (alpha) · main #1')
+  assert.equal(w.$('[role="tabpanel"]').getAttribute('aria-labelledby'), w.tabNamed('#tabs', 'main #1').id)
+
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.equal(w.session(), 'main #2')
+  assert.deepEqual(w.shown(), ['asked in t2'])
+  assert.equal(w.document.title, 'sidechat · app (alpha) · main #2')
+  w.tabNamed('#spaces', 'app (beta)').click()
+  assert.deepEqual([w.space(), w.sessions(), w.session()], ['app (beta)', ['main'], 'main'])
+  assert.deepEqual(w.shown(), ['asked in t3'])
+  assert.equal(w.document.title, 'sidechat · app (beta) · main')
+  w.tabNamed('#spaces', 'app (alpha)').click()
+  assert.equal(w.session(), 'main #2', 'the space comes back on the tab last selected in it')
+  assert.deepEqual(w.shown(), ['asked in t2'])
+})
+
+test('activity in another tab or a newly joined tab never changes the selection, while a terminal\'s /sidechat selects its tab and space', () => {
+  const w = openSpaces()
+  w.emit('msg', { id: 'b1', kind: 'user', text: 'busy in t3', done: true }, 't3')
+  w.emit('block', { key: 'k', kind: 'reply', text: 'reply in t2', seq: 1 }, 't2')
+  w.emit('title', 'sidechat · app · other', 't2')
+  w.emit('tabs', [...TABS, entry('t4', BETA, 'feature')])
+  w.emit('snapshot', snapshotOf('t4'), 't4')
+  assert.deepEqual([w.space(), w.session()], ['app (alpha)', 'main #1'])
+  assert.deepEqual(w.shown(), ['asked in t1'])
+  assert.doesNotMatch(w.$('#log').textContent, /reply in t2|busy in t3/)
+  assert.equal(w.document.title, 'sidechat · app (alpha) · main #1')
+
+  w.emit('select', { tab: 't3' })
+  assert.deepEqual([w.space(), w.sessions(), w.session()], ['app (beta)', ['main', 'feature'], 'main'])
+  assert.deepEqual(w.shown(), ['asked in t3', 'busy in t3'], 'what happened there meanwhile is in its tab')
+  w.tabNamed('#spaces', 'app (alpha)').click()
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.match(w.$('#log').textContent, /reply in t2/)
+  assert.equal(w.sources.length, 1, 'one stream all along')
+})
+
+test('each tab keeps its unsent draft and scroll position across switches', () => {
+  const w = openSpaces()
+  const log = w.$('#log')
+  Object.defineProperty(log, 'scrollHeight', { value: 1000 })
+  Object.defineProperty(log, 'clientHeight', { value: 100 })
+  w.$('#input').value = 'half a question for t1'
+  log.scrollTop = 40
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.equal(w.$('#input').value, '', 'a fresh tab has no draft')
+  assert.equal(log.scrollTop, 1000, 'and starts at the newest')
+  w.$('#input').value = 'draft for t2'
+  log.scrollTop = 300
+  w.tabNamed('#spaces', 'app (beta)').click()
+  w.tabNamed('#spaces', 'app (alpha)').click()
+  assert.deepEqual([w.$('#input').value, log.scrollTop], ['draft for t2', 300])
+  w.tabNamed('#tabs', 'main #1').click()
+  assert.deepEqual([w.$('#input').value, log.scrollTop], ['half a question for t1', 40])
+})
+
+test('both tablists work from the keyboard: arrows select and focus the next item, Home and End the ends, and only the selected item is a Tab stop', () => {
+  const w = openSpaces({ tabs: [...TABS, entry('t4', ALPHA, 'feature')] })
+  const stops = selector => [...w.document.querySelectorAll(`${selector} [role="tab"]`)].map(el => el.getAttribute('tabindex'))
+  assert.deepEqual(stops('#tabs'), ['0', '-1', '-1'])
+  w.tabNamed('#tabs', 'main #1').focus()
+  w.key(w.document.activeElement, 'ArrowRight')
+  assert.equal(w.session(), 'main #2')
+  assert.equal(w.document.activeElement.textContent, 'main #2')
+  assert.deepEqual(stops('#tabs'), ['-1', '0', '-1'])
+  w.key(w.document.activeElement, 'End')
+  assert.equal(w.session(), 'feature')
+  w.key(w.document.activeElement, 'ArrowRight')
+  assert.equal(w.session(), 'main #1', 'wraps around')
+  w.key(w.document.activeElement, 'ArrowLeft')
+  assert.equal(w.session(), 'feature')
+  assert.deepEqual(w.shown(), ['asked in t4'])
+
+  w.tabNamed('#spaces', 'app (alpha)').focus()
+  w.key(w.document.activeElement, 'ArrowDown')
+  assert.deepEqual([w.space(), w.session()], ['app (beta)', 'main'])
+  assert.equal(w.document.activeElement.textContent, 'app (beta)')
+  assert.deepEqual(stops('#spaces'), ['-1', '0'])
+  w.key(w.document.activeElement, 'Home')
+  assert.deepEqual([w.space(), w.session()], ['app (alpha)', 'feature'])
+  assert.equal(w.document.activeElement.textContent, 'app (alpha)', 'focus stays in the sidebar')
+})
+
+test('when the selected tab leaves, its nearest sibling is selected; an emptied space disappears and the nearest space takes over, with no new stream', () => {
+  const three = [entry('t1', ALPHA, 'main #1'), entry('t2', ALPHA, 'main #2'), entry('t5', ALPHA, 'feature'), entry('t3', BETA, 'main')]
+  const w = openSpaces({ tab: 't2', tabs: three })
+  assert.equal(w.session(), 'main #2', 'the launch named t2')
+  w.emit('tabs', three.filter(e => e.tab !== 't2'))
+  assert.equal(w.session(), 'feature', 'the next sibling')
+  w.emit('tabs', [three[0], three[3]])
+  assert.equal(w.session(), 'main #1', 'else the previous one')
+  w.emit('tabs', [three[3]])
+  assert.deepEqual([w.spaces(), w.space(), w.session()], [['app (beta)'], 'app (beta)', 'main'])
+  assert.deepEqual(w.shown(), ['asked in t3'])
+  w.emit('tabs', [])
+  assert.deepEqual([w.spaces(), w.sessions()], [[], []])
+  assert.equal(w.sources.length, 1)
+})
+
+test('a window reopened from B shows every tab and selects B', () => {
+  const w = openSpaces({ tab: 't3' })
+  assert.deepEqual([w.spaces(), w.space(), w.session()], [['app (alpha)', 'app (beta)'], 'app (beta)', 'main'])
+  assert.deepEqual(w.shown(), ['asked in t3'])
+})
+
+test('writes name the selected tab, and an Ask or Investigate started in one tab finishes there after a switch, leaving the other tab\'s draft alone', async () => {
+  const w = openSpaces({ tab: 't1' })
+  w.$('#input').value = 'question in t1'
+  w.$('#send').click()
+  w.tabNamed('#tabs', 'main #2').click()
+  w.$('#input').value = 'draft in t2'
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual([w.posts.at(-1)[0], w.tabs.at(-1)], ['/ask', 't1'])
+  assert.equal(w.$('#input').value, 'draft in t2')
+  w.change('#style', 'explain-simply')
+  assert.deepEqual([w.posts.at(-1), w.tabs.at(-1)], [['/settings', { style: 'explain-simply' }], 't2'])
+  w.tabNamed('#tabs', 'main #1').click()
+  assert.equal(w.$('#input').value, '', 'the sent question left t1\'s draft')
+
+  w.$('#input').value = 'which files?'
+  w.$('#investigate').click()
+  await new Promise(r => setTimeout(r, 0))
+  w.emit('select', { tab: 't3' })
+  w.$('#confirm-investigate').click()
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual([w.posts.at(-1), w.tabs.at(-1)], [['/investigate', { question: 'which files?', confirmation: 'current' }], 't1'])
+})
+
+test('the budget warning follows the selected tab\'s usage', () => {
+  const w = openSpaces()
+  w.emit('usage', { estimatedBudgetTokens: 1_700_000 }, 't2')
+  assert.equal(w.$('#budget').textContent, '', "t2's usage is not t1's")
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.match(w.$('#budget').textContent, /80%/)
+  w.tabNamed('#tabs', 'main #1').click()
+  assert.equal(w.$('#budget').textContent, '')
+})
+
+// ---- unread activity and pending questions (#59)
+const live = (kind, fields) => block(kind, { isNew: true, ...fields })
+
+test('a new reply in another tab marks that tab and its space unread in their names, and selecting the tab clears it', () => {
+  const w = openSpaces()
+  w.emit('block', live('reply', { text: 'done in t3' }), 't3')
+  assert.deepEqual(w.read('#spaces'), ['app (alpha)', 'app (beta) new'])
+  w.tabNamed('#spaces', 'app (beta)').click()
+  assert.deepEqual(w.read('#tabs'), ['main'], 'the newest activity is in view')
+  assert.deepEqual(w.read('#spaces'), ['app (alpha)', 'app (beta)'])
+})
+
+test('a reader scrolled back in the selected tab keeps their place, and the tab stays unread until they scroll to the newest', () => {
+  const w = openSpaces()
+  const log = w.$('#log')
+  let height = 1000
+  Object.defineProperty(log, 'scrollHeight', { get: () => height })
+  Object.defineProperty(log, 'clientHeight', { value: 100 })
+  log.scrollTop = 200
+  height = 1400
+  w.emit('block', live('reply', { text: 'more in t1' }))
+  assert.equal(log.scrollTop, 200, 'the reader stays where they were')
+  assert.deepEqual(w.read('#tabs'), ['main #1 new', 'main #2'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new', 'app (beta)'])
+  log.scrollTop = 1300
+  log.dispatchEvent(new w.window.Event('scroll'))
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha)', 'app (beta)'])
+})
+
+test('activity in the selected tab while the window is hidden stays unread until the window is visible again; losing focus alone changes nothing', () => {
+  const w = openSpaces()
+  let state = 'hidden'
+  Object.defineProperty(w.document, 'visibilityState', { get: () => state, configurable: true })
+  w.document.dispatchEvent(new w.window.Event('visibilitychange'))
+  w.emit('block', live('prompt', { text: 'next step' }))
+  assert.deepEqual(w.read('#tabs'), ['main #1 new', 'main #2'])
+  state = 'visible'
+  w.document.dispatchEvent(new w.window.Event('visibilitychange'))
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2'])
+
+  w.window.dispatchEvent(new w.window.Event('blur'))
+  w.emit('block', live('reply', { text: 'answered while unfocused' }))
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2'], 'visible but unfocused still counts as read')
+})
+
+test('an Ask answer arriving in a tab the reader left marks it unread; the question itself and its queued placeholder do not', () => {
+  const w = openSpaces()
+  w.emit('msg', { id: 'q', kind: 'user', text: 'why?', done: true, seq: 1 }, 't2')
+  w.emit('msg', { id: 'a', kind: 'answer', text: '', done: false, queued: true, seq: 2 }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2'])
+  w.emit('msg', { id: 'a', kind: 'answer', text: 'Because', done: false, seq: 2 }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new'])
+  w.tabNamed('#tabs', 'main #2').click()
+  w.tabNamed('#tabs', 'main #1').click()
+  w.emit('msg', { id: 'a', kind: 'answer', text: 'Because', done: false, seq: 2, activity: 'server/app.mjs' }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2'], 'a re-sent answer with nothing new to read is quiet')
+  w.emit('msg', { id: 'a', kind: 'answer', text: 'Because', done: true, seq: 2, meta: { engine: 'X', latencyMs: 1 } }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new'], 'the finished answer is')
+})
+
+test('each waiting question card counts on its tab and space apart from unread; reading leaves it, and only its terminal answer clears it', () => {
+  const w = openSpaces()
+  w.emit('block', live('ask', { toolUseId: 'u1', questions: QUESTIONS }), 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 1 question'], 'reading the card leaves the decision outstanding')
+  w.tabNamed('#tabs', 'main #1').click()
+  w.emit('block', live('ask', { toolUseId: 'u2', questions: QUESTIONS }), 't2')
+  w.emit('block', live('ask', { toolUseId: 'u3', questions: QUESTIONS }), 't3')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 2 questions'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new 2 questions', 'app (beta) new 1 question'])
+  w.emit('block', live('tool-result', { toolUseId: 'u1', text: 'Per-port cookie' }), 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'], 'the answer to one card clears that card only')
+  w.emit('block', live('tool-result', { toolUseId: 'u3', text: 'localStorage' }), 't3')
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new 1 question', 'app (beta) new'], 'unread stays when the question clears')
+})
+
+test('a clear or resume clears the tab\'s unread and question markers, and a tab that ends takes its markers off its space', () => {
+  const w = openSpaces()
+  w.emit('block', live('ask', { toolUseId: 'u1', questions: QUESTIONS }), 't2')
+  w.emit('block', live('reply', { text: 'busy' }), 't1')
+  w.emit('block', live('ask', { toolUseId: 'u2', questions: QUESTIONS }), 't1')
+  w.$('#log').scrollTop = 0
+  assert.deepEqual(w.read('#tabs'), ['main #1 1 question', 'main #2 new 1 question'])
+  // t2's /clear: the daemon resets its Mirror and sends its boundary snapshot.
+  w.emit('snapshot', { ...snapshotOf('t2'), chat: [...snapshotOf('t2').chat, { id: 'd', kind: 'divider', text: 'new session', done: true }], boundary: true }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1 1 question', 'main #2'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) 1 question', 'app (beta)'])
+
+  w.emit('block', live('ask', { toolUseId: 'u3', questions: QUESTIONS }), 't3')
+  w.emit('tabs', TABS.filter(e => e.tab !== 't3'))
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) 1 question'])
+  w.emit('block', live('reply', { text: 'more' }), 't2')
+  w.emit('tabs', TABS.filter(e => e.tab === 't1'))
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) 1 question'], 't2 ended: only t1\'s own question remains')
+})
+
+test("a reconnected stream's snapshots keep each tab's unread and question markers, and mark a tab whose newest activity came while the stream was down", () => {
+  const w = openSpaces()
+  const r = live('reply', { text: 'busy' })
+  const u1 = live('ask', { toolUseId: 'u1', questions: QUESTIONS })
+  w.emit('block', r, 't2')
+  w.emit('block', u1, 't2')
+  w.emit('msg', { id: 'a3', kind: 'answer', text: 'Partly', done: false, seq: 50 }, 't3')
+  w.tabNamed('#spaces', 'app (beta)').click()
+  w.tabNamed('#spaces', 'app (alpha)').click()
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new 1 question', 'app (beta)'])
+
+  // The browser reconnects: the daemon sends every tab's snapshot again. t2's is
+  // what the window already had; t3's answer finished while the stream was down.
+  w.emit('hello', { stream: 's2' })
+  w.emit('tabs', TABS)
+  w.emit('snapshot', snapshotOf('t1'), 't1')
+  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [r, u1], history: [] } }, 't2')
+  w.emit('snapshot', { ...snapshotOf('t3'), chat: [...snapshotOf('t3').chat, { id: 'a3', kind: 'answer', text: 'Partly, then all', done: true, seq: 50 }] }, 't3')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'], "t2's unread survives a snapshot that brings nothing new")
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new 1 question', 'app (beta) new'], "t3's answer came while the stream was down")
+
+  // A reply that arrived during the gap in a tab with nothing unread marks it too.
+  w.tabNamed('#tabs', 'main #2').click()
+  w.tabNamed('#tabs', 'main #1').click()
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 1 question'])
+  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [r, u1, live('reply', { text: 'while away' })], history: [] } }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
+})
+
+test('the opening load, replayed blocks, tool steps and re-sent translations stay quiet, while a replayed card still counts as waiting', () => {
+  const w = openSpaces()
+  const r = live('reply', { text: 'Looking.' })
+  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [prompt('go'), r], history: [{ kind: 'reply', text: 'old' }] } }, 't2')
+  // The reply is new to the window: the reader reads it, and nothing below adds to it.
+  w.tabNamed('#tabs', 'main #2').click()
+  w.tabNamed('#tabs', 'main #1').click()
+  w.emit('block', prompt('opening load'), 't2')
+  w.emit('block', reply('replayed after a gap'), 't2')
+  w.emit('block', card('u1', QUESTIONS), 't2')
+  w.emit('block', live('tool', { toolUseId: 'u2', tool: 'Bash', input: 'ls' }), 't2')
+  w.emit('block', live('tool-result', { toolUseId: 'u2' }), 't2')
+  w.emit('block', { ...r, isTranslating: true }, 't2')
+  w.emit('block', { ...r, translation: 'מחפש', via: 'smart' }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 1 question'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) 1 question', 'app (beta)'])
+})
+
+test('markers change in place: activity elsewhere never moves focus or the selection, whether the reader is typing or on a tab', () => {
+  const w = openSpaces()
+  w.$('#input').focus()
+  w.emit('block', live('reply', { text: 'done' }), 't2')
+  w.emit('block', live('ask', { toolUseId: 'u1', questions: QUESTIONS }), 't3')
+  assert.ok(w.document.activeElement === w.$('#input'), 'typing keeps focus')
+  const focused = w.tabNamed('#tabs', 'main #1')
+  focused.focus()
+  w.emit('block', live('ask', { toolUseId: 'u2', questions: QUESTIONS }), 't2')
+  w.emit('msg', { id: 'a', kind: 'answer', text: 'yes', done: true }, 't1')
+  assert.ok(w.document.activeElement === focused, 'the same item keeps focus')
+  assert.equal(w.tabNamed('#spaces', 'app (alpha)').getAttribute('aria-selected'), 'true')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
+})
+
+test('the window reports the selected tab and page visibility over its stream, never focus, and nothing before the stream names itself', () => {
+  const w = openSpaces()
+  let visibility = 'visible'
+  Object.defineProperty(w.document, 'visibilityState', { configurable: true, get: () => visibility })
+  const views = () => w.posts.filter(([path]) => path === '/view').map(([, body]) => body)
+  assert.deepEqual(views(), [], 'no report before the stream names itself: the daemon treats the window as showing nothing')
+
+  w.emit('hello', { stream: 's1' })
+  assert.deepEqual(views().at(-1), { stream: 's1', tab: 't1', visible: true, n: 1 })
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.deepEqual(views().at(-1), { stream: 's1', tab: 't2', visible: true, n: 2 })
+  w.emit('select', { tab: 't3' })
+  assert.deepEqual(views().at(-1), { stream: 's1', tab: 't3', visible: true, n: 3 })
+
+  // Focus moving to the terminal keeps the window visible: nothing is reported.
+  const count = views().length
+  for (const target of [w.window, w.document]) target.dispatchEvent(new w.window.Event('blur'))
+  w.document.dispatchEvent(new w.window.Event('focusout'))
+  assert.equal(views().length, count, 'focus loss alone reports nothing')
+
+  visibility = 'hidden'
+  w.document.dispatchEvent(new w.window.Event('visibilitychange'))
+  assert.deepEqual(views().at(-1), { stream: 's1', tab: 't3', visible: false, n: 4 })
+  visibility = 'visible'
+  w.document.dispatchEvent(new w.window.Event('visibilitychange'))
+  assert.deepEqual(views().at(-1), { stream: 's1', tab: 't3', visible: true, n: 5 })
+
+  // A reconnected stream has a new name: the window reports again on it.
+  w.emit('hello', { stream: 's2' })
+  assert.deepEqual(views().at(-1), { stream: 's2', tab: 't3', visible: true, n: 6 })
+  assert.ok(w.posts.every(([path], i) => path !== '/view' || w.tabs[i] === null), 'a report names no tab in its address')
+})
+
+// ---- ended tabs and dismissal (#58)
+const stated = (tab, label, state) => ({ ...entry(tab, ALPHA, label), state })
+
+test('Reconnecting and Ended read differently in the tab row and in the selected tab\'s status', () => {
+  const w = openSpaces({ tabs: [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'reconnecting'), stated('t3', 'feature', 'ended')] })
+  const item = id => w.$(`#tab-${id}`)
+  assert.doesNotMatch(item('t1').textContent, /Reconnecting|Ended/)
+  assert.match(item('t2').textContent, /Reconnecting/)
+  assert.doesNotMatch(item('t2').textContent, /Ended/)
+  assert.match(item('t3').textContent, /Ended/)
+  assert.deepEqual(['t1', 't2', 't3'].map(id => item(id).dataset.state), ['live', 'reconnecting', 'ended'])
+  assert.equal(w.$('#tab-state').textContent, '')
+  item('t2').click()
+  assert.match(w.$('#tab-state').textContent, /Reconnecting/)
+  item('t3').click()
+  assert.match(w.$('#tab-state').textContent, /ended/i)
+  assert.doesNotMatch(w.$('#tab-state').textContent, /Reconnecting/)
+})
+
+test('an ended tab stays readable but takes no actions, and Dismiss removes it at once; the nearest sibling is then selected and an emptied space disappears', () => {
+  const tabs = [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'ended'), entry('t3', BETA, 'main')]
+  const w = openSpaces({ tab: 't2', tabs })
+  w.emit('block', { key: 'k', kind: 'reply', text: 'the last reply', seq: 1 }, 't2')
+  assert.match(w.$('#log').textContent, /the last reply/, 'its timeline is readable')
+  for (const id of ['#input', '#send', '#investigate', '#new-chat', '#style', '#language', '#ask-engine']) assert.equal(w.$(id).disabled, true, id)
+  assert.ok(w.$('#m-k [data-copy]'), 'Copy still works')
+  assert.equal(w.$('#dismiss').disabled, false)
+  const before = w.posts.length
+  w.$('#dismiss').click()
+  assert.equal(w.$('#dismiss-dialog').open, false, 'no confirmation for an ended tab')
+  assert.deepEqual([w.posts.slice(before), w.tabs.at(-1)], [[['/dismiss', {}]], 't2'])
+  w.emit('tabs', [tabs[0], tabs[2]])
+  assert.equal(w.session(), 'main #1', 'the nearest sibling')
+  assert.equal(w.$('#input').disabled, false, 'a live tab takes actions again')
+
+  w.emit('tabs', [tabs[0], { ...tabs[2], state: 'ended' }])
+  w.tabNamed('#spaces', 'app (beta)').click()
+  w.$('#dismiss').click()
+  w.emit('tabs', [tabs[0]])
+  assert.deepEqual([w.spaces(), w.space(), w.session()], [['app (alpha)'], 'app (alpha)', 'main #1'], 'the emptied space is gone')
+})
+
+test('dismissing a live tab first asks, naming the session, the history it loses and its pending work; only confirming posts, for that tab', () => {
+  const w = openSpaces({ tab: 't1' })
+  w.emit('msg', { id: 'run', kind: 'answer', text: '', done: false, seq: 2 }, 't1')
+  w.emit('msg', { id: 'wait', kind: 'answer', text: '', done: false, queued: true, seq: 3 }, 't1')
+  w.emit('block', { key: 'tr', kind: 'reply', text: 'Fixed.', isTranslating: true, seq: 4 }, 't1')
+  const before = w.posts.length
+  w.$('#dismiss').click()
+  const dialog = w.$('#dismiss-dialog')
+  assert.equal(dialog.open, true)
+  assert.match(w.$('#dismiss-title').textContent, /app \(alpha\) · main #1/)
+  assert.match(w.$('#dismiss-loss').textContent, /history/i)
+  assert.match(w.$('#dismiss-loss').textContent, /terminal keeps running/i)
+  assert.match(w.$('#dismiss-pending').textContent, /2 Asks/)
+  assert.match(w.$('#dismiss-pending').textContent, /1 translation\b/)
+  assert.equal(w.posts.length, before, 'nothing posted while asking')
+  dialog.querySelector('form button').click() // Keep tab
+  dialog.close()
+  assert.equal(w.posts.length, before, 'keeping it posts nothing')
+
+  w.tabNamed('#tabs', 'main #2').click()
+  w.$('#dismiss').click()
+  assert.match(w.$('#dismiss-title').textContent, /main #2/)
+  assert.match(w.$('#dismiss-pending').textContent, /no pending work/i)
+  w.emit('select', { tab: 't3' }) // a terminal selects another tab meanwhile
+  w.$('#confirm-dismiss').click()
+  assert.equal(dialog.open, false)
+  assert.deepEqual([w.posts.at(-1), w.tabs.at(-1)], [['/dismiss', {}], 't2'], 'the tab it named')
+})
+
+test('the final shutdown event keeps the displayed timeline readable but read-only, and the window stops listening; a stream error alone declares nothing ended', () => {
+  const w = openSpaces({ tab: 't1' })
+  w.emit('block', { key: 'k', kind: 'reply', text: 'the last reply', seq: 1 }, 't1')
+  const source = w.sources.at(-1)
+  source.readyState = 0 // the browser is retrying
+  source.onerror()
+  assert.match(w.$('#log').textContent, /the last reply/)
+  for (const id of ['t1', 't2']) assert.equal(w.$(`#tab-${id}`).dataset.state, 'live', 'an error is not an end')
+  assert.doesNotMatch(w.$('#tabs').textContent + w.$('#tab-state').textContent, /Ended|ended/)
+  assert.equal(w.$('#input').disabled, false)
+
+  assert.equal(typeof source.on.shutdown, 'function', 'the window listens for the final event')
+  source.on.shutdown({ data: '{}' })
+  assert.equal(source.closed, true, 'no reconnecting to a stopped daemon')
+  assert.match(w.$('#log').textContent, /the last reply/, 'the timeline stays')
+  assert.match(w.$('#banner').textContent, /stopped/i)
+  for (const id of ['#input', '#send', '#investigate', '#dismiss', '#style']) assert.equal(w.$(id).disabled, true, id)
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.deepEqual(w.shown(), ['asked in t2'], 'other tabs stay readable')
+  assert.equal(w.$('#input').disabled, true)
+  assert.match(w.$('#banner').textContent, /stopped/i, 'a switch keeps saying so')
+  assert.equal(w.sources.length, 1)
+})
+
+test('a tab that ends drops its question marker, on the tab and its space, while it stays readable with its unread marker', () => {
+  const tabs = [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'live')]
+  const w = openSpaces({ tabs })
+  w.emit('block', live('ask', { toolUseId: 'u1', questions: QUESTIONS }), 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
+  w.emit('tabs', [tabs[0], { ...tabs[1], state: 'ended' }])
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 (Ended) new'], 'nobody is left to answer it')
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new'])
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.match(w.$('#log').textContent, /AskUserQuestion/, 'the card itself stays readable')
 })

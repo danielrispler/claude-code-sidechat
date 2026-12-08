@@ -1,21 +1,26 @@
 import type { ApiContentBlock, EngineInterface, Register, SessionAppendDoor, SessionAppendMessage, SessionMessage } from 'claude-code'
 
-// The mod starts a local node server (server/server.mjs) the first time /sidechat
-// runs, feeds it the session after each main turn, and runs the Claude-side
-// model calls it asks for. Every command answer is display-only, so nothing
+// The first bare /sidechat joins this terminal to the user's one local daemon
+// through a bridge (server/bridge.mjs); the mod then feeds the daemon this
+// session after each main turn, and runs the Claude-side model calls it asks
+// of this terminal. Every command answer is display-only, so nothing
 // here reaches the main session's requests.
 //
 // It also keeps the mirror's buffer: the main conversation's append events
 // from session start, filtered to what the mirror shows, whether or not a
 // server runs. Each block carries the row's uuid (stable: the transcript file
-// and $.session.messages use the same one) and its index in the row.
+// and $.session.messages use the same one), its index in the row, and its
+// number in the buffer (`n`). A push that fails leaves a gap: the next one
+// replays the blocks the attachment has not taken, in order, ahead of the new
+// ones, naming them (`replayThrough`) so the window keeps them as earlier
+// originals.
 
 const TOOL_TEXT_CAP = 3000
 const READY_TIMEOUT_MS = 10_000
 
 type Msg = { role: 'user' | 'assistant'; text: string; isPrompt: boolean; tools: string[] }
 type Server = { url: string; token: string }
-// The wire type of POST /mirror's blocks (server/server.mjs reads the same).
+// The wire type of POST /mirror's blocks (server/attachment.mjs reads the same), less `n`.
 type Block =
   | { kind: 'prompt' | 'reply'; uuid: string; index: number; text: string }
   | { kind: 'tool'; uuid: string; index: number; toolUseId: string; tool: string; input: string }
@@ -23,32 +28,38 @@ type Block =
   | { kind: 'tool-result'; uuid: string; index: number; toolUseId: string; text: string; isError: boolean }
 // Earlier turns read from the session message list: untranslated, read-only, no keys.
 type HistoryBlock = { kind: 'prompt' | 'reply' | 'tool'; text: string }
-type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string }
-type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string }
+type Numbered = Block & { n: number }
+// `selected`: the space and tab label of this session in the window, once known.
+type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string; selected?: { space: string; label: string } }
+type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string; session?: string }
 
 const clip = (s: string) =>
   s.length > TOOL_TEXT_CAP ? `${s.slice(0, TOOL_TEXT_CAP)}\n…[cut ${s.length - TOOL_TEXT_CAP} chars]` : s
 
 const shown = (text: string) => ({ text, isTextDisplayOnly: true as const })
 
-let server: Server | undefined
-let starting: Promise<Server | undefined> | undefined
+let server: Server | undefined // the window's address and this attachment's credential
+// The last attachment's, kept after its bridge stops: Claude Code's /exit stops
+// the bridge before the session end, which still ends the attachment with it.
+let lastServer: Server | undefined
 
 // The mirror buffer, for the session `bufferSession`; `seen` holds every main
 // row's uuid since the mod loaded, kept or not, to find where the buffer begins.
-let buffer: Block[] = []
+let buffer: Numbered[] = []
 let seen = new Set<string>()
 let bufferSession: string | undefined
+let numbered = 0 // the last block's number in the buffer
+let taken = 0 // the highest number the attachment took
 // Appends are recorded and sent in order, off the main session's hot path.
 let mirrorQueue: Promise<void> = Promise.resolve()
 // Live pushes wait for the opening load, so no block reaches the server ahead of earlier ones.
 let isMirrorLoaded = false
 
-async function post($: EngineInterface, path: string, body: unknown) {
-  if (!server) return
-  return $.http.fetch(`${server.url}${path}`, {
+async function post($: EngineInterface, path: string, body: unknown, to = server) {
+  if (!to) return
+  return $.http.fetch(`${to.url}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-sidechat-token': server.token },
+    headers: { 'content-type': 'application/json', 'x-sidechat-token': to.token },
     body: JSON.stringify(body),
   })
 }
@@ -108,6 +119,7 @@ async function currentSession(asked: Promise<string>) {
     bufferSession = id
     buffer = []
     seen = new Set()
+    numbered = taken = 0
   }
   return id
 }
@@ -119,9 +131,26 @@ function record($: EngineInterface, uuid: string, blocks: Block[]) {
     const [session, cwd] = await Promise.all([currentSession(asked), directory])
     seen.add(uuid)
     if (!blocks.length) return
-    buffer.push(...blocks)
-    if (isMirrorLoaded) await post($, '/mirror', { session, cwd, blocks })
+    const first = numbered + 1
+    buffer.push(...blocks.map(b => ({ ...b, n: ++numbered })))
+    if (isMirrorLoaded) await pushFrom($, session, cwd, first)
   }).catch(err => $.ui.log(`sidechat: mirror push failed: ${err}`, { to: 'debug' }))
+}
+
+// Pushes every block the attachment has not taken; those before `live` are replayed.
+async function pushFrom($: EngineInterface, session: string, cwd: string, live: number) {
+  const pending = buffer.filter(b => b.n > taken)
+  if (!pending.length) return
+  const res = await post($, '/mirror', { session, cwd, blocks: pending, ...(pending[0]!.n < live && { replayThrough: live - 1 }) })
+  if (res?.ok) taken = pending.at(-1)!.n
+}
+
+// Back on the daemon after a break: what it missed goes now, not with the next row.
+function replayMissed($: EngineInterface) {
+  const directory = $.session.cwd()
+  mirrorQueue = mirrorQueue.then(async () => {
+    if (isMirrorLoaded && bufferSession !== undefined) await pushFrom($, bufferSession, await directory, numbered + 1)
+  }).catch(err => $.ui.log(`sidechat: mirror replay failed: ${err}`, { to: 'debug' }))
 }
 
 // Turns this buffer misses (the mod loaded after they happened, or they came
@@ -148,14 +177,28 @@ function sendOpening($: EngineInterface) {
   const directory = $.session.cwd()
   mirrorQueue = mirrorQueue.then(async () => {
     const [session, cwd] = await Promise.all([currentSession(asked), directory])
-    await post($, '/mirror', { session, cwd, blocks: buffer, history: await earlierTurns($), isOpening: true })
+    const res = await post($, '/mirror', { session, cwd, blocks: buffer, history: await earlierTurns($), isOpening: true })
+    // Each opening is a fresh attachment's: it took nothing a previous one did.
+    taken = res?.ok ? numbered : 0
     isMirrorLoaded = true
   }).catch(err => $.ui.log(`sidechat: mirror load failed: ${err}`, { to: 'debug' }))
   return mirrorQueue
 }
 
-// One Claude call the server asked for; its answer (or failure) always goes back.
+// Sessions this terminal ended with a /clear or a resume. A call the daemon
+// asked for one of them would now read the next session, so it never runs.
+const endedSessions = new Set<string>()
+
+// One Claude call the daemon asked for; its answer (or failure) always goes
+// back. A command the bridge printed again is never run twice.
+const launched = new Set<string>()
 async function runClaude($: EngineInterface, m: Line) {
+  if (!m.id || launched.has(m.id)) return
+  launched.add(m.id)
+  if (m.session !== undefined && endedSessions.has(m.session)) {
+    await post($, '/model-result', { id: m.id, ok: false, reason: 'stale-session' }).catch(() => undefined)
+    return
+  }
   try {
     const r = m.type === 'fork'
       ? await $.model.fork({ prompt: m.prompt ?? '' })
@@ -168,19 +211,23 @@ async function runClaude($: EngineInterface, m: Line) {
   }
 }
 
-// Starts the server once; resolves when it prints its address, or undefined.
-function startServer($: EngineInterface, cwd: string): Promise<Server | undefined> {
-  if (server) return Promise.resolve(server)
-  if (starting) return starting
-  starting = new Promise(resolve => {
+// This terminal's bridge to the user's one daemon (server/bridge.mjs). It
+// attaches, prints the window's address and this attachment's own credential,
+// then prints each Claude call the daemon asks of this terminal. Started once,
+// by a bare /sidechat; resolves with its attached or failed line, or undefined.
+type BridgeLine = Line & { role?: string; pid?: number; generation?: string; message?: string }
+let bridge: Promise<BridgeLine | undefined> | undefined
+
+function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
+  if (bridge) return bridge
+  bridge = new Promise(resolve => {
     void $.clock.sleep(READY_TIMEOUT_MS).then(() => resolve(undefined))
     void (async () => {
-      const child = $.process.spawn({
-        argv: ['node', `${$.plugin.root}/server/server.mjs`, '--session', await $.session.id(), '--cwd', cwd],
-      })
+      const [session, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+      const child = $.process.spawn({ argv: ['node', `${$.plugin.root}/server/bridge.mjs`, '--session', session, '--cwd', cwd] })
       let buffer = ''
       try {
-        // The loop lives as long as the module: leaving it kills node.
+        // The loop lives as long as the bridge: leaving it kills node and ends the attachment.
         for await (const piece of child) {
           if (!('stream' in piece) || piece.stream !== 'stdout') continue
           buffer += piece.text
@@ -188,32 +235,59 @@ function startServer($: EngineInterface, cwd: string): Promise<Server | undefine
           while ((nl = buffer.indexOf('\n')) >= 0) {
             const line = buffer.slice(0, nl)
             buffer = buffer.slice(nl + 1)
-            let m: Line
+            let m: BridgeLine
             try { m = JSON.parse(line) } catch { continue }
-            if (m.type === 'ready' && m.url && m.token) {
-              server = { url: m.url, token: m.token }
-              resolve(server)
-            }
-            if ((m.type === 'fork' || m.type === 'haiku') && m.id) void runClaude($, m)
+            if (m.type === 'attached' && m.url && m.token) server = lastServer = { url: m.url, token: m.token }
+            if (m.type === 'attached' || m.type === 'failed') resolve(m)
+            if (m.type === 'daemon-lost') observed.push('the daemon went away')
+            if (m.type === 'reconnected') replayMissed($)
+            if (m.type === 'fork' || m.type === 'haiku') void runClaude($, m)
           }
         }
       } catch (err) {
-        $.ui.log(`sidechat: server stream failed: ${err}`, { to: 'debug' })
+        $.ui.log(`sidechat: bridge stream failed: ${err}`, { to: 'debug' })
       } finally {
         server = undefined
-        starting = undefined
+        bridge = undefined
         isMirrorLoaded = false
         resolve(undefined)
       }
     })()
   })
-  return starting
+  return bridge
+}
+
+// The gated daemon probe (#48; run in real terminals by #49). With
+// SIDECHAT_DAEMON_PROBE=1 a bare /sidechat attaches this terminal through the
+// bridge without opening the window, and shows what a person checks by hand:
+// which daemon, and the session id and cwd the mod reads now and read at each
+// start and end. It makes no model call and posts nothing.
+const observed: string[] = []
+const isProbing = async ($: EngineInterface) => (await $.env.get('SIDECHAT_DAEMON_PROBE')) === '1'
+
+async function observe($: EngineInterface, what: string) {
+  if (!(await isProbing($))) return
+  const [id, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+  observed.push(`${what}; read ${id}, cwd ${cwd}`)
+}
+
+async function probeDaemon($: EngineInterface) {
+  const m = await startBridge($)
+  if (!m) return shown('sidechat probe: the bridge did not attach (is `node` on PATH?).')
+  if (m.type === 'failed') return shown(`sidechat probe: ${m.message}`)
+  const [id, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+  return shown([
+    `sidechat probe: ${m.role} daemon ${m.pid} (generation ${m.generation}).`,
+    `now: session ${id}, cwd ${cwd}`,
+    ...observed.map(o => `- ${o}`),
+  ].join('\n'))
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({ name: 'sidechat', description: 'Open the side window for this session', argumentHint: '[new]' })
+    await observe($, 'session.start')
     return started
   })
 
@@ -232,22 +306,29 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'sidechat' }, async ($, e) => {
-    if (e.args.trim() === 'new') {
+    const args = e.args.trim()
+    if (args === 'new') {
       await post($, '/reset', {})
       return shown(server ? 'sidechat: new side chat.' : 'sidechat: no window yet; run /sidechat.')
     }
-    const ready = await startServer($, await $.session.cwd())
-    if (!ready) return shown('sidechat: the server did not start (is `node` on PATH?).')
+    // Only a bare /sidechat joins this terminal to the window.
+    if (args) return shown('sidechat: run /sidechat to open the window for this session, or /sidechat new for a new side chat.')
+    if (await isProbing($)) return probeDaemon($)
+    const ready = await startBridge($)
+    if (ready?.type === 'failed') return shown(ready.message ?? 'sidechat: could not reach its background process; run /sidechat again.')
+    if (!server) return shown('sidechat: the server did not start (is `node` on PATH?).')
     await pushTranscript($)
     await sendOpening($)
     // The server owns the launch (its platform adapter picks the command per OS),
-    // and launches nothing while a window is connected.
+    // launches nothing while a window is connected, and takes launches in turn.
     const res = await post($, '/open', {})
     let opened: Opened | undefined
     try { opened = JSON.parse(res?.text ?? '') } catch {}
-    if (opened?.state === 'already-open') return shown(`sidechat window is already open: ${opened.url}`)
-    if (opened?.state === 'app') return shown('sidechat: opened the window.')
-    if (opened?.state === 'browser') return shown('sidechat: opened the window in your default browser.')
+    // The daemon selects this session's tab; the answer names it, and focus stays where it is.
+    const where = opened?.selected ? `${opened.selected.space} · ${opened.selected.label}` : 'this session'
+    if (opened?.state === 'already-open') return shown(`sidechat: selected ${where} in the open window: ${opened.url}`)
+    if (opened?.state === 'app') return shown(`sidechat: opened the window on ${where}.`)
+    if (opened?.state === 'browser') return shown(`sidechat: opened the window in your default browser on ${where}.`)
     if (opened?.state === 'failed') {
       const manual = await post($, '/launch-code', {})
       if (manual?.ok && manual.text) {
@@ -258,9 +339,29 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
-    // A /clear or an in-place resume goes on under a new session id: the
-    // server stays, and learns the new id with the next mirror push.
-    if (e.reason !== 'clear' && e.reason !== 'resume') await post($, '/shutdown', {}).catch(() => undefined)
-    return next(e)
+    await observe($, `session.end ${e.reason}: ending ${e.sessionId}`)
+    // Any end but a /clear or an in-place resume ends this terminal's attachment at once.
+    if (e.reason !== 'clear' && e.reason !== 'resume') {
+      await post($, '/end', {}, server ?? lastServer).catch(() => undefined)
+      return next(e)
+    }
+    // The process goes on under a new session id: the attachment stays, and the
+    // daemon holds its work until an observation names the new session. After
+    // the mirror pushes already queued, it hears which session ended, then the
+    // id and directory read once the engine's end step is done. Whether that
+    // read is already the new session is up to the engine: if not, the daemon
+    // ignores it and waits for the next push (a turn, or /sidechat).
+    endedSessions.add(e.sessionId)
+    const boundary = { session: e.sessionId, reason: e.reason }
+    mirrorQueue = mirrorQueue.then(() => post($, '/boundary', boundary)).then(() => undefined)
+      .catch(err => $.ui.log(`sidechat: boundary push failed: ${err}`, { to: 'debug' }))
+    const ended = await next(e)
+    await observe($, `after session.end ${e.reason}`)
+    const asked = Promise.all([$.session.id(), $.session.cwd()])
+    mirrorQueue = mirrorQueue.then(async () => {
+      const [session, cwd] = await asked
+      await post($, '/session', { session, cwd })
+    }).catch(err => $.ui.log(`sidechat: session push failed: ${err}`, { to: 'debug' }))
+    return ended
   })
 }

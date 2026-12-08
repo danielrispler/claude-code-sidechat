@@ -14,7 +14,29 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
     font: 15px/1.6 -apple-system, "SF Pro Text", "Segoe UI", Arial, sans-serif; }
-  body { display: flex; flex-direction: column; }
+  body { display: flex; }
+  /* Spaces down the side, the selected space's session tabs across the top; the selected one is marked by shape, not color alone. */
+  #pane, #session { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  #spaces { flex: none; width: 9.5em; overflow-y: auto; padding: 6px 0; background: var(--panel); border-inline-end: 1px solid var(--line); display: flex; flex-direction: column; }
+  #tabs { flex: none; display: flex; overflow-x: auto; scrollbar-width: none; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #spaces:empty, #tabs:empty { display: none; }
+  [role="tab"] { position: relative; border: 0; border-radius: 0; background: transparent; color: var(--dim);
+    font-size: 13px; text-align: start; white-space: nowrap; display: flex; align-items: baseline; gap: 6px; }
+  /* A long name shortens; its unread and question markers never do. In the sidebar they take a line of their own. */
+  [role="tab"] .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .marks { flex: none; display: inline-flex; gap: 4px; }
+  .marks:empty { display: none; }
+  #spaces [role="tab"] { flex-wrap: wrap; }
+  #spaces .marks { flex-basis: 100%; }
+  .mark { font-size: 11px; line-height: 1.4; padding: 0 5px; border: 1px solid currentColor; border-radius: 8px; color: var(--accent); }
+  .mark.question { color: var(--warn); }
+  #spaces [role="tab"] { padding: 6px 10px; }
+  #tabs [role="tab"] { flex: none; padding: 6px 12px; }
+  #tabs .name { max-width: 14em; }
+  [role="tab"][aria-selected="true"] { color: var(--text); }
+  [role="tab"][aria-selected="true"]::after { content: ""; position: absolute; }
+  #tabs [aria-selected="true"]::after { inset: auto 0 0; border-block-end: 3px solid var(--accent); }
+  #spaces [aria-selected="true"]::after { inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--accent); }
   header { padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel);
     display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 13px; }
   header label { display: inline-flex; gap: 4px; align-items: center; color: var(--dim); }
@@ -80,6 +102,9 @@
   th, td { border: 1px solid var(--line); padding: 3px 8px; }
   #banner { display: none; padding: 6px 12px; background: #3d2a17; color: var(--warn); font-size: 13px; }
   #banner.show { display: block; }
+  #tab-state { padding: 6px 12px; background: var(--panel); color: var(--warn); font-size: 13px; border-bottom: 1px solid var(--line); }
+  #tab-state:empty { display: none; }
+  [role="tab"] .state { font-size: 11px; color: var(--warn); }
   #profile-editor { padding: 4px 12px; overflow-y: auto; }
   #profile-editor summary { cursor: pointer; }
   #profile-form { display: grid; gap: 6px; padding: 8px 0; }
@@ -89,6 +114,10 @@
 </style>
 </head>
 <body>
+<div id="spaces" role="tablist" aria-orientation="vertical" data-str-label="spaces"></div>
+<div id="pane">
+<div id="tabs" role="tablist" data-str-label="sessionTabs"></div>
+<div id="session" role="tabpanel">
 <header>
   <strong id="title" dir="ltr">__TITLE__</strong>
   <label><span data-str="language"></span> <select id="language"></select></label>
@@ -109,6 +138,7 @@
   <label><input type="checkbox" id="auto"> <span id="auto-label" data-str="auto"></span></label>
   <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
   <button id="new-chat" data-str="newChat"></button>
+  <button id="dismiss" data-str="dismiss"></button>
   <span id="budget" role="status" class="warn"></span>
 </header>
 <details id="profile-editor">
@@ -129,6 +159,7 @@
   </form>
 </details>
 <div id="banner" role="status"></div>
+<div id="tab-state" role="status"></div>
 <main id="log"></main>
 <footer>
   <div class="chips">
@@ -143,21 +174,42 @@
     <button id="send" data-str="send"></button>
   </div>
 </footer>
+</div>
+</div>
 <dialog id="investigate-dialog" aria-labelledby="investigate-title" aria-describedby="investigate-estimate">
   <h1 id="investigate-title" data-str="investigate"></h1>
   <p id="investigate-estimate"></p>
   <form method="dialog"><button autofocus data-str="decline"></button>
     <button type="button" id="confirm-investigate" data-str="runAnyway"></button></form>
 </dialog>
+<dialog id="dismiss-dialog" aria-labelledby="dismiss-title" aria-describedby="dismiss-loss dismiss-pending">
+  <h1 id="dismiss-title"></h1>
+  <p id="dismiss-loss"></p>
+  <p id="dismiss-pending"></p>
+  <form method="dialog"><button autofocus data-str="keepTab"></button>
+    <button type="button" id="confirm-dismiss" data-str="dismiss"></button></form>
+</dialog>
 <script nonce="__NONCE__">
 if (location.search) history.replaceState(null, '', '/')
 const $ = id => document.getElementById(id)
-const post = (path, body) => fetch(path, {
+// The selected session tab: the one the launch named, else the newest, until
+// the developer or a terminal's /sidechat selects another. Every write for a
+// session names its tab (`to`, the selected one unless said); engine profiles
+// belong to no tab.
+let tab = '__TAB__'
+const post = (path, body, to = tab) => fetch(path === '/profiles' || path === '/models' || path === '/view' ? path : `${path}?tab=${encodeURIComponent(to)}`, {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 })
 
 // ---- every string the window shows (SPEC: Window; English only in v1)
 const STR = {
+  spaces: 'Spaces', sessionTabs: 'Session tabs', unread: 'new', oneQuestion: 'question', manyQuestions: 'questions',
+  reconnecting: 'Reconnecting', ended: 'Ended', dismiss: 'Dismiss tab', keepTab: 'Keep tab', dismissTitle: 'Dismiss',
+  dismissLoss: 'Its Sidechat history (the Mirror and the Ask thread) is discarded. Claude Code itself is not stopped: its terminal keeps running, and /sidechat there joins it again.',
+  pendingWork: 'Pending work is cancelled:', noPendingWork: 'It has no pending work.',
+  ask1: 'Ask', asks: 'Asks', translation1: 'translation', translations: 'translations',
+  reconnectingNote: 'Reconnecting to its terminal… Automatic work is paused.',
+  endedNote: 'This session ended. Its timeline stays readable until you dismiss it.',
   profiles: 'Engine profiles', profile: 'Profile', newProfile: 'New profile', preset: 'Preset', custom: 'Custom',
   profileName: 'Name', baseUrl: 'Base URL', model: 'Model ID', key: 'API key (optional)', storedKey: 'Key saved for this URL',
   geminiWarning: 'Use a billed Gemini key for private code. Google may use content sent with a free-tier key for training.',
@@ -174,7 +226,7 @@ const STR = {
   investigateTimeout: 'Investigate timed out.', investigateStream: 'Claude returned an invalid event.',
   investigateStepLimit: 'Investigate reached its tool-step limit.', investigateNoAnswer: 'Investigate ended without an answer.',
   investigateExecutable: 'Claude Code could not be found outside the session directory.',
-  activity: 'Checking', staleInvestigate: 'The session, thread or confirmation changed. Request a fresh estimate.',
+  activity: 'Checking', staleInvestigate: 'This tab\'s session or folder changed, or the estimate is no longer current. Request a fresh estimate.',
   savedTurn: 'Based on the session up to its last saved turn.',
   askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
@@ -183,7 +235,7 @@ const STR = {
   user: 'You', answer: 'Answer', queued: 'Queued', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
   budgetDenied: 'Claude declined this call because its budget was reached.',
   switchTo: 'Switch to', setupEngine: 'Set up an engine',
-  budgetWarning: 'Claude usage has reached 80% of the estimated 2M-token budget for this Sidechat server lifetime.',
+  budgetWarning: 'Claude usage has reached 80% of the estimated 2M-token budget for this session.',
   engineChanged: 'The engine changed. Check the selected engine and try again.',
   error: 'Error', claudeTokens: 'Claude tokens', cancel: 'Cancel', cancelled: 'Cancelled',
   mirrorTag: 'MIRROR', youToClaude: 'You → Claude', claude: 'Claude', toolStep: 'tool step', toolSteps: 'tool steps',
@@ -195,6 +247,8 @@ const STR = {
   diff: 'Explain the diff', diffChip: 'Explain the diff and the code changes.',
   next: 'What next?', nextChip: 'What is the next step, and why?',
   down: 'The server is not reachable. Run /sidechat again.', closed: 'The connection to the server closed. Run /sidechat again.',
+  lost: 'Lost the connection to Sidechat; trying again. What is shown stays readable.',
+  stopped: 'Sidechat stopped: every session ended. What is shown stays readable until you close or reload this window.',
 }
 for (const el of document.querySelectorAll('[data-str]')) el.textContent = STR[el.dataset.str]
 for (const el of document.querySelectorAll('[data-str-title]')) el.title = STR[el.dataset.strTitle]
@@ -263,14 +317,16 @@ function foot(meta) {
 }
 
 // ---- the timeline: mirror rows and Ask items in one order (the server's `seq`)
-const view = {
+// Each tab has its own; `view` is the shown tab's.
+const newView = () => ({
   chat: new Map(), // id -> Ask item
   blocks: new Map(), // key -> mirror block
   history: [], // earlier turns the mod's buffer missed: English, read-only
   turns: new Map(), // key of a turn's first translatable block (its prompt, when buffered) -> the turn's blocks, for Translate
   open: new Set(), // tool groups the reader opened
   original: new Set(), // translated rows showing their English
-}
+})
+let view = newView()
 const TRANSLATABLE = new Set(['prompt', 'reply', 'ask'])
 const dirOf = it => (it.dir === 'rtl' ? 'rtl' : 'ltr')
 const langAttr = it => (it.lang ? ` lang="${esc(it.lang)}"` : '')
@@ -312,7 +368,7 @@ const who = label => `<div class="who" dir="ltr">${STR.mirrorTag} · ${label}</d
 const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind) && x.translation === undefined && !x.isTranslating)
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
 const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, STR.translate) : '')
-const actions = b => retry(b) + translating(b) + turnAction(b)
+const actions = b => (isReadOnly() ? '' : retry(b) + turnAction(b)) + translating(b)
 const textOf = b => (isTranslated(b) ? { html: md(b.translation), lang: b.lang, dir: b.dir } : undefined)
 
 const promptHtml = b => `${who(STR.youToClaude)}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}`
@@ -393,9 +449,10 @@ function rows() {
 // Redraws only the rows whose markup changed, and moves none that kept their place,
 // so a streaming translation leaves every other row (and its open state) alone.
 const drawn = new Map() // row id -> markup
+const isAtBottom = () => $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 60
 function paint() {
   const log = $('log')
-  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60
+  const atBottom = isAtBottom()
   const list = rows()
   const ids = new Set(list.map(r => `m-${r.id}`))
   for (const el of [...log.children]) if (!ids.has(el.id)) { drawn.delete(el.id); el.remove() }
@@ -485,6 +542,7 @@ function showPreferences(s) {
   if (target.dir || isNewLanguage) setInputDirection(target.dir)
   fast = s.fast ?? fast
   showStyle()
+  applyReadOnly()
 }
 // Explain simply always uses Smart. Otherwise Fast is offered once the on-device
 // translator is ready for the target, and its reason and fix show while it isn't.
@@ -595,6 +653,27 @@ $('language').onchange = e => {
 $('language-other').onchange = e => { if (e.target.value.trim()) save({ language: e.target.value.trim() }) }
 $('style').onchange = e => { save({ style: e.target.value }); showStyle() }
 $('new-chat').onclick = () => post('/new-chat', {})
+// Dismiss: an ended tab goes at once; a live one only once the developer
+// confirms, having read which session it is, what history goes and what
+// pending work is cancelled. The server's next `tabs` list removes it.
+const dismissDialog = $('dismiss-dialog')
+const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`
+$('dismiss').onclick = () => {
+  const m = models.get(tab)
+  if (!m) return
+  const target = tab
+  const send = () => post('/dismiss', {}, target).catch(() => banner(STR.down))
+  if (isReadOnly()) { send(); return }
+  const asks = [...m.view.chat.values()].filter(x => x.kind === 'answer' && !x.done).length
+  const translations = [...m.view.blocks.values()].filter(b => b.isTranslating).length
+  const pending = [asks && counted(asks, STR.ask1, STR.asks), translations && counted(translations, STR.translation1, STR.translations)].filter(Boolean)
+  const e = m.entry
+  $('dismiss-title').textContent = `${STR.dismissTitle} ${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}?`
+  $('dismiss-loss').textContent = STR.dismissLoss
+  $('dismiss-pending').textContent = pending.length ? `${STR.pendingWork} ${pending.join(', ')}.` : STR.noPendingWork
+  $('confirm-dismiss').onclick = () => { dismissDialog.close(); send() }
+  if (!dismissDialog.open) dismissDialog.showModal()
+}
 async function engineAction(path, setting, body) {
   const id = settings[setting]
   const revision = engines.find(e => e.id === id)?.revision
@@ -606,21 +685,27 @@ async function engineAction(path, setting, body) {
 }
 const ask = (q, isEnglish) => q.trim() && engineAction('/ask', 'askEngine', { question: q.trim(), scope, isEnglish })
 const investigateDialog = $('investigate-dialog')
+// A question finishes in the tab it was asked in; a draft is cleared there only if it is still the question.
+function clearDraft(origin, question, sameAs = text => text === question) {
+  if (origin === shown) { if (sameAs($('input').value)) $('input').value = '' }
+  else if (models.has(origin) && sameAs(models.get(origin).draft)) models.get(origin).draft = ''
+}
 $('investigate').onclick = async () => {
   const question = $('input').value.trim()
   if (!question) { $('input').focus(); return }
+  const origin = tab
   $('investigate').disabled = true
   try {
-    const response = await post('/investigate', { question })
+    const response = await post('/investigate', { question }, origin)
     if (!response.ok) { banner(response.status === 409 ? STR.staleInvestigate : STR.down); return }
     const { estimate, confirmation } = await response.json()
     $('investigate-estimate').textContent = STR.estimate + ' ' + estimate.toLocaleString()
     $('confirm-investigate').onclick = async () => {
       investigateDialog.close()
       try {
-        const result = await post('/investigate', { question, confirmation })
+        const result = await post('/investigate', { question, confirmation }, origin)
         if (!result.ok) banner(result.status === 409 ? STR.staleInvestigate : STR.down)
-        else if ($('input').value.trim() === question) $('input').value = ''
+        else clearDraft(origin, question, text => text.trim() === question)
       } catch { banner(STR.down) }
     }
     $('investigate').disabled = false
@@ -629,7 +714,8 @@ $('investigate').onclick = async () => {
 }
 $('send').onclick = async () => {
   const q = $('input').value
-  if (await ask(q) && $('input').value === q) $('input').value = ''
+  const origin = tab
+  if (await ask(q)) clearDraft(origin, q)
 }
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('send').click() } }
 // Cancel ends the running answer; the next queued question starts at once.
@@ -640,21 +726,36 @@ $('log').addEventListener('click', e => {
 document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(STR[b.dataset.chip], true) })
 
 // ---- status
-function banner(text) { $('banner').textContent = text || ''; $('banner').classList.toggle('show', !!text) }
+let isStopped = false // the daemon said it stopped (its final `shutdown` event): every tab is read-only
+function banner(text) {
+  if (isStopped) text = STR.stopped
+  $('banner').textContent = text || ''
+  $('banner').classList.toggle('show', !!text)
+}
+// An ended tab is read-only: its timeline stays, with Copy and Show Original,
+// but nothing that would ask the daemon to act. Dismiss stays until the daemon
+// stops. Fast, Smart and Auto-mirror get their own state back from showPreferences.
+const CONTROLS = ['input', 'send', 'investigate', 'new-chat', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']
+const isReadOnly = () => isStopped || models.get(tab)?.entry.state === 'ended'
+function applyReadOnly() {
+  const locked = isReadOnly()
+  $('dismiss').disabled = isStopped
+  for (const id of CONTROLS) $(id).disabled = locked
+  if (locked) for (const id of ['fast', 'smart', 'auto']) $(id).disabled = true
+  for (const b of document.querySelectorAll('[data-chip]')) b.disabled = locked
+}
 
 // ---- live updates
-const events = new EventSource('/events')
 function showUsage(usage) {
   const warning = usage?.estimatedBudgetTokens >= 1_600_000 ? STR.budgetWarning : ''
   if ($('budget').textContent !== warning) $('budget').textContent = warning
 }
-events.addEventListener('usage', e => showUsage(JSON.parse(e.data)))
-events.addEventListener('snapshot', e => {
-  const s = JSON.parse(e.data)
+function showSnapshot(s) {
   showUsage(s.usage)
   languages = s.languages
   shownLanguage = undefined
   $('language').innerHTML = [...languages.map(l => `<option value="${esc(l.code)}" lang="${esc(l.code)}">${esc(l.native)}</option>`), `<option value="">${STR.otherLanguage}</option>`].join('')
+  fast = s.fast ?? { state: 'checking' }
   showPreferences(s)
   $('auto').checked = !!settings.autoTranslate
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
@@ -663,33 +764,266 @@ events.addEventListener('snapshot', e => {
   $('profile-preset').innerHTML = options([['', STR.custom], ...Object.keys(presets).map(id => [id, id])])
   fillProfiles()
   fillEngines()
-  setTitle(s.title)
-  view.chat = new Map(s.chat.map(m => [m.id, m]))
-  view.blocks = new Map(s.mirror.blocks.map(b => [b.key, b]))
-  view.history = s.mirror.history
+}
+
+// ---- spaces and session tabs
+// Every joined tab's state is kept, shown or not, so switching back finds it
+// as it was: `entry` its place in `tabs`, `snap` its latest snapshot with the
+// later preferences, usage and title merged in, `view` its timeline, and the
+// reader's unsent draft and scroll position. Activity in a tab updates it and
+// never changes the selection.
+const models = new Map() // tab -> { entry, snap, view, draft, scrollTop, atBottom }
+let order = [] // the latest `tabs` list: { tab, title, space?: { id, label }, label?, state }, in join order
+const picked = new Map() // space key -> the tab last selected in it
+let shown // the tab whose state the window shows
+const spaceKey = e => e.space?.id ?? `tab:${e.tab}` // a tab whose folder is not looked up yet stands alone
+const spaceName = e => e.space?.label ?? e.title
+const tabName = e => e.label ?? e.title
+const spaceKeys = list => [...new Set(list.map(spaceKey))]
+const inSpace = (list, key) => list.filter(e => spaceKey(e) === key)
+// The item after `id` in `before` that is still in `now`, else the one before it.
+function nearest(before, now, id) {
+  const i = before.indexOf(id)
+  if (i < 0) return undefined
+  return before.slice(i + 1).find(x => now.includes(x)) ?? before.slice(0, i).reverse().find(x => now.includes(x))
+}
+
+function showTitle() {
+  const m = models.get(tab)
+  const e = m?.entry
+  setTitle(e?.space && e.label ? `sidechat · ${e.space.label} · ${e.label}` : m?.snap?.title ?? e?.title ?? 'sidechat')
+}
+
+// What a tab that is not live says: in its item (`label`) and above its timeline (`note`).
+const STATE_TEXT = {
+  reconnecting: { label: STR.reconnecting, note: STR.reconnectingNote },
+  ended: { label: STR.ended, note: STR.endedNote },
+}
+
+// Draws both tablists. Focus stays in the list it was in (`focus` names one to move it to), on the selected item.
+function renderNav(focus) {
+  const within = ['spaces', 'tabs'].find(id => $(id).contains(document.activeElement))
+  const current = models.has(tab) ? spaceKey(models.get(tab).entry) : undefined
+  // A tab that is not live says so in words: Reconnecting (it may come back) or Ended (it will not).
+  const item = (attrs, isSelected, name, state) => {
+    const note = STATE_TEXT[state]?.label ?? ''
+    return `<button type="button" role="tab" ${attrs} aria-selected="${isSelected}" tabindex="${isSelected ? 0 : -1}"><span class="name">${esc(name)}</span>${note ? ` <span class="state">(${note})</span>` : ''}<span class="marks"></span></button>`
+  }
+  $('spaces').innerHTML = spaceKeys(order).map((key, i) => item(`id="space-${i}" data-space="${esc(key)}"`, key === current, spaceName(inSpace(order, key)[0]))).join('')
+  $('tabs').innerHTML = (current === undefined ? [] : inSpace(order, current)).map(e => item(`id="tab-${esc(e.tab)}" data-tab="${esc(e.tab)}" data-state="${esc(e.state ?? 'live')}"`, e.tab === tab, tabName(e), e.state)).join('')
+  $('session').setAttribute('aria-labelledby', `tab-${tab}`)
+  const state = models.get(tab)?.entry.state
+  $('tab-state').textContent = STATE_TEXT[state]?.note ?? ''
+  applyReadOnly()
+  markNav()
+  const into = focus ?? within
+  if (into) $(into).querySelector('[aria-selected="true"]')?.focus()
+  $('tabs').querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', container: 'nearest' })
+}
+
+// Unread and question markers, as text inside each item so they are part of its
+// name. Updated in place, so new activity never replaces the item that has focus.
+function markNav() {
+  const marks = list => {
+    const unread = list.some(e => models.get(e.tab)?.unread)
+    const n = list.reduce((sum, e) => sum + waiting(models.get(e.tab)), 0)
+    return (unread ? ` <span class="mark">${STR.unread}</span>` : '') + (n ? ` <span class="mark question">${n} ${n > 1 ? STR.manyQuestions : STR.oneQuestion}</span>` : '')
+  }
+  const draw = (el, list) => {
+    const html = marks(list)
+    const box = el.querySelector('.marks')
+    if (box.innerHTML !== html) box.innerHTML = html
+    el.title = el.textContent.replace(/\s+/g, ' ').trim()
+  }
+  for (const el of $('spaces').children) draw(el, inSpace(order, el.dataset.space))
+  for (const el of $('tabs').children) draw(el, order.filter(e => e.tab === el.dataset.tab))
+}
+// A tab's question cards still waiting for their answer in the terminal. An
+// ended tab has nobody left to answer them: its cards stay readable, uncounted.
+function waiting(m) {
+  if (!m || m.entry.state === 'ended') return 0
+  const blocks = [...m.view.blocks.values()]
+  const answered = new Set(blocks.filter(b => b.kind === 'tool-result').map(b => b.toolUseId))
+  return blocks.filter(b => b.kind === 'ask' && !answered.has(b.toolUseId)).length
+}
+// What sets a tab's unread marker: an Ask answer with more to read than the tab
+// has, or a new prompt, reply or question card it has not had.
+function isNewAnswer(m, x) {
+  const was = m.view.chat.get(x.id)
+  return x.kind === 'answer' && !x.queued && (x.text !== (was?.text ?? '') || (x.done && !was?.done))
+}
+const isNewBlock = (m, b) => b.isNew && !m.view.blocks.has(b.key) && TRANSLATABLE.has(b.kind)
+// The newest activity of the selected tab is in view: it is read.
+function seen() {
+  const m = models.get(shown)
+  if (!m?.unread || document.visibilityState !== 'visible' || !isAtBottom()) return
+  m.unread = false
+  markNav()
+}
+
+// Selects a tab: the shown one keeps its draft and scroll position, and the
+// selected one comes back with its own. Its space remembers it.
+function select(id, { focus } = {}) {
+  const log = $('log')
+  const was = models.get(shown)
+  if (was && shown !== id) Object.assign(was, { draft: $('input').value, scrollTop: log.scrollTop, atBottom: isAtBottom() })
+  tab = id
+  const m = models.get(id)
+  if (m) picked.set(spaceKey(m.entry), id)
+  renderNav(focus)
+  showTitle()
+  if (shown === id) return
+  shown = id
+  reportView()
+  view = m?.view ?? newView()
+  $('input').value = m?.draft ?? ''
+  if (m?.snap?.languages) showSnapshot(m.snap)
+  else showUsage(undefined)
+  log.replaceChildren()
+  drawn.clear()
   paint()
-})
-events.onerror = () => { if (events.readyState === EventSource.CLOSED) banner(STR.closed) }
-events.onopen = () => { if ($('banner').textContent === STR.closed) banner('') }
-events.addEventListener('profiles', e => {
-  const s = JSON.parse(e.data)
-  engines = s.engines
-  showPreferences(s)
-  fillProfiles()
-  fillEngines()
-  paint()
-})
-events.addEventListener('settings', e => {
-  showPreferences(JSON.parse(e.data))
-  $('ask-engine').value = settings.askEngine
-  $('smart-engine').value = settings.smartEngine
-  setScope(settings.scope === 'full' ? 'full' : 'last', false)
-  showScope()
-  paint()
-})
-events.addEventListener('msg', e => { const m = JSON.parse(e.data); view.chat.set(m.id, m); if (m.kind === 'answer') followDirection(m, m.text); paint() })
-events.addEventListener('block', e => { const b = JSON.parse(e.data); view.blocks.set(b.key, b); followDirection(b, b.translation); paint() })
-events.addEventListener('title', e => setTitle(JSON.parse(e.data)))
+  log.scrollTop = !m || m.atBottom ? log.scrollHeight : m.scrollTop
+  seen()
+}
+// Auto-mirror runs only in the tab this window shows while the page is
+// visible, so the daemon is told both on each change, over the stream it named
+// (`hello`); `n` orders the reports. Focus is never reported: reading beside
+// the terminal keeps translating. Until a report lands the daemon treats the
+// window as showing nothing.
+let streamName
+let reports = 0
+function reportView() {
+  if (streamName && !isStopped) post('/view', { stream: streamName, tab: shown ?? '', visible: document.visibilityState === 'visible', n: ++reports }).catch(() => {})
+}
+document.addEventListener('visibilitychange', reportView)
+
+function selectSpace(key, focus) {
+  const id = picked.get(key) ?? inSpace(order, key)[0]?.tab
+  if (id !== undefined) select(id, { focus })
+}
+
+// A new list: joined tabs get their state, ended ones lose it. The selection
+// stays unless its tab left: then the nearest tab in its space, or once the
+// space is empty (it disappears), the nearest space's.
+function updateTabs(list) {
+  const before = order
+  order = list
+  for (const e of list) {
+    if (!models.has(e.tab)) models.set(e.tab, { view: newView(), draft: '', scrollTop: 0, atBottom: true })
+    models.get(e.tab).entry = e
+  }
+  const ids = list.map(e => e.tab)
+  for (const id of models.keys()) if (!ids.includes(id)) models.delete(id)
+  for (const [key, id] of picked) {
+    const now = inSpace(list, key).map(e => e.tab)
+    if (now.includes(id)) continue
+    const next = nearest(inSpace(before, key).map(e => e.tab), now, id)
+    if (next) picked.set(key, next)
+    else picked.delete(key)
+  }
+  let next = tab
+  const old = before.find(e => e.tab === tab)
+  if (!ids.includes(tab)) {
+    const key = old && spaceKey(old)
+    const space = old && (picked.has(key) ? key : nearest(spaceKeys(before), spaceKeys(list), key))
+    next = space ? picked.get(space) ?? inSpace(list, space)[0].tab : list.at(-1)?.tab ?? ''
+  }
+  select(next)
+}
+
+$('log').addEventListener('scroll', seen, { passive: true })
+document.addEventListener('visibilitychange', seen)
+$('spaces').addEventListener('click', e => { const b = e.target.closest('[data-space]'); if (b) selectSpace(b.dataset.space) })
+$('tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) select(b.dataset.tab) })
+// Arrow keys move the selection along a tablist (selection follows focus); Home and End go to its ends.
+function arrows(list, back, on, pick) {
+  list.addEventListener('keydown', e => {
+    const items = [...list.querySelectorAll('[role="tab"]')]
+    const i = items.indexOf(e.target.closest('[role="tab"]'))
+    const to = { [back]: i - 1, [on]: i + 1, Home: 0, End: items.length - 1 }[e.key]
+    if (i < 0 || to === undefined) return
+    e.preventDefault()
+    pick(items[(to + items.length) % items.length])
+  })
+}
+arrows($('spaces'), 'ArrowUp', 'ArrowDown', b => selectSpace(b.dataset.space, 'spaces'))
+arrows($('tabs'), 'ArrowLeft', 'ArrowRight', b => select(b.dataset.tab, { focus: 'tabs' }))
+
+// One stream carries every tab: `tabs` lists them, `select` is a terminal's
+// /sidechat selecting its tab, and each other event is { tab, data } for one
+// tab: `keep` records it in that tab's state, and `show` redraws it when that
+// tab is the selected one.
+function connect() {
+  const stream = new EventSource('/events')
+  const on = (name, keep, show) => stream.addEventListener(name, e => {
+    const { tab: id, data } = JSON.parse(e.data)
+    const m = models.get(id)
+    if (!m) return
+    keep(m, data)
+    if (id === shown) show(data, m)
+    markNav()
+    seen()
+  })
+  const merge = (m, data) => Object.assign(m.snap ??= {}, data)
+  stream.addEventListener('hello', e => { streamName = JSON.parse(e.data).stream; reportView() })
+  stream.addEventListener('tabs', e => updateTabs(JSON.parse(e.data)))
+  stream.addEventListener('select', e => { const { tab: id } = JSON.parse(e.data); if (models.has(id)) select(id) })
+  on('usage', (m, u) => { (m.snap ??= {}).usage = u }, showUsage)
+  // A tab's first snapshot (its opening load) and a clear or resume
+  // (`boundary`) start it over, unread. Any other is the stream coming back:
+  // the tab stays as unread as it was, and activity it missed meanwhile marks it.
+  on('snapshot', (m, s) => {
+    const { chat, mirror, boundary, ...rest } = s
+    if (boundary || !m.snap) m.unread = false
+    else if (chat.some(x => isNewAnswer(m, x)) || mirror.blocks.some(b => isNewBlock(m, b))) m.unread = true
+    m.snap = rest
+    m.view.chat = new Map(chat.map(x => [x.id, x]))
+    m.view.blocks = new Map(mirror.blocks.map(b => [b.key, b]))
+    m.view.history = mirror.history
+  }, s => {
+    showSnapshot(s)
+    showTitle()
+    paint()
+  })
+  // A transport error alone proves nothing ended: tabs keep their state and
+  // what is shown stays, while the browser retries. Only the daemon's final
+  // `shutdown` event says it stopped: the window then keeps every tab it
+  // holds, read-only, and stops listening.
+  stream.onerror = () => { if (!isStopped) banner(stream.readyState === EventSource.CLOSED ? STR.closed : STR.lost) }
+  stream.onopen = () => { if ([STR.closed, STR.lost].includes($('banner').textContent)) banner('') }
+  stream.addEventListener('shutdown', () => {
+    isStopped = true
+    stream.close()
+    banner(STR.stopped)
+    applyReadOnly()
+    paint()
+  })
+  on('profiles', merge, s => {
+    engines = s.engines
+    showPreferences(s)
+    fillProfiles()
+    fillEngines()
+    paint()
+  })
+  on('settings', merge, s => {
+    showPreferences(s)
+    $('ask-engine').value = settings.askEngine
+    $('smart-engine').value = settings.smartEngine
+    setScope(settings.scope === 'full' ? 'full' : 'last', false)
+    showScope()
+    paint()
+  })
+  on('msg', (m, x) => {
+    if (isNewAnswer(m, x)) m.unread = true
+    m.view.chat.set(x.id, x)
+  }, x => { if (x.kind === 'answer') followDirection(x, x.text); paint() })
+  on('block', (m, b) => {
+    if (isNewBlock(m, b)) m.unread = true
+    m.view.blocks.set(b.key, b)
+  }, b => { followDirection(b, b.translation); paint() })
+  on('title', (m, t) => { (m.snap ??= {}).title = t }, showTitle)
+}
+connect()
 </script>
 </body>
 </html>
