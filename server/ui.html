@@ -368,7 +368,7 @@ const who = label => `<div class="who" dir="ltr">${STR.mirrorTag} · ${label}</d
 const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind) && x.translation === undefined && !x.isTranslating)
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
 const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, STR.translate) : '')
-const actions = b => (isReadOnly() ? '' : retry(b) + turnAction(b)) + translating(b)
+const actions = b => (isReadOnly(tab) ? '' : retry(b) + turnAction(b)) + translating(b)
 const textOf = b => (isTranslated(b) ? { html: md(b.translation), lang: b.lang, dir: b.dir } : undefined)
 
 const promptHtml = b => `${who(STR.youToClaude)}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}`
@@ -672,18 +672,20 @@ function guessLanguage(s) {
     return
   }
 }
-$('new-chat').onclick = () => post('/new-chat', {})
+function newThread(target) {
+  if (!isReadOnly(target)) return post('/new-chat', {}, target)
+}
+$('new-chat').onclick = () => newThread(tab)
 // Dismiss: an ended tab goes at once; a live one only once the developer
 // confirms, having read which session it is, what history goes and what
 // pending work is cancelled. The server's next `tabs` list removes it.
 const dismissDialog = $('dismiss-dialog')
 const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`
-$('dismiss').onclick = () => {
-  const m = models.get(tab)
-  if (!m) return
-  const target = tab
+function dismissTab(target) {
+  const m = models.get(target)
+  if (!m || isStopped) return
   const send = () => post('/dismiss', {}, target).catch(() => banner(STR.down))
-  if (isReadOnly()) { send(); return }
+  if (isReadOnly(target)) { send(); return }
   const asks = [...m.view.chat.values()].filter(x => x.kind === 'answer' && !x.done).length
   const translations = [...m.view.blocks.values()].filter(b => b.isTranslating).length
   const pending = [asks && counted(asks, STR.ask1, STR.asks), translations && counted(translations, STR.translation1, STR.translations)].filter(Boolean)
@@ -691,9 +693,13 @@ $('dismiss').onclick = () => {
   $('dismiss-title').textContent = `${STR.dismissTitle} ${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}?`
   $('dismiss-loss').textContent = STR.dismissLoss
   $('dismiss-pending').textContent = pending.length ? `${STR.pendingWork} ${pending.join(', ')}.` : STR.noPendingWork
-  $('confirm-dismiss').onclick = () => { dismissDialog.close(); send() }
+  $('confirm-dismiss').onclick = () => {
+    dismissDialog.close()
+    if (!isStopped) send()
+  }
   if (!dismissDialog.open) dismissDialog.showModal()
 }
+$('dismiss').onclick = () => dismissTab(tab)
 async function engineAction(path, setting, body) {
   const id = settings[setting]
   const revision = engines.find(e => e.id === id)?.revision
@@ -755,11 +761,15 @@ function banner(text) {
 // An ended tab is read-only: its timeline stays, with Copy and Show Original,
 // but nothing that would ask the daemon to act. Dismiss stays until the daemon
 // stops. Fast, Smart and Auto-mirror get their own state back from showPreferences.
-const CONTROLS = ['input', 'send', 'investigate', 'new-chat', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']
-const isReadOnly = () => isStopped || models.get(tab)?.entry.state === 'ended'
-function applyReadOnly() {
-  const locked = isReadOnly()
+const CONTROLS = ['input', 'send', 'investigate', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']
+const isReadOnly = target => isStopped || models.get(target)?.entry.state === 'ended'
+function applyTabActionState(target) {
+  $('new-chat').disabled = isReadOnly(target)
   $('dismiss').disabled = isStopped
+}
+function applyReadOnly() {
+  const locked = isReadOnly(tab)
+  applyTabActionState(tab)
   for (const id of CONTROLS) $(id).disabled = locked
   if (locked) for (const id of ['fast', 'smart', 'auto']) $(id).disabled = true
   for (const b of document.querySelectorAll('[data-chip]')) b.disabled = locked
