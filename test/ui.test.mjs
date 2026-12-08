@@ -646,3 +646,79 @@ test('Reconnecting and Ended read differently in the tab row and in the selected
   assert.match(w.$('#tab-state').textContent, /ended/i)
   assert.doesNotMatch(w.$('#tab-state').textContent, /Reconnecting/)
 })
+
+test('an ended tab stays readable but takes no actions, and Dismiss removes it at once; the nearest sibling is then selected and an emptied space disappears', () => {
+  const tabs = [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'ended'), entry('t3', BETA, 'main')]
+  const w = openSpaces({ tab: 't2', tabs })
+  w.emit('block', { key: 'k', kind: 'reply', text: 'the last reply', seq: 1 }, 't2')
+  assert.match(w.$('#log').textContent, /the last reply/, 'its timeline is readable')
+  for (const id of ['#input', '#send', '#investigate', '#new-chat', '#style', '#language', '#ask-engine']) assert.equal(w.$(id).disabled, true, id)
+  assert.ok(w.$('#m-k [data-copy]'), 'Copy still works')
+  assert.equal(w.$('#dismiss').disabled, false)
+  const before = w.posts.length
+  w.$('#dismiss').click()
+  assert.equal(w.$('#dismiss-dialog').open, false, 'no confirmation for an ended tab')
+  assert.deepEqual([w.posts.slice(before), w.tabs.at(-1)], [[['/dismiss', {}]], 't2'])
+  w.emit('tabs', [tabs[0], tabs[2]])
+  assert.equal(w.session(), 'main #1', 'the nearest sibling')
+  assert.equal(w.$('#input').disabled, false, 'a live tab takes actions again')
+
+  w.emit('tabs', [tabs[0], { ...tabs[2], state: 'ended' }])
+  w.tabNamed('#spaces', 'app (beta)').click()
+  w.$('#dismiss').click()
+  w.emit('tabs', [tabs[0]])
+  assert.deepEqual([w.spaces(), w.space(), w.session()], [['app (alpha)'], 'app (alpha)', 'main #1'], 'the emptied space is gone')
+})
+
+test('dismissing a live tab first asks, naming the session, the history it loses and its pending work; only confirming posts, for that tab', () => {
+  const w = openSpaces({ tab: 't1' })
+  w.emit('msg', { id: 'run', kind: 'answer', text: '', done: false, seq: 2 }, 't1')
+  w.emit('msg', { id: 'wait', kind: 'answer', text: '', done: false, queued: true, seq: 3 }, 't1')
+  w.emit('block', { key: 'tr', kind: 'reply', text: 'Fixed.', isTranslating: true, seq: 4 }, 't1')
+  const before = w.posts.length
+  w.$('#dismiss').click()
+  const dialog = w.$('#dismiss-dialog')
+  assert.equal(dialog.open, true)
+  assert.match(w.$('#dismiss-title').textContent, /app \(alpha\) · main #1/)
+  assert.match(w.$('#dismiss-loss').textContent, /history/i)
+  assert.match(w.$('#dismiss-loss').textContent, /terminal keeps running/i)
+  assert.match(w.$('#dismiss-pending').textContent, /2 Asks/)
+  assert.match(w.$('#dismiss-pending').textContent, /1 translation\b/)
+  assert.equal(w.posts.length, before, 'nothing posted while asking')
+  dialog.querySelector('form button').click() // Keep tab
+  dialog.close()
+  assert.equal(w.posts.length, before, 'keeping it posts nothing')
+
+  w.tabNamed('#tabs', 'main #2').click()
+  w.$('#dismiss').click()
+  assert.match(w.$('#dismiss-title').textContent, /main #2/)
+  assert.match(w.$('#dismiss-pending').textContent, /no pending work/i)
+  w.emit('select', { tab: 't3' }) // a terminal selects another tab meanwhile
+  w.$('#confirm-dismiss').click()
+  assert.equal(dialog.open, false)
+  assert.deepEqual([w.posts.at(-1), w.tabs.at(-1)], [['/dismiss', {}], 't2'], 'the tab it named')
+})
+
+test('the final shutdown event keeps the displayed timeline readable but read-only, and the window stops listening; a stream error alone declares nothing ended', () => {
+  const w = openSpaces({ tab: 't1' })
+  w.emit('block', { key: 'k', kind: 'reply', text: 'the last reply', seq: 1 }, 't1')
+  const source = w.sources.at(-1)
+  source.readyState = 0 // the browser is retrying
+  source.onerror()
+  assert.match(w.$('#log').textContent, /the last reply/)
+  for (const id of ['t1', 't2']) assert.equal(w.$(`#tab-${id}`).dataset.state, 'live', 'an error is not an end')
+  assert.doesNotMatch(w.$('#tabs').textContent + w.$('#tab-state').textContent, /Ended|ended/)
+  assert.equal(w.$('#input').disabled, false)
+
+  assert.equal(typeof source.on.shutdown, 'function', 'the window listens for the final event')
+  source.on.shutdown({ data: '{}' })
+  assert.equal(source.closed, true, 'no reconnecting to a stopped daemon')
+  assert.match(w.$('#log').textContent, /the last reply/, 'the timeline stays')
+  assert.match(w.$('#banner').textContent, /stopped/i)
+  for (const id of ['#input', '#send', '#investigate', '#dismiss', '#style']) assert.equal(w.$(id).disabled, true, id)
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.deepEqual(w.shown(), ['asked in t2'], 'other tabs stay readable')
+  assert.equal(w.$('#input').disabled, true)
+  assert.match(w.$('#banner').textContent, /stopped/i, 'a switch keeps saying so')
+  assert.equal(w.sources.length, 1)
+})
