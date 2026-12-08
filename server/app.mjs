@@ -46,12 +46,13 @@ const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;',
 const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 
 const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/boundary', '/model-result', '/reset', '/commands'])
-const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/new-chat'])
+const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/new-chat', '/dismiss'])
 const userPosts = new Set(['/profiles', '/models'])
 
 // Resolves { url, attach, setLive, detach, close } once it listens. `startHelper`
-// spawns a child the daemon owns; `onEnd(tab)` is told when a terminal ends
-// its attachment (POST /end), so the daemon can let its bridge go.
+// spawns a child the daemon owns; `onEnd(tab, why)` is told when a terminal
+// ends its attachment (POST /end) or the window dismisses a live one, so the
+// daemon ends it (its bridge goes) and detaches it.
 export async function startApp({ startHelper, onEnd }) {
   // Only the log lives on disk; a fresh folder per daemon, so two never collide.
   const dir = mkdtempSync(join(process.env.SIDECHAT_TMP ?? tempDir(), 'sidechat-'))
@@ -61,7 +62,9 @@ export async function startApp({ startHelper, onEnd }) {
   const apple = createApple({ start: startHelper, log })
 
   const clients = new Set()
-  const tabs = new Map() // tab id -> { tab, token, attachment, outbox, seq, poll, isLive }
+  // tab id -> { tab, token, attachment, outbox, seq, poll, isLive, isEnded }. An
+  // ended tab stays, read-only, until it is dismissed or the daemon exits.
+  const tabs = new Map()
   const byToken = new Map()
 
   const broadcast = text => {
@@ -78,7 +81,7 @@ export async function startApp({ startHelper, onEnd }) {
     const names = new Map(labelSpaces(spaces).map((label, i) => [spaces[i].id, label]))
     return entries.map(e => {
       const space = e.attachment.space()
-      return { tab: e.tab, title: e.attachment.title(), state: e.isLive ? 'live' : 'reconnecting', ...(space && { space: { id: space.id, label: names.get(space.id) }, label: labels.label(e.tab) }) }
+      return { tab: e.tab, title: e.attachment.title(), state: e.isEnded ? 'ended' : e.isLive ? 'live' : 'reconnecting', ...(space && { space: { id: space.id, label: names.get(space.id) }, label: labels.label(e.tab) }) }
     })
   }
   setInterval(() => {
@@ -150,17 +153,26 @@ export async function startApp({ startHelper, onEnd }) {
   }
 
   // Ends one attachment: its credential stops working at once, then its work
-  // is cancelled and its helpers die. Idempotent.
+  // is cancelled and its helpers die. Its tab stays Ended, its timeline
+  // readable and its actions refused, until it is dismissed. Idempotent.
   async function detach(tab) {
     const entry = tabs.get(tab)
-    if (!entry) return
-    tabs.delete(tab)
-    labels.remove(tab)
+    if (!entry || entry.isEnded) return
+    entry.isEnded = true
     byToken.delete(entry.token)
     if (entry.poll) { clearTimeout(entry.poll.timer); entry.poll.res.writeHead(410).end(); entry.poll = undefined }
     await entry.attachment.close()
+    if (entry.isDismissed) remove(entry)
+    else broadcast(frame('tabs', tabList()))
+    log(`detached, ${[...tabs.values()].filter(e => !e.isEnded).length} left`)
+  }
+
+  // A dismissed tab goes, history and all; the window selects its nearest sibling.
+  function remove(entry) {
+    if (tabs.get(entry.tab) !== entry) return
+    tabs.delete(entry.tab)
+    labels.remove(entry.tab)
     broadcast(frame('tabs', tabList()))
-    log(`detached, ${tabs.size} left`)
   }
 
   // ---- HTTP ----------------------------------------------------------------
@@ -237,7 +249,7 @@ export async function startApp({ startHelper, onEnd }) {
       clients.add(res)
       res.write(frame('tabs', tabList()))
       for (const entry of tabs.values()) {
-        entry.attachment.windowOpened()
+        if (!entry.isEnded) entry.attachment.windowOpened()
         res.write(frame('snapshot', { tab: entry.tab, data: entry.attachment.snapshot() }))
       }
       req.on('close', () => clients.delete(res))
@@ -256,6 +268,7 @@ export async function startApp({ startHelper, onEnd }) {
       if (tabPosts.has(url.pathname)) {
         entry = tabs.get(url.searchParams.get('tab'))
         if (!entry) { res.writeHead(404).end(); return }
+        if (entry.isEnded && url.pathname !== '/dismiss') { res.writeHead(410).end(); return }
       }
     } else { res.writeHead(404).end(); return }
 
@@ -317,7 +330,16 @@ export async function startApp({ startHelper, onEnd }) {
       }
       case '/end':
         res.writeHead(204).end()
-        onEnd(entry.tab)
+        onEnd(entry.tab, 'terminal ended')
+        return
+      // An ended tab goes at once. A live one (the window confirmed it) is
+      // ended first: its credential revoked, its work cancelled, its terminal
+      // told; the terminal itself keeps running and may join again.
+      case '/dismiss':
+        res.writeHead(204).end()
+        entry.isDismissed = true
+        if (entry.isEnded) remove(entry)
+        else onEnd(entry.tab, 'dismissed')
         return
       default:
         res.writeHead(404).end()
@@ -336,9 +358,16 @@ export async function startApp({ startHelper, onEnd }) {
     attach,
     setLive,
     detach,
-    // Ends every stream and removes the temp folder; the daemon kills the helpers.
-    close() {
-      for (const res of clients) res.end()
+    // Ends every stream with the final `shutdown` event, so the window keeps
+    // what it shows read-only rather than taking a lost stream for an exit, and
+    // removes the temp folder; the daemon kills the helpers. Settles once each
+    // stream has flushed, or after a moment.
+    async close() {
+      const flushed = [...clients].filter(res => !res.destroyed).map(res => new Promise(resolve => {
+        res.on('close', resolve)
+        res.end(frame('shutdown', {}), resolve)
+      }))
+      await Promise.race([Promise.all(flushed), new Promise(resolve => setTimeout(resolve, 500))])
       server.close()
       server.closeAllConnections?.()
       try { rmSync(dir, { recursive: true, force: true }) } catch {}

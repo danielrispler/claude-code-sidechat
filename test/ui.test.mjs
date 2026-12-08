@@ -627,3 +627,22 @@ test('the budget warning follows the selected tab\'s usage', () => {
   w.tabNamed('#tabs', 'main #1').click()
   assert.equal(w.$('#budget').textContent, '')
 })
+
+// ---- ended tabs and dismissal (#58)
+const stated = (tab, label, state) => ({ ...entry(tab, ALPHA, label), state })
+
+test('Reconnecting and Ended read differently in the tab row and in the selected tab\'s status', () => {
+  const w = openSpaces({ tabs: [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'reconnecting'), stated('t3', 'feature', 'ended')] })
+  const item = id => w.$(`#tab-${id}`)
+  assert.doesNotMatch(item('t1').textContent, /Reconnecting|Ended/)
+  assert.match(item('t2').textContent, /Reconnecting/)
+  assert.doesNotMatch(item('t2').textContent, /Ended/)
+  assert.match(item('t3').textContent, /Ended/)
+  assert.deepEqual(['t1', 't2', 't3'].map(id => item(id).dataset.state), ['live', 'reconnecting', 'ended'])
+  assert.equal(w.$('#tab-state').textContent, '')
+  item('t2').click()
+  assert.match(w.$('#tab-state').textContent, /Reconnecting/)
+  item('t3').click()
+  assert.match(w.$('#tab-state').textContent, /ended/i)
+  assert.doesNotMatch(w.$('#tab-state').textContent, /Reconnecting/)
+})

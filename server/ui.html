@@ -93,6 +93,9 @@
   th, td { border: 1px solid var(--line); padding: 3px 8px; }
   #banner { display: none; padding: 6px 12px; background: #3d2a17; color: var(--warn); font-size: 13px; }
   #banner.show { display: block; }
+  #tab-state { padding: 6px 12px; background: var(--panel); color: var(--warn); font-size: 13px; border-bottom: 1px solid var(--line); }
+  #tab-state:empty { display: none; }
+  [role="tab"] .state { font-size: 11px; color: var(--warn); }
   #profile-editor { padding: 4px 12px; overflow-y: auto; }
   #profile-editor summary { cursor: pointer; }
   #profile-form { display: grid; gap: 6px; padding: 8px 0; }
@@ -146,6 +149,7 @@
   </form>
 </details>
 <div id="banner" role="status"></div>
+<div id="tab-state" role="status"></div>
 <main id="log"></main>
 <footer>
   <div class="chips">
@@ -183,6 +187,9 @@ const post = (path, body, to = tab) => fetch(path === '/profiles' || path === '/
 // ---- every string the window shows (SPEC: Window; English only in v1)
 const STR = {
   spaces: 'Spaces', sessionTabs: 'Session tabs',
+  reconnecting: 'Reconnecting', ended: 'Ended',
+  reconnectingNote: 'Reconnecting to its terminal… Automatic work is paused.',
+  endedNote: 'This session ended. Its timeline stays readable until you dismiss it.',
   profiles: 'Engine profiles', profile: 'Profile', newProfile: 'New profile', preset: 'Preset', custom: 'Custom',
   profileName: 'Name', baseUrl: 'Base URL', model: 'Model ID', key: 'API key (optional)', storedKey: 'Key saved for this URL',
   geminiWarning: 'Use a billed Gemini key for private code. Google may use content sent with a free-tier key for training.',
@@ -730,11 +737,16 @@ function showTitle() {
 function renderNav(focus) {
   const within = ['spaces', 'tabs'].find(id => $(id).contains(document.activeElement))
   const current = models.has(tab) ? spaceKey(models.get(tab).entry) : undefined
-  const item = (attrs, isSelected, name) =>
-    `<button type="button" role="tab" ${attrs} aria-selected="${isSelected}" tabindex="${isSelected ? 0 : -1}" title="${esc(name)}">${esc(name)}</button>`
+  // A tab that is not live says so in words: Reconnecting (it may come back) or Ended (it will not).
+  const item = (attrs, isSelected, name, state) => {
+    const note = state === 'reconnecting' || state === 'ended' ? STR[state] : ''
+    return `<button type="button" role="tab" ${attrs} aria-selected="${isSelected}" tabindex="${isSelected ? 0 : -1}" title="${esc(note ? `${name} (${note})` : name)}">${esc(name)}${note ? ` <span class="state">(${note})</span>` : ''}</button>`
+  }
   $('spaces').innerHTML = spaceKeys(order).map((key, i) => item(`id="space-${i}" data-space="${esc(key)}"`, key === current, spaceName(inSpace(order, key)[0]))).join('')
-  $('tabs').innerHTML = (current === undefined ? [] : inSpace(order, current)).map(e => item(`id="tab-${esc(e.tab)}" data-tab="${esc(e.tab)}"`, e.tab === tab, tabName(e))).join('')
+  $('tabs').innerHTML = (current === undefined ? [] : inSpace(order, current)).map(e => item(`id="tab-${esc(e.tab)}" data-tab="${esc(e.tab)}" data-state="${esc(e.state ?? 'live')}"`, e.tab === tab, tabName(e), e.state)).join('')
   $('session').setAttribute('aria-labelledby', `tab-${tab}`)
+  const state = models.get(tab)?.entry.state
+  $('tab-state').textContent = state === 'reconnecting' ? STR.reconnectingNote : state === 'ended' ? STR.endedNote : ''
   const into = focus ?? within
   if (into) $(into).querySelector('[aria-selected="true"]')?.focus()
   $('tabs').querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', container: 'nearest' })
