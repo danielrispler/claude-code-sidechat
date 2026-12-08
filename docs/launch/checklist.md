@@ -12,7 +12,7 @@ Translated README paths (written by a sibling ticket, linked here by the spec's 
 
 | Community | Link | Rules summary | Draft | Earliest date | Posted link |
 | --- | --- | --- | --- | --- | --- |
-| GitHub description and topics | repo settings | Description in English then Chinese (200 of 350 characters); 18 ASCII topics (limit 20) | [github-metadata.md](github-metadata.md) | after READMEs merged | |
+| GitHub description and topics | repo settings | Description in English then Chinese (241 of 350 characters); 18 ASCII topics (limit 20) | [github-metadata.md](github-metadata.md) | after READMEs merged | |
 | Anthropic directory | https://claude.ai/directory/manage | Paid claude.ai plan; portal fields read from the docs; README "What Sidechat runs, sends and stores" is the disclosure; a manual-review hold is expected (lockfile install, Node scripts) | [anthropic-directory.md](anthropic-directory.md) | after READMEs merged | |
 | awesome-claude-code, Mods | https://github.com/hesreallyhim/awesome-claude-code/issues/new/choose | Web issue form only, human-filed; 14 days or 100 stars; one at a time; description 10 to 500 characters, not a sales pitch | [awesome-claude-code.md](awesome-claude-code.md) | **2026-12-18** | |
 | V2EX 分享创造 | https://www.v2ex.com/go/create | Rules https://www.v2ex.com/about : link not full repost, original, no AI-generated text | [zh/v2ex.md](zh/v2ex.md) | after READMEs merged | |

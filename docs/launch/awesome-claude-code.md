@@ -17,8 +17,8 @@ You must file it yourself in the browser. Rules, read from https://github.com/he
 - **Author Link:** https://github.com/danielrispler
 - **Description:**
 
-> A Claude Code mod that opens a browser side window beside a live session. It mirrors each turn in the reader's own language, with right-to-left rendering, and answers follow-up questions without adding to the main session's context. Engines are Apple on-device translation, Claude, or OpenAI-compatible APIs and CLIs the user chooses.
+> A Claude Code mod that opens a browser window beside a live session. It mirrors each turn in the reader's own language, rendering right-to-left scripts correctly, and answers follow-up questions without adding to the main session's context. Translation runs on Apple's on-device translator, Claude or an OpenAI-compatible API, and questions can also go to a CLI the user already has.
 
-(About 330 characters.)
+(About 380 characters.)
 
 - **Checklist:** the form's checkboxes are your own confirmations: tick them only after you have looked through the repository and the existing Mods entries for overlap (the nearest are translation-related entries; check them), and read CONTRIBUTING.md. Leave the final optional box unchecked, as its own label instructs.
