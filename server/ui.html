@@ -832,9 +832,10 @@ function markNav() {
   for (const el of $('spaces').children) draw(el, inSpace(order, el.dataset.space))
   for (const el of $('tabs').children) draw(el, order.filter(e => e.tab === el.dataset.tab))
 }
-// A tab's question cards still waiting for their answer in the terminal.
+// A tab's question cards still waiting for their answer in the terminal. An
+// ended tab has nobody left to answer them: its cards stay readable, uncounted.
 function waiting(m) {
-  if (!m) return 0
+  if (!m || m.entry.state === 'ended') return 0
   const blocks = [...m.view.blocks.values()]
   const answered = new Set(blocks.filter(b => b.kind === 'tool-result').map(b => b.toolUseId))
   return blocks.filter(b => b.kind === 'ask' && !answered.has(b.toolUseId)).length

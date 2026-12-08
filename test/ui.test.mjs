@@ -885,3 +885,15 @@ test('the final shutdown event keeps the displayed timeline readable but read-on
   assert.match(w.$('#banner').textContent, /stopped/i, 'a switch keeps saying so')
   assert.equal(w.sources.length, 1)
 })
+
+test('a tab that ends drops its question marker, on the tab and its space, while it stays readable with its unread marker', () => {
+  const tabs = [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'live')]
+  const w = openSpaces({ tabs })
+  w.emit('block', live('ask', { toolUseId: 'u1', questions: QUESTIONS }), 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
+  w.emit('tabs', [tabs[0], { ...tabs[1], state: 'ended' }])
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 (Ended) new'], 'nobody is left to answer it')
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new'])
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.match(w.$('#log').textContent, /AskUserQuestion/, 'the card itself stays readable')
+})
