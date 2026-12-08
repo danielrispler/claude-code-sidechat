@@ -304,3 +304,22 @@ test('after a gap, missed keyed blocks replay in order as earlier originals befo
     } finally { await w.close() }
   } finally { t.cleanup(); api.close() }
 })
+
+test('only live blocks reach the window as new activity: the opening load and a replay after a gap do not', async () => {
+  const t = terminals(FAST)
+  try {
+    const a = await t.start({}, ['--session', 'session-a', '--cwd', t.tmp])
+    const { tab } = a.result
+    const w = await openWindow(a.result.url, await cookieOf(a))
+    try {
+      const block = (n, kind, uuid, text) => ({ kind, uuid, index: 0, text, n })
+      const mirror = body => modPost(a, '/mirror', { session: 'session-a', ...body })
+      assert.equal((await mirror({ isOpening: true, blocks: [block(1, 'prompt', 'p1', 'first')] })).status, 204)
+      assert.equal((await mirror({ blocks: [block(2, 'reply', 'r1', 'live one')] })).status, 204)
+      assert.equal((await mirror({ replayThrough: 3, blocks: [block(3, 'reply', 'r2', 'missed'), block(4, 'reply', 'r3', 'live again')] })).status, 204)
+      const isNew = uuid => w.tab(tab).find(f => f.event === 'block' && f.data.uuid === uuid)?.data.isNew
+      assert.ok(await waitFor(() => w.tab(tab).some(f => f.event === 'block' && f.data.uuid === 'r3')), w.raw())
+      assert.deepEqual(['p1', 'r1', 'r2', 'r3'].map(isNew), [false, true, false, true])
+    } finally { await w.close() }
+  } finally { t.cleanup() }
+})
