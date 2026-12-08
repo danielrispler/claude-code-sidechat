@@ -9,6 +9,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { controlEndpoint, privacyProblem } from './platform.mjs'
 
 // 2: the attach carries the session, and `attached` the window address and the attachment's credential.
@@ -16,7 +17,7 @@ import { controlEndpoint, privacyProblem } from './platform.mjs'
 //    and the terminal's helper environment (`env`) in the attach.
 export const PROTOCOL = 3
 const MAX_LINE = 96 * 1024 // an attach carries a PATH, up to 32,767 characters on Windows
-const HANDSHAKE_MS = 2000
+export const HANDSHAKE_MS = 2000
 const LOCK_WAIT_MS = 5000
 const LOCK_STALE_MS = 10_000 // a holder needs well under this: one bind and one identity check
 const READY_MS = 5000
@@ -45,7 +46,6 @@ export const paths = (folder, { platform = process.platform } = {}) => {
   }
 }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms))
 const alive = pid => { try { process.kill(pid, 0); return true } catch (err) { return err.code === 'EPERM' } }
 export const hmac = (secret, ...parts) => createHmac('sha256', secret).update(parts.join('\n')).digest('hex')
 export const sameProof = (given, expected) =>
@@ -176,7 +176,7 @@ export function handshake(endpoint, secret, { attach = true, joining = {}, resum
         })
       }
       if (step === 'attach') {
-        if (m?.type === 'gone') return fail('gone', 'sidechat: this terminal\'s window tab has ended; run /sidechat again.')
+        if (m?.type === 'gone') return fail('gone', 'sidechat: this terminal\'s session tab has ended; run /sidechat again.')
         if (m?.type !== 'attached') return fail('foreign', foreign(endpoint))
         clearTimeout(timer)
         step = 'done'
@@ -201,9 +201,8 @@ export async function discover(p, { startCandidate, joining }) {
   const secret = bootstrapSecret(p)
   let candidate
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    try { return { ...await handshake(p.endpoint, secret, { joining }), candidate } } catch (err) {
-      if (err.code === 'foreign' || err.code === 'incompatible') throw err
-    }
+    const running = await attachTo(p, secret, joining)
+    if (running) return { ...running, candidate }
     candidate = await startCandidate()
     const connection = await whenReady(p, secret, candidate, joining)
     if (connection) return { ...connection, candidate }
@@ -212,15 +211,22 @@ export async function discover(p, { startCandidate, joining }) {
   throw new DiscoveryError('unavailable', `sidechat: its background process did not start after ${ATTEMPTS} tries; see ${p.log}.`)
 }
 
+// One attach: { socket, welcome }, or undefined when nobody answered as our
+// daemon yet. A foreign or incompatible peer is final, so it is thrown.
+async function attachTo(p, secret, joining) {
+  try { return await handshake(p.endpoint, secret, { joining }) } catch (err) {
+    if (err.code === 'foreign' || err.code === 'incompatible') throw err
+  }
+}
+
 // Polls for the elected daemon, ours or a rival's; undefined once the
 // candidate has exited with nobody answering, or the wait is over.
 async function whenReady(p, secret, candidate, joining) {
   const end = Date.now() + READY_MS
   while (Date.now() < end) {
     const exited = candidate.exited()
-    try { return await handshake(p.endpoint, secret, { joining }) } catch (err) {
-      if (err.code === 'foreign' || err.code === 'incompatible') throw err
-    }
+    const connection = await attachTo(p, secret, joining)
+    if (connection) return connection
     if (exited) return undefined
     await sleep(50)
   }

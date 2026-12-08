@@ -41,11 +41,11 @@ test('two missed heartbeats mark Reconnecting; 30 further seconds without recove
 
 test('a heartbeat renews the lease, even when no other traffic comes, and brings a Reconnecting one back', () => {
   const { leases, changes, pass } = fixture()
-  const epoch = leases.open('a')
-  for (let i = 0; i < 20; i++) { pass(HEARTBEAT); leases.heard('a', epoch) }
+  const connection = leases.open('a')
+  for (let i = 0; i < 20; i++) { pass(HEARTBEAT); leases.heard('a', connection) }
   assert.deepEqual(changes, [])
   pass(3 * HEARTBEAT)
-  leases.heard('a', epoch)
+  leases.heard('a', connection)
   assert.deepEqual(changes, [['a', 'reconnecting'], ['a', 'live']])
   pass(GRACE)
   assert.deepEqual(changes.at(-1), ['a', 'reconnecting'], 'a fresh lease, missed again')
@@ -87,8 +87,8 @@ test('a delayed disconnect or heartbeat from a replaced connection can neither e
 
 test('a confirmed end bypasses the grace, once', () => {
   const { leases, changes, pass } = fixture()
-  const epoch = leases.open('a')
-  leases.broke('a', epoch)
+  const connection = leases.open('a')
+  leases.broke('a', connection)
   assert.equal(leases.end('a'), true)
   assert.equal(leases.end('a'), false)
   pass(GRACE * 2)
