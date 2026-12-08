@@ -145,8 +145,15 @@ export async function openWindow(url, cookie) {
   void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
   const frames = () => text.split('\n\n').slice(0, -1).filter(f => f.startsWith('event:')).map(f => ({ event: f.match(/^event: (.*)/)[1], data: JSON.parse(f.match(/\ndata: (.*)/)[1]) }))
   const tab = id => frames().filter(f => f.data?.tab === id).map(f => ({ event: f.event, data: f.data.data }))
+  // What the window reports, as ui.html does on each change: the tab it shows and whether the page is visible.
+  let n = 0
+  const view = async (shows, visible = true) => {
+    await waitFor(() => frames().some(f => f.event === 'hello'))
+    const stream = frames().find(f => f.event === 'hello')?.data.stream
+    return fetch(`${url}/view`, { method: 'POST', headers: { cookie, origin: url }, body: JSON.stringify({ stream, tab: shows, visible, n: ++n }) })
+  }
   return {
-    frames, tab, raw: () => text,
+    frames, tab, view, raw: () => text,
     tabs: () => frames().filter(f => f.event === 'tabs').map(f => f.data),
     snapshot: id => tab(id).filter(f => f.event === 'snapshot').at(-1)?.data,
     close: () => reader.cancel(),

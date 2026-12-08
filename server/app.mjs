@@ -47,7 +47,7 @@ const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n
 
 const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/boundary', '/model-result', '/reset', '/commands'])
 const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/new-chat', '/dismiss'])
-const userPosts = new Set(['/profiles', '/models'])
+const userPosts = new Set(['/profiles', '/models', '/view'])
 
 // Resolves { url, attach, setLive, detach, close } once it listens. `startHelper`
 // spawns a child the daemon owns; `onEnd(tab, why)` is told when a terminal
@@ -61,16 +61,35 @@ export async function startApp({ startHelper, onEnd }) {
   const user = createUserScope({ store, stored: store.settings(), log })
   const apple = createApple({ start: startHelper, log })
 
-  const clients = new Set()
-  // tab id -> { tab, token, attachment, outbox, seq, poll, isLive, isEnded }. An
-  // ended tab stays, read-only, until it is dismissed or the daemon exits.
+  // Each open window stream, with what that window last said it shows: the
+  // selected `tab` and whether the page is `visible` (`n` orders its reports).
+  // Until it says, it shows nothing.
+  const clients = new Map() // res -> { stream, tab, visible, n }
+  // tab id -> { tab, token, attachment, outbox, seq, poll, isLive, isWatched, isEnded }.
+  // An ended tab stays, read-only and never watched, until it is dismissed or the daemon exits.
   const tabs = new Map()
   const byToken = new Map()
 
   const broadcast = text => {
-    for (const res of clients) {
-      if (res.destroyed) clients.delete(res)
+    let isPruned = false
+    for (const res of clients.keys()) {
+      if (res.destroyed) { clients.delete(res); isPruned = true }
       else res.write(text)
+    }
+    if (isPruned) rewatch()
+  }
+
+  // ---- watching: auto-mirror only in the selected visible tab --------------
+  // A tab is watched while it is live and some window shows it selected and
+  // visible; losing keyboard focus is not reported, so it changes nothing. A
+  // tab that stops being watched (switch, hide, close, stream loss,
+  // Reconnecting, Ended) pauses: its queued automatic calls never go out.
+  const isWatched = entry => entry.isLive && !entry.isEnded && [...clients].some(([res, v]) => !res.destroyed && v.visible && v.tab === entry.tab)
+  function rewatch() {
+    for (const entry of tabs.values()) {
+      const now = isWatched(entry)
+      if (entry.isWatched && !now) entry.attachment.pause()
+      entry.isWatched = now
     }
   }
   // Each tab with its space ({ id, label }) and session label, once its directory is looked up.
@@ -115,13 +134,13 @@ export async function startApp({ startHelper, onEnd }) {
 
   // ---- attachments ---------------------------------------------------------
   function attach({ session, cwd }) {
-    const entry = { tab: randomBytes(16).toString('hex'), token: randomBytes(32).toString('hex'), outbox: [], seq: 0, poll: undefined, isLive: true }
+    const entry = { tab: randomBytes(16).toString('hex'), token: randomBytes(32).toString('hex'), outbox: [], seq: 0, poll: undefined, isLive: true, isWatched: false }
     entry.attachment = createAttachment({
       // The saved defaults as they are now: each join snapshots them.
       user, session, cwd, defaults: store.settings(), dir,
       send: (event, data) => broadcast(frame(event, { tab: entry.tab, data })),
       // A Reconnecting attachment starts no automatic work.
-      isWatched: () => clients.size > 0 && entry.isLive,
+      isWatched: () => isWatched(entry),
       deliver: command => {
         entry.outbox.push({ seq: ++entry.seq, command })
         if (entry.isLive) answerPoll(entry)
@@ -148,6 +167,7 @@ export async function startApp({ startHelper, onEnd }) {
     const entry = tabs.get(tab)
     if (!entry || entry.isLive === isLive) return
     entry.isLive = isLive
+    rewatch()
     broadcast(frame('tabs', tabList()))
     if (isLive && entry.outbox.length) answerPoll(entry)
   }
@@ -159,6 +179,7 @@ export async function startApp({ startHelper, onEnd }) {
     const entry = tabs.get(tab)
     if (!entry || entry.isEnded) return
     entry.isEnded = true
+    rewatch()
     byToken.delete(entry.token)
     if (entry.poll) { clearTimeout(entry.poll.timer); entry.poll.res.writeHead(410).end(); entry.poll = undefined }
     await entry.attachment.close()
@@ -189,7 +210,7 @@ export async function startApp({ startHelper, onEnd }) {
   // selected in it (`select`); the OS focus stays where the developer put it.
   // Launches take turns: one that started a browser holds the next caller
   // until its window connects or the wait runs out.
-  const isOpen = () => [...clients].some(c => !c.destroyed)
+  const isOpen = () => [...clients.keys()].some(c => !c.destroyed)
   let launching // settles when the launched window connects, or the wait is over
   let connected = () => {}
   async function open(entry, base) {
@@ -246,13 +267,16 @@ export async function startApp({ startHelper, onEnd }) {
       if (!hasCookie) return forbidden()
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
       try { user.refresh() } catch { return res.end() }
-      clients.add(res)
+      // The window names this stream when it reports what it shows (POST /view).
+      const stream = randomBytes(16).toString('hex')
+      clients.set(res, { stream, tab: '', visible: false, n: 0 })
+      res.write(frame('hello', { stream }))
       res.write(frame('tabs', tabList()))
       for (const entry of tabs.values()) {
         if (!entry.isEnded) entry.attachment.windowOpened()
         res.write(frame('snapshot', { tab: entry.tab, data: entry.attachment.snapshot() }))
       }
-      req.on('close', () => clients.delete(res))
+      req.on('close', () => { clients.delete(res); rewatch() })
       connected()
       return
     }
@@ -273,13 +297,25 @@ export async function startApp({ startHelper, onEnd }) {
     } else { res.writeHead(404).end(); return }
 
     const body = await readJson(req)
-    if (!modPosts.has(url.pathname)) {
+    // A view report never waits on the config: a hide must always land.
+    if (!modPosts.has(url.pathname) && url.pathname !== '/view') {
       try { user.refresh() } catch { return res.writeHead(503).end() }
     }
     const attachment = entry?.attachment
     let result
     switch (url.pathname) {
       case '/commands': return poll(entry, body, res)
+      // What a window shows: its selected tab and whether the page is visible. A report older than one already taken is ignored.
+      case '/view': {
+        const view = [...clients.values()].find(v => v.stream === body.stream)
+        if (!view || typeof body.stream !== 'string') return res.writeHead(404).end()
+        if (typeof body.tab !== 'string' || typeof body.visible !== 'boolean' || !Number.isSafeInteger(body.n)) return res.writeHead(400).end()
+        if (body.n > view.n) {
+          Object.assign(view, { tab: body.tab, visible: body.visible, n: body.n })
+          rewatch()
+        }
+        return res.writeHead(204).end()
+      }
       case '/profiles': {
         try {
           const status = store.saveProfile(body, user.reserved())
@@ -363,7 +399,7 @@ export async function startApp({ startHelper, onEnd }) {
     // removes the temp folder; the daemon kills the helpers. Settles once each
     // stream has flushed, or after a moment.
     async close() {
-      const flushed = [...clients].filter(res => !res.destroyed).map(res => new Promise(resolve => {
+      const flushed = [...clients.keys()].filter(res => !res.destroyed).map(res => new Promise(resolve => {
         res.on('close', resolve)
         res.end(frame('shutdown', {}), resolve)
       }))
