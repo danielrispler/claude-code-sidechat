@@ -7,10 +7,12 @@ import { Window } from 'happy-dom'
 
 const UI = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
 
-// `tab` is the tab the launch named; `tabs` the first `tabs` list; `browserLanguages` the browser's language list.
-function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }], browserLanguages = ['en-US'] } = {}) {
+// `tab` is the tab the launch named; `tabs` the first `tabs` list; `browserLanguages` the browser's language list;
+// `storage` stands in for the browser's localStorage: a Storage, or a function that throws as a refusing browser does.
+function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }], browserLanguages = ['en-US'], storage } = {}) {
   const window = new Window({ url: 'http://127.0.0.1:1/?code=abc' })
   const { document } = window
+  if (storage) Object.defineProperty(window, 'localStorage', { configurable: true, get: typeof storage === 'function' ? storage : () => storage })
   document.write(UI.replace(/<script\b[^>]*>[\s\S]*<\/script>/, ''))
   // Each post's path, and the tab it named (`?tab=`) in `tabs`.
   const posts = []
@@ -761,6 +763,103 @@ test('the sidebar works from the keyboard: Up and Down move through headings and
   assert.equal(w.session(), 'main', 'and back')
   w.key(w.document.activeElement, 'Home')
   assert.deepEqual([w.session(), w.document.activeElement.textContent], ['feature', 'app (alpha)'])
+})
+
+// The sidebar's edge: a separator named for what it resizes, its width in aria-valuenow.
+const sidebarEdge = ui => {
+  const edge = ui.$('#sidebar [role="separator"]')
+  assert.ok(edge, 'the sidebar has a separator on its edge')
+  const press = (key, init = {}) => edge.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }))
+  return { edge, press, width: () => Number(edge.getAttribute('aria-valuenow')) }
+}
+
+test('the sidebar edge resizes from the keyboard within 180–440px, double-click restores 248px, and a reopened window keeps the width', () => {
+  const ui = openUi()
+  const { edge, press, width } = sidebarEdge(ui)
+  assert.equal(edge.getAttribute('aria-label'), 'Resize sidebar')
+  assert.equal(edge.getAttribute('aria-orientation'), 'vertical')
+  assert.equal(edge.tabIndex, 0, 'the edge is focusable')
+  assert.deepEqual([edge.getAttribute('aria-valuemin'), edge.getAttribute('aria-valuemax'), width()], ['180', '440', 248])
+  press('ArrowRight')
+  assert.equal(width(), 264)
+  press('ArrowRight', { shiftKey: true })
+  assert.equal(width(), 328)
+  press('ArrowLeft')
+  assert.equal(width(), 312)
+  press('End')
+  assert.equal(width(), 440)
+  press('ArrowRight', { shiftKey: true })
+  assert.equal(width(), 440, 'never wider than 440px')
+  press('Home')
+  assert.equal(width(), 180)
+  press('ArrowLeft')
+  assert.equal(width(), 180, 'never narrower than 180px')
+  edge.dispatchEvent(new ui.window.MouseEvent('dblclick', { bubbles: true }))
+  assert.equal(width(), 248)
+  press('ArrowRight')
+
+  const reopened = sidebarEdge(openUi(undefined, { storage: ui.window.localStorage }))
+  assert.equal(reopened.width(), 264, 'this browser remembers the width')
+})
+
+test('dragging the sidebar edge resizes it within its limits, and the width holds once the pointer lets go', () => {
+  const ui = openUi()
+  const { edge, width } = sidebarEdge(ui)
+  const pointer = (type, clientX) => edge.dispatchEvent(new ui.window.PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX }))
+  pointer('pointerdown', 248)
+  pointer('pointermove', 300)
+  assert.equal(width(), 300)
+  pointer('pointermove', 900)
+  assert.equal(width(), 440)
+  pointer('pointermove', 0)
+  assert.equal(width(), 180)
+  pointer('pointermove', 280)
+  pointer('pointerup', 280)
+  pointer('pointermove', 400)
+  assert.equal(width(), 280, 'a move after letting go changes nothing')
+})
+
+test('a browser that refuses storage still renders the window, and the sidebar edge still resizes at the default width', () => {
+  const refuse = () => { throw new DOMException('The operation is insecure.', 'SecurityError') }
+  const ui = openUi(undefined, { tabs: TABS, storage: refuse })
+  const broken = { getItem: refuse, setItem: refuse, removeItem: refuse }
+  for (const w of [ui, openUi(undefined, { tabs: TABS, storage: broken })]) {
+    assert.equal(w.document.title, 'sidechat · app (alpha) · main #1')
+    assert.equal(w.document.querySelectorAll('[role="tablist"] [role="tab"]').length, 5)
+    const { press, width } = sidebarEdge(w)
+    assert.equal(width(), 248)
+    press('ArrowRight')
+    assert.equal(width(), 264)
+  }
+})
+
+test('in a narrow window the sidebar opens as a drawer from the top bar, and closes on Escape, a click outside, or choosing a session', () => {
+  const w = openSpaces()
+  const menu = w.$('header button[aria-label="Show sessions"]')
+  assert.ok(menu, 'the top bar has a named menu button')
+  const drawer = w.document.getElementById(menu.getAttribute('aria-controls'))
+  const isOpen = () => drawer.open && !!drawer.querySelector('[role="tablist"]')
+  assert.equal(drawer?.open, false)
+
+  menu.click()
+  assert.ok(isOpen(), 'the drawer holds the session list')
+  w.more('main #2').click()
+  w.key(w.document.activeElement, 'Escape')
+  assert.ok(isOpen(), 'Escape first closes the ⋯ menu')
+  w.key(w.row('main #1'), 'Escape')
+  assert.equal(drawer.open, false)
+  assert.equal(w.document.querySelectorAll('#sidebar [role="tablist"]').length, 1, 'the list is back in the sidebar')
+
+  menu.click()
+  drawer.dispatchEvent(new w.window.MouseEvent('click', { bubbles: true }))
+  assert.equal(drawer.open, false, 'a click on the backdrop closes it')
+
+  menu.click()
+  drawer.querySelector('[role="tablist"]').dispatchEvent(new w.window.MouseEvent('click', { bubbles: true }))
+  assert.ok(isOpen(), 'a click inside, between rows, leaves it open')
+  w.row('main #2').click()
+  assert.equal(drawer.open, false)
+  assert.deepEqual([w.session(), w.shown()], ['main #2', ['asked in t2']])
 })
 
 test('when the selected tab leaves, its nearest sibling is selected; an emptied space disappears and the nearest space takes over, with no new stream', () => {

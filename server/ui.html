@@ -39,7 +39,7 @@
   #pane { grid-column: 2; container: main / inline-size; }
   #pane, #session { min-inline-size: 0; min-block-size: 0; display: flex; flex-direction: column; }
   #session { flex: 1; }
-  #sidebar { inline-size: var(--side); min-inline-size: 0; background: var(--bg-0); display: flex; flex-direction: column; }
+  #sidebar { position: relative; inline-size: var(--side); min-inline-size: 0; background: var(--bg-0); display: flex; flex-direction: column; }
 
   button, select, textarea, input:not([type="checkbox"]) { font: inherit; color: var(--text); background-color: var(--bg-3);
     border: 0; border-radius: var(--r1); }
@@ -105,6 +105,13 @@
   @media (hover: hover) {
     .entry:not(:hover):not(:focus-within):not(:has([aria-selected="true"])) .more:not([aria-expanded="true"]) { opacity: 0; }
   }
+  /* The edge that resizes the sidebar: a thin hit area over its inline-end border. */
+  #sidebar-edge { position: absolute; inset-block: 0; inset-inline-end: -4px; inline-size: 8px; z-index: 2;
+    cursor: col-resize; touch-action: none; }
+  #sidebar-edge::after { content: ""; position: absolute; inset-block: 0; inset-inline-start: 3px; inline-size: 2px; }
+  #sidebar-edge:hover::after, #sidebar-edge:focus-visible::after, #sidebar-edge.dragging::after { background: var(--accent); }
+  #sidebar-edge:focus-visible { outline: 0; }
+  body:has(#sidebar-edge.dragging) { cursor: col-resize; user-select: none; }
   /* The one ⋯ menu, anchored to the ⋯ button that opened it; centred where anchoring is missing. */
   #row-menu { border: 0; padding: 6px; border-radius: var(--r2); background: var(--bg-2); color: var(--text);
     box-shadow: 0 8px 24px #0008; min-inline-size: 180px; }
@@ -122,6 +129,10 @@
   #session > header { padding: 10px 16px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, auto) auto;
     gap: 6px 10px; align-items: center; font-size: 13px; }
   #title { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #menu-button { display: none; place-items: center; inline-size: 32px; block-size: 32px; padding: 0;
+    background: transparent; color: var(--dim); }
+  #menu-button svg { inline-size: 18px; block-size: 18px; }
+  #menu-button:hover, #menu-button:focus-visible { color: var(--text); }
   #language-other { grid-area: 2 / 2 / auto / -1; justify-self: start; inline-size: 150px; max-inline-size: 100%; }
   #budget { grid-column: 1 / -1; }
   #budget:empty { position: absolute; }
@@ -228,7 +239,28 @@
   .composer-bar { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
   .composer-bar button { min-inline-size: 0; overflow-wrap: anywhere; }
   .composer-hint { margin-inline-end: auto; color: var(--dim); font-size: 11.5px; }
-  @container main (width < 560px) { .composer-hint { display: none; } }
+  #investigate { display: inline-flex; align-items: center; gap: 6px; }
+  #investigate svg { flex: none; inline-size: 16px; block-size: 16px; }
+  /* A narrow main area drops labels before anything wraps: the Enter hint and
+     Investigate's word (its name stays), then the branch in the title. */
+  @container main (width < 560px) {
+    .composer-hint, .label-wide { display: none; }
+    #session > header { padding-inline: 10px; gap: 6px; }
+    .composer-dock { padding-inline: 10px; }
+  }
+  @container main (width < 420px) { #title .branch { display: none; } }
+
+  /* A phone-like window: the sidebar leaves the grid and opens as a drawer from the top bar. */
+  @media (width < 640px) {
+    body > #sidebar { display: none; }
+    #menu-button { display: inline-grid; }
+    #session > header { grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) minmax(0, auto) auto; }
+    #language-other { grid-column: 3 / -1; }
+  }
+  #drawer:modal { margin: 0; padding: 0; border: 0; border-radius: 0; inset-inline-start: 0; inset-inline-end: auto;
+    block-size: 100dvb; max-block-size: none; inline-size: min(300px, 85vi); max-inline-size: none; background: var(--bg-0); }
+  #drawer #sidebar { inline-size: 100%; block-size: 100%; }
+  #drawer #sidebar-edge { display: none; }
 
   #banner { display: none; padding: 6px 12px; background: var(--warn-bg); color: var(--warn); font-size: 13px; }
   #banner.show { display: block; }
@@ -256,10 +288,12 @@
     <button id="new-chat" type="button" role="menuitem" tabindex="-1" data-str="newChat"></button>
     <button id="dismiss" type="button" role="menuitem" tabindex="-1" data-str="dismiss"></button>
   </div>
+  <div id="sidebar-edge" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="sidebar" data-str-label="resizeSidebar"></div>
 </aside>
 <div id="pane">
 <div id="session" role="tabpanel">
 <header>
+  <button id="menu-button" type="button" aria-haspopup="dialog" aria-controls="drawer" data-str-label="showSessions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <strong id="title" dir="ltr">__TITLE__</strong>
   <select id="language" data-str-label="language"></select>
   <input id="language-other" data-str-label="languageOther" data-str-placeholder="languageOther" maxlength="60" hidden>
@@ -306,13 +340,14 @@
     <textarea id="input" rows="2" dir="ltr" data-str-label="question" data-str-placeholder="placeholder" aria-describedby="composer-hint"></textarea>
     <div class="composer-bar">
       <span id="composer-hint" class="composer-hint" data-str="composerHint"></span>
-      <button id="investigate" data-str="investigateAction" data-str-label="investigate"></button>
+      <button id="investigate" data-str-label="investigate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><span class="label-wide" data-str="investigateAction"></span></button>
       <button id="send" data-str="send"></button>
     </div>
   </div>
 </footer>
 </div>
 </div>
+<dialog id="drawer" data-str-label="sessions"></dialog>
 <dialog id="profile-editor" aria-labelledby="profile-title">
   <h1 id="profile-title" data-str="profiles"></h1>
   <form id="profile-form">
@@ -373,6 +408,7 @@ const STR = {
   listModels: 'List models', saveProfile: 'Save profile', saved: 'Profile saved.', modelFallback: 'Type a model ID manually.',
   modelsReady: 'Choose or type a model ID.', failedSave: 'Could not save the profile. Try again.',
   staleProfile: 'This profile changed. Select it again to load its latest values.',
+  resizeSidebar: 'Resize sidebar', showSessions: 'Show sessions',
   language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code', settings: 'Settings',
   style: 'Style', asWritten: 'As written', explainSimply: 'Explain simply',
   mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', smartPaid: 'Smart (uses quota or API credit)', autoPaid: 'Auto-mirror (uses quota or API credit)', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
@@ -665,7 +701,14 @@ $('log').addEventListener('toggle', e => {
   e.target.hasAttribute('open') ? view.open.add(id) : view.open.delete(id)
   drawn.delete(e.target.closest('[data-kind]').id)
 }, true)
-const setTitle = t => { document.title = t; $('title').textContent = t }
+// The title's last part (the branch, or "session") is its own span, so a narrow window can drop it.
+function setTitle(t) {
+  document.title = t
+  const i = t.lastIndexOf(' · ')
+  if (i < 0) { $('title').textContent = t; return }
+  const branch = Object.assign(document.createElement('span'), { className: 'branch', textContent: t.slice(i) })
+  $('title').replaceChildren(t.slice(0, i), branch)
+}
 
 let displayedSmartKey
 let displayedRoute
@@ -1218,9 +1261,10 @@ document.addEventListener('visibilitychange', seen)
 $('sessions').addEventListener('click', e => {
   const b = e.target.closest('[data-more], [data-space], [data-tab]')
   if (!b) return
-  if (b.dataset.more !== undefined) menuFor === b.dataset.more ? closeMenu() : openMenu(b.dataset.more)
-  else if (b.dataset.space !== undefined) selectSpace(b.dataset.space)
+  if (b.dataset.more !== undefined) { menuFor === b.dataset.more ? closeMenu() : openMenu(b.dataset.more); return }
+  if (b.dataset.space !== undefined) selectSpace(b.dataset.space)
   else select(b.dataset.tab)
+  closeDrawer()
 })
 // Up and Down move along the list (selection follows focus), wrapping; Home and End go to its ends.
 $('sessions').addEventListener('keydown', e => {
@@ -1268,6 +1312,81 @@ rowMenu.addEventListener('keydown', e => {
 })
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && menuFor !== undefined) { e.preventDefault(); closeMenu(true) } })
 document.addEventListener('pointerdown', e => { if (menuFor !== undefined && !rowMenu.contains(e.target) && !e.target.closest?.('[data-more]')) closeMenu() })
+
+// ---- a phone-like window: the sidebar opens as a modal drawer from the top
+// bar's menu button, and goes back to the page when it closes (Escape, a
+// click on the backdrop, choosing a session, or the window growing wide).
+const sidebar = $('sidebar')
+const drawer = $('drawer')
+const drawerMedia = document.defaultView.matchMedia?.('(width < 640px)')
+function closeDrawer() {
+  if (drawer.open) drawer.close()
+  if (sidebar.parentElement === drawer) document.body.prepend(sidebar)
+}
+$('menu-button').onclick = () => {
+  if (drawer.open) return
+  drawer.append(sidebar)
+  drawer.showModal()
+  ;(sidebar.querySelector('[aria-selected="true"]') ?? sidebar.querySelector('[role="tab"]'))?.focus()
+}
+drawer.addEventListener('close', closeDrawer)
+drawer.addEventListener('click', e => { if (e.target === drawer) closeDrawer() })
+// An open ⋯ menu takes Escape first.
+drawer.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.defaultPrevented || menuFor !== undefined) return
+  e.preventDefault()
+  closeDrawer()
+})
+drawerMedia?.addEventListener?.('change', e => { if (!e.matches) closeDrawer() })
+
+// ---- the sidebar's width: dragged or keyed on its edge, remembered in this
+// browser. Storage can be refused (a private window): the default width then
+// holds and nothing else changes.
+const SIDEBAR = { min: 180, max: 440, initial: 248, key: 'sidechat.sidebarWidth' }
+const sidebarEdge = $('sidebar-edge')
+sidebarEdge.setAttribute('aria-valuemin', SIDEBAR.min)
+sidebarEdge.setAttribute('aria-valuemax', SIDEBAR.max)
+let sidebarWidth
+function setSidebarWidth(px, isSaved = true) {
+  sidebarWidth = Math.round(Math.min(SIDEBAR.max, Math.max(SIDEBAR.min, px)))
+  document.documentElement.style.setProperty('--side', `${sidebarWidth}px`)
+  sidebarEdge.setAttribute('aria-valuenow', sidebarWidth)
+  if (isSaved) try { document.defaultView.localStorage.setItem(SIDEBAR.key, String(sidebarWidth)) } catch {}
+}
+let storedWidth
+try { storedWidth = parseInt(document.defaultView.localStorage.getItem(SIDEBAR.key), 10) } catch {}
+setSidebarWidth(Number.isFinite(storedWidth) ? storedWidth : SIDEBAR.initial, false)
+// "Wider" is toward the inline end, so a right-to-left page drags and keys the other way.
+const edgeSign = () => (document.defaultView.getComputedStyle(sidebarEdge).direction === 'rtl' ? -1 : 1)
+sidebarEdge.addEventListener('keydown', e => {
+  const step = (e.shiftKey ? 64 : 16) * edgeSign()
+  const to = { ArrowRight: sidebarWidth + step, ArrowLeft: sidebarWidth - step, Home: SIDEBAR.min, End: SIDEBAR.max }[e.key]
+  if (to === undefined) return
+  e.preventDefault()
+  setSidebarWidth(to)
+})
+sidebarEdge.addEventListener('dblclick', () => setSidebarWidth(SIDEBAR.initial))
+// The edge captures the pointer, so a drag keeps going over the timeline or outside the window.
+sidebarEdge.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return
+  e.preventDefault()
+  try { sidebarEdge.setPointerCapture(e.pointerId) } catch {}
+  const start = e.clientX
+  const from = sidebarWidth
+  const sign = edgeSign()
+  const move = ev => setSidebarWidth(from + (ev.clientX - start) * sign, false)
+  const end = () => {
+    sidebarEdge.removeEventListener('pointermove', move)
+    sidebarEdge.removeEventListener('pointerup', end)
+    sidebarEdge.removeEventListener('pointercancel', end)
+    sidebarEdge.classList.remove('dragging')
+    setSidebarWidth(sidebarWidth)
+  }
+  sidebarEdge.classList.add('dragging')
+  sidebarEdge.addEventListener('pointermove', move)
+  sidebarEdge.addEventListener('pointerup', end)
+  sidebarEdge.addEventListener('pointercancel', end)
+})
 
 // One stream carries every tab: `tabs` lists them, `select` is a terminal's
 // /sidechat selecting its tab, and each other event is { tab, data } for one
