@@ -156,6 +156,25 @@ test('browser writes name their tab and keep the cookie, Host and origin checks;
   } finally { t.cleanup() }
 })
 
+test("a target language chosen in one terminal's tab shows as chosen in another terminal's tab joined before it", async () => {
+  const t = terminals()
+  try {
+    const [a, b] = await joinTwo(t)
+    const cookie = await cookieOf(a)
+    const before = await openWindow(a.result.url, cookie)
+    try {
+      assert.ok(await waitFor(() => before.snapshot(b.result.tab)))
+      assert.equal(before.snapshot(b.result.tab).languageChosen, false)
+    } finally { await before.close() }
+    assert.equal((await browserPost(a, cookie, '/settings', a.result.tab, { language: 'zh' })).status, 204)
+    const after = await openWindow(a.result.url, cookie)
+    try {
+      assert.ok(await waitFor(() => after.snapshot(b.result.tab)))
+      assert.equal(after.snapshot(b.result.tab).languageChosen, true)
+    } finally { await after.close() }
+  } finally { t.cleanup() }
+})
+
 test("the bridge's command poll is held for a bounded time, sends a command again until acknowledged, and only to its own credential", async () => {
   const t = terminals()
   let socket
