@@ -181,3 +181,28 @@ test('dismissing the last live tab stops the daemon, while its terminal keeps ru
     } finally { await w.close() }
   } finally { t.cleanup() }
 })
+
+test('a terminal joining again after its tab was dismissed gets a new tab with a fresh Ask thread and the normal opening Mirror', async () => {
+  const t = terminals()
+  try {
+    const [a, b] = await joinTwo(t)
+    const cookie = await cookieOf(b)
+    const w = await openWindow(b.result.url, cookie)
+    try {
+      assert.equal((await browserPost(a, cookie, '/ask', a.result.tab, { question: 'first question', engine: { id: 'claude-haiku' } })).status, 204)
+      assert.ok(await waitFor(() => answers(w, a.result.tab).length === 1))
+      assert.equal((await browserPost(b, cookie, '/dismiss', a.result.tab, {})).status, 204)
+      assert.ok(await waitFor(() => w.tabs().at(-1).length === 1))
+      // The same terminal's next /sidechat: a new bridge, and the mod's opening load.
+      const again = await t.start({}, ['--session', 'session-a', '--cwd', folder()])
+      assert.equal(again.result?.type, 'attached', JSON.stringify(again.lines))
+      assert.notEqual(again.result.tab, a.result.tab, 'a new tab')
+      assert.equal((await modPost(again, '/mirror', { session: 'session-a', blocks: [prompt('pa', 'GOAL-A')], isOpening: true })).status, 204)
+      assert.ok(await waitFor(() => w.snapshot(again.result.tab)), w.raw())
+      assert.deepEqual(w.snapshot(again.result.tab).chat, [], 'a fresh Ask thread')
+      assert.ok(await waitFor(() => w.tab(again.result.tab).some(f => f.event === 'block' && f.data.text === 'GOAL-A')), w.raw())
+      const block = w.tab(again.result.tab).find(f => f.event === 'block' && f.data.text === 'GOAL-A').data
+      assert.equal(block.isEarlier, true, 'opening history, translatable by hand')
+    } finally { await w.close() }
+  } finally { t.cleanup() }
+})

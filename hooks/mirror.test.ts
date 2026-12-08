@@ -173,3 +173,55 @@ test('when the bridge reconnects, rows whose push failed are replayed at once', 
   expect(pushes(fake).at(-1)).toEqual([[['r1', 1]], 1])
   fake.release()
 })
+
+// A live tab dismissed in the window: the daemon tells the bridge `ended` and
+// it exits, while the terminal goes on. Only a bare /sidechat joins again, as
+// a fresh attachment with the normal opening load.
+test('after a dismissal, nothing is pushed until a bare /sidechat joins again with a fresh bridge and the normal opening load', async ($, on) => {
+  const posts: { path: string; token: string; body: any }[] = []
+  let spawns = 0
+  let dismiss = () => {}
+  const dismissed = new Promise<void>(r => { dismiss = r })
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('env.get', () => ({ value: undefined })) // no daemon probe
+  on('session.id', () => ({ value: 's1' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.messages', () => ({ value: [] }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('process.spawn', async function* () {
+    const n = ++spawns
+    yield { stream: 'stdout' as const, text: `{"type":"attached","role":"joined","pid":1,"generation":"g1","url":"http://127.0.0.1:1","tab":"t${n}","token":"token-${n}"}\n` }
+    if (n === 1) {
+      await dismissed
+      yield { stream: 'stdout' as const, text: '{"type":"ended"}\n' }
+      return { value: { code: 0, signal: null } }
+    }
+    await new Promise<never>(() => {})
+  })
+  on('http.fetch', (_, e) => {
+    const headers = (e.init?.headers ?? {}) as Record<string, string>
+    posts.push({ path: new URL(e.url).pathname, token: headers['x-sidechat-token'] ?? '', body: JSON.parse(String(e.init?.body ?? '{}')) })
+    return { value: { status: 204, ok: true, headers: {}, text: '' } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await append($, 'p1', 'prompt', 'user', [{ type: 'text', text: 'first' }])
+  await open($)
+  dismiss()
+  await new Promise<void>(r => setTimeout(r, 50))
+  const before = posts.length
+  await append($, 'r1', 'response', 'assistant', [{ type: 'text', text: 'while dismissed' }])
+  await new Promise<void>(r => setTimeout(r, 50))
+  expect(posts.slice(before)).toEqual([])
+
+  await open($)
+  expect(spawns).toBe(2)
+  const mirrors = posts.filter(p => p.path === '/mirror')
+  expect(mirrors.map(p => [p.token, p.body.isOpening ?? false, p.body.blocks.map((b: Pushed) => b.uuid)])).toEqual([
+    ['token-1', true, ['p1']],
+    ['token-2', true, ['p1', 'r1']],
+  ])
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 's1' } as never)
+  expect(posts.filter(p => p.path === '/end').map(p => p.token)).toEqual(['token-2'])
+})
