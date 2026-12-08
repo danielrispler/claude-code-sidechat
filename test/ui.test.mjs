@@ -163,6 +163,25 @@ test('for an unrecognized language the input keeps the direction of the last tex
   assert.equal(ui.$('#input').getAttribute('dir'), 'rtl')
 })
 
+test('a draft follows its first strong character and clearing it restores the target direction', () => {
+  const ui = openUi({ settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' } })
+  const input = ui.$('#input')
+  const type = value => {
+    input.value = value
+    input.dispatchEvent(new ui.window.Event('input', { bubbles: true }))
+  }
+
+  assert.equal(input.dir, 'rtl')
+  type('… ١٢٣ What changed? שלום')
+  assert.equal(input.dir, 'ltr')
+  type('… שלום What changed?')
+  assert.equal(input.dir, 'rtl')
+  type('What changed?')
+  assert.equal(input.dir, 'ltr')
+  type('')
+  assert.equal(input.dir, 'rtl')
+})
+
 test('a new unrecognized language drops the old direction, and another setting leaves a half-typed language alone', () => {
   const ui = openUi({ settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' } })
   ui.emit('settings', { settings: { language: 'zh-TW', style: 'as-written' }, target: { name: 'zh-TW' } })
@@ -473,6 +492,23 @@ test('a Claude budget denial switches Ask, while Smart opens setup when only a C
   ui.$('#m-b .error button').click()
   assert.ok(ui.$('#profile-editor').open)
   assert.equal(ui.posts.length, 1)
+})
+
+test('Enter sends an Ask unless Shift is held or an input method is composing', () => {
+  const ui = openUi()
+  const input = ui.$('#input')
+  input.value = 'What changed?'
+  const pressEnter = options => input.dispatchEvent(new ui.window.KeyboardEvent('keydown', {
+    key: 'Enter', bubbles: true, cancelable: true, ...options,
+  }))
+
+  assert.equal(pressEnter({ shiftKey: true }), true, 'Shift+Enter allows a newline')
+  pressEnter({ isComposing: true })
+  pressEnter({ keyCode: 229 })
+  assert.deepEqual(ui.posts, [])
+
+  assert.equal(pressEnter({}), false, 'Enter prevents a newline when sending')
+  assert.deepEqual(ui.posts, [['/ask', { question: 'What changed?', scope: 'last', engine: {} }]])
 })
 
 test('Investigate asks for confirmation and safely renders file activity', async () => {
