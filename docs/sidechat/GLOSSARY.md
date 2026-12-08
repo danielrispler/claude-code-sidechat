@@ -19,3 +19,11 @@
 **Space**: one local repository copy including its linked worktrees, or one non-Git starting folder.
 
 **Session tab**: one main session's Mirror and Ask thread, shown in its space.
+
+**Daemon**: the one background Sidechat process per OS user. It serves the window and holds every session tab, and exits once the last attachment ends.
+
+**Bridge**: the small process each opted-in terminal starts. It attaches to the daemon, starting one if none answers, and relays that terminal's commands.
+
+**Attachment**: one terminal's place in the daemon, held through its bridge: its credential, its lease and its session tab. It outlives changes of branch, folder and Claude session ID.
+
+**Reconnecting / Ended**: a session tab that is not live. Reconnecting: its bridge lost the daemon and has a short grace to come back; automatic work pauses. Ended: its terminal exited or the grace ran out; its timeline stays readable until dismissed.
