@@ -38,6 +38,9 @@ const clip = (s: string) =>
 const shown = (text: string) => ({ text, isTextDisplayOnly: true as const })
 
 let server: Server | undefined // the window's address and this attachment's credential
+// The last attachment's, kept after its bridge stops: Claude Code's /exit stops
+// the bridge before the session end, which still ends the attachment with it.
+let lastServer: Server | undefined
 
 // The mirror buffer, for the session `bufferSession`; `seen` holds every main
 // row's uuid since the mod loaded, kept or not, to find where the buffer begins.
@@ -51,11 +54,11 @@ let mirrorQueue: Promise<void> = Promise.resolve()
 // Live pushes wait for the opening load, so no block reaches the server ahead of earlier ones.
 let isMirrorLoaded = false
 
-async function post($: EngineInterface, path: string, body: unknown) {
-  if (!server) return
-  return $.http.fetch(`${server.url}${path}`, {
+async function post($: EngineInterface, path: string, body: unknown, to = server) {
+  if (!to) return
+  return $.http.fetch(`${to.url}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-sidechat-token': server.token },
+    headers: { 'content-type': 'application/json', 'x-sidechat-token': to.token },
     body: JSON.stringify(body),
   })
 }
@@ -232,7 +235,7 @@ function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
             buffer = buffer.slice(nl + 1)
             let m: BridgeLine
             try { m = JSON.parse(line) } catch { continue }
-            if (m.type === 'attached' && m.url && m.token) server = { url: m.url, token: m.token }
+            if (m.type === 'attached' && m.url && m.token) server = lastServer = { url: m.url, token: m.token }
             if (m.type === 'attached' || m.type === 'failed') resolve(m)
             if (m.type === 'daemon-lost') observed.push('the daemon went away')
             if (m.type === 'reconnected') replayMissed($)
@@ -335,7 +338,7 @@ export const register: Register = on => {
     await observe($, `session.end ${e.reason}: ending ${e.sessionId}`)
     // Any end but a /clear or an in-place resume ends this terminal's attachment at once.
     if (e.reason !== 'clear' && e.reason !== 'resume') {
-      await post($, '/end', {}).catch(() => undefined)
+      await post($, '/end', {}, server ?? lastServer).catch(() => undefined)
       return next(e)
     }
     // The process goes on under a new session id: the attachment stays, and the

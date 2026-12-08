@@ -2,7 +2,7 @@
 // parent (test/parent.mjs, standing in for Claude Code) running the production
 // bridge, which discovers or starts the daemon. Every client of one runtime
 // folder shares the same recorded browser launcher.
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -73,6 +73,24 @@ export function killRunning(pid) {
   if (!pid || !isAlive(pid)) return
   try { process.kill(pid, 'SIGKILL') } catch {}
   exited.add(pid)
+}
+
+// Every process descended from `root` by parent pid: what a process-tree kill
+// reaches, as Claude Code's /exit does to its own children. Windows keeps an
+// exited parent's pid as the parent of its children, so a pid seen twice is skipped.
+export function descendants(root) {
+  const rows = process.platform === 'win32'
+    ? execFileSync('powershell.exe', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'], { encoding: 'utf8', windowsHide: true })
+    : execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' })
+  const children = new Map()
+  for (const line of rows.split('\n')) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number)
+    if (pid && pid !== ppid) children.set(ppid, [...(children.get(ppid) ?? []), pid])
+  }
+  const found = new Set()
+  const walk = pid => { for (const c of children.get(pid) ?? []) if (!found.has(c) && c !== root) { found.add(c); walk(c) } }
+  walk(root)
+  return [...found]
 }
 
 // Resolves once the bridge reports `attached` or `failed`, or its parent exits.

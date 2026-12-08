@@ -75,6 +75,38 @@ test('a command sent again runs one model call, and ending the session ends the 
   expect(posted).toContain('/end')
 })
 
+// Claude Code's /exit stops the bridge before the session end runs (#49's macOS
+// probe); on Windows that stop is a kill no handler sees, so the mod's end is
+// the terminal's only confirmed end there.
+test('ending the session ends the attachment even when its bridge already stopped', async ($, on) => {
+  const posted: string[] = []
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('env.get', () => ({ value: undefined })) // no daemon probe
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('session.messages', () => ({ value: [] }))
+  on('clock.sleep', () => new Promise(() => undefined))
+  on('http.fetch', (_, e) => {
+    posted.push(new URL(e.url).pathname)
+    return { value: { status: 204, ok: true, headers: {}, text: '' } }
+  })
+  let stop = () => {}
+  const stopped = new Promise<void>(r => { stop = r })
+  on('process.spawn', async function* () {
+    yield { stream: 'stdout', text: '{"type":"attached","role":"started","pid":1,"generation":"g1","url":"http://127.0.0.1:1","tab":"t1","token":"t"}\n' }
+    await stopped
+    return { value: { code: null, signal: 'SIGTERM' } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'sidechat', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+  stop()
+  await new Promise(r => setTimeout(() => r(undefined), 50))
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 'test-session' } as never)
+  expect(posted).toContain('/end')
+})
+
 const usage = { input_tokens: 1599999, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
 for (const failure of [{ reason: 'nothing-to-fork' }, { reason: 'empty-reply', usage }] as const) {
   test(`a failed fork forwards ${failure.reason} and any reported usage`, async ($, on) => {

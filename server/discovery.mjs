@@ -9,7 +9,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { join } from 'node:path'
-import { controlEndpoint, killTree, privacyProblem } from './platform.mjs'
+import { controlEndpoint, privacyProblem } from './platform.mjs'
 
 // 2: the attach carries the session, and `attached` the window address and the attachment's credential.
 // 3: heartbeats, the terminal's `end`, and resuming an attachment (`resume`, answered `gone` when it is over).
@@ -193,7 +193,8 @@ const foreign = endpoint =>
 
 // Attaches to the running daemon, or starts candidates until one is elected:
 // at most ATTEMPTS, each waiting at most READY_MS. A candidate that never got
-// ready is killed. `joining` is what the attachment is for ({ session, cwd }).
+// ready is killed. `startCandidate` resolves startDetached's { pid, exited(),
+// kill() }. `joining` is what the attachment is for ({ session, cwd }).
 // Resolves { socket, welcome, candidate? }.
 export async function discover(p, { startCandidate, joining }) {
   const secret = bootstrapSecret(p)
@@ -202,19 +203,12 @@ export async function discover(p, { startCandidate, joining }) {
     try { return { ...await handshake(p.endpoint, secret, { joining }), candidate } } catch (err) {
       if (err.code === 'foreign' || err.code === 'incompatible') throw err
     }
-    candidate = started(startCandidate())
+    candidate = await startCandidate()
     const connection = await whenReady(p, secret, candidate, joining)
     if (connection) return { ...connection, candidate }
-    if (candidate.exit === undefined) await killTree(candidate.child)
+    await candidate.kill()
   }
   throw new DiscoveryError('unavailable', `sidechat: its background process did not start after ${ATTEMPTS} tries; see ${p.log}.`)
-}
-
-function started(child) {
-  const candidate = { child, pid: child.pid, exit: undefined }
-  child.on('exit', code => { candidate.exit = code ?? 1 })
-  child.on('error', () => { candidate.exit ??= 1 })
-  return candidate
 }
 
 // Polls for the elected daemon, ours or a rival's; undefined once the
@@ -222,7 +216,7 @@ function started(child) {
 async function whenReady(p, secret, candidate, joining) {
   const end = Date.now() + READY_MS
   while (Date.now() < end) {
-    const exited = candidate.exit !== undefined
+    const exited = candidate.exited()
     try { return await handshake(p.endpoint, secret, { joining }) } catch (err) {
       if (err.code === 'foreign' || err.code === 'incompatible') throw err
     }

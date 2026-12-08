@@ -1,9 +1,9 @@
 // A terminal's bridge to the shared daemon (SPEC #19: Daemon-to-mod channel).
 // The mod spawns it with `--session <id> --cwd <folder>` and reads its stdout.
 // It attaches to the user's daemon, starting a detached candidate when none
-// answers, and holds the attachment until its parent goes: a write to the
-// closed stdout pipe fails, and it tells the daemon the terminal ended and
-// exits. It renews the attachment's lease with a heartbeat on the control
+// answers, and holds the attachment until its parent goes (a write to the
+// closed stdout pipe fails) or it is sent SIGTERM or SIGHUP: then it tells the
+// daemon the terminal ended and exits. It renews the attachment's lease with a heartbeat on the control
 // connection, whatever else is going on, and when that connection breaks it
 // takes the same attachment back while its grace lasts. Meanwhile it
 // long-polls the window server for this attachment's commands (Claude calls)
@@ -35,12 +35,16 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 const leave = type => say({ type }, () => process.exit(0))
 
 let control // the control connection, while attached
-// The parent is gone: a confirmed end, so the daemon need not wait out a grace.
-process.stdout.on('error', () => {
+// The terminal's confirmed end, so the daemon need not wait out a grace: the
+// parent is gone, or ends this bridge (Claude Code's /exit sends SIGTERM
+// before the mod's session end runs), or the terminal hangs up (its window closed).
+const endAttachment = () => {
   if (!control || control.destroyed) process.exit(0)
   control.end(`${JSON.stringify({ type: 'end' })}\n`, () => process.exit(0))
   setTimeout(() => process.exit(0), 1000).unref()
-})
+}
+process.stdout.on('error', endAttachment)
+for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, endAttachment)
 setInterval(() => say({ type: 'ping' }), PING_MS)
 setInterval(() => { if (control && !control.destroyed) sendLine(control, { type: 'heartbeat' }) }, Number(process.env.SIDECHAT_HEARTBEAT_MS) || HEARTBEAT_MS)
 
