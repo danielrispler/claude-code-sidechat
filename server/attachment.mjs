@@ -648,7 +648,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     showBlock(block)
   }
 
-  // Checked on first use, when a window opens (the mirror runs only then), and
+  // Checked on first use, when a window opens (the mirror runs only then) or picks a new language, and
   // again on each new window while Fast is disabled: a pack may have been downloaded since.
   function checkFast() {
     const target = targetOf(settings.language)
@@ -823,7 +823,8 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         }
       }
       send('settings', preferences())
-      if (isWatched()) checkFast()
+      // A new language comes from an open window, watched or not yet (the first-open guess), so Fast never stays checking.
+      if (isWatched() || previousLanguage !== settings.language) checkFast()
       log(`settings: ${JSON.stringify(settings)}`)
     },
     // A new Ask thread: the Mirror stays, and running and queued Asks keep the thread they were asked in.

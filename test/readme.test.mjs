@@ -72,7 +72,7 @@ for (const [name, code, file] of translations) {
     assert.ok(text.includes('/sidechat'), '/sidechat')
     assert.ok(text.includes('Other…'), 'the picker entry Other…')
     assert.match(text, /!\[[^\]]*\]\(docs\/assets\/sidechat-window\.png\)/)
-    assert.ok(text.includes('](README.md)'), 'a link to the English README')
+    assert.ok(text.split('\n').slice(1).join('\n').includes('](README.md)'), 'a link to the English README below the switcher')
     assert.ok(text.includes(NOTICES[code]), 'the translation notice')
     assert.deepEqual(switcher(text), LANGUAGES.map(([n, , f]) => ({ name: n, target: n === name ? null : f })))
     assert.equal(/<div dir="rtl">/.test(text), RTL.includes(code), 'RTL wrapper only for Arabic and Hebrew')

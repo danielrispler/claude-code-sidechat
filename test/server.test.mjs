@@ -1258,6 +1258,26 @@ test('each Fast eligibility failure disables Fast with its own reason and fix, c
   try { assert.deepEqual(await settledFast(win), { state: 'ready', target: 'he' }) } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
 
+// The first-open language guess can land before the window reports its tab watched.
+test('a language picked before the window shows its tab is checked for Fast once the tab is shown', async () => {
+  const { env } = appleEnv()
+  const s = await start({ settings: { language: 'he' }, env })
+  const res = await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
+  const win = { frames: () => tabFrames(s, text) }
+  try {
+    assert.deepEqual(await settledFast(win), { state: 'ready', target: 'he' })
+    assert.equal((await post(s, '/settings', { language: 'es' })).status, 204)
+    await showsTab(s, text)
+    let fast
+    assert.ok(await waitFor(() => (fast = win.frames().findLast(f => f.data?.fast)?.data.fast)?.target === 'es', 5000), `Fast left checking for the new language, got ${JSON.stringify(fast)}`)
+    assert.equal(fast.state, 'ready')
+  } finally { await reader.cancel(); s.parent.kill('SIGKILL') }
+})
+
 // A live reply block on the Fast mirror, as the open window sees it once it settles.
 async function fastBlock(s, win, text, uuid = 'r1', ms = 6000) {
   await modPost(s, '/mirror', { session: 'test-session', blocks: [reply(uuid, text)] })
