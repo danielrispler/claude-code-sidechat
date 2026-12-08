@@ -148,7 +148,11 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
   let verified = Promise.resolve()
   let verify = () => {}
 
-  const currentQuote = quote => quote?.session === sessionId && quote.start === threadStart && quote.cwd === sessionDirectory
+  // A quote is for the session, directory and Ask thread it was given in. Once
+  // confirmed, its Investigate keeps that thread, like any Ask, but never runs
+  // for another session or directory.
+  const sameContext = quote => quote?.session === sessionId && quote.cwd === sessionDirectory
+  const currentQuote = quote => sameContext(quote) && quote.start === threadStart
   function rememberInput(u) {
     if (Number.isFinite(u?.input_tokens)) latestInput = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
   }
@@ -455,7 +459,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
           signal.throwIfAborted()
           if (asked !== epoch) throw new Error(STALE)
           if (quote) {
-            if (!currentQuote(quote)) throw Error('staleInvestigate')
+            if (!sameContext(quote)) throw Error('staleInvestigate')
             const started = Date.now()
             const result = await investigate({ session: sessionId, cwd: sessionDirectory, prompt: withInstruction(tutor, sideChat),
               startHelper, signal, onChunk, timeoutMs: Math.min(Number(process.env.SIDECHAT_INVESTIGATE_TIMEOUT_MS) || CALL_TIMEOUT_MS, CALL_TIMEOUT_MS),
