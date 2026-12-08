@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md) · [Español](README.es.md) · [Portu
 
 Live translator, sidecar browser window, and zero-pollution Q&A assistant for Claude Code: any language, with RTL support.
 
-![The Sidechat window beside a Claude Code session: the Mirror of a turn, the Ask box and the engine menus](docs/assets/sidechat-window.png)
+![The Sidechat window: a Claude Code session translated into Spanish, with the Ask box below](docs/assets/sidechat-window.png)
 
 The `sidechat` plugin opens a side window for a live Claude Code session. It mirrors each turn in your own language (or in plain English) and answers follow-up questions about the session, without adding anything to the main session's context. RTL languages render right-to-left automatically.
 
