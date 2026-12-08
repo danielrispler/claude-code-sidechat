@@ -74,25 +74,26 @@
   .brand { display: flex; align-items: center; gap: 8px; padding: 14px 18px 8px; font-weight: 650; }
   .brand .logo { inline-size: 10px; block-size: 10px; border-radius: 3px; background: var(--accent); rotate: 45deg; }
   #sessions { flex: 1; min-block-size: 0; overflow-y: auto; padding: 4px 8px 12px; display: flex; flex-direction: column; gap: 2px; }
-  [role="tab"] { position: relative; background: transparent; color: var(--dim); font-size: 13px; text-align: start;
+  #sessions h2 { margin: 0; font: inherit; }
+  [data-space], [data-tab] { position: relative; background: transparent; color: var(--dim); font-size: 13px; text-align: start;
     display: flex; align-items: baseline; gap: 6px; min-inline-size: 0; }
-  [role="tab"]:focus-visible { outline-offset: -2px; }
-  [role="tab"] .name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  [data-space]:focus-visible, [data-tab]:focus-visible { outline-offset: -2px; }
+  [data-space] .name, [data-tab] .name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .marks { flex: none; display: inline-flex; gap: 4px; }
   .marks:empty { display: none; }
   .mark { font-size: 11px; line-height: 1.4; padding-inline: 6px; border-radius: 999px;
     background: var(--accent-soft); color: var(--accent); }
   .mark.question { background: var(--warn-bg); color: var(--warn); }
-  [data-space] { flex-wrap: wrap; padding: 12px 10px 4px; font-size: 12px; font-weight: 600; color: var(--faint); }
+  [data-space] { inline-size: 100%; flex-wrap: wrap; padding: 12px 10px 4px; font-size: 12px; font-weight: 600; color: var(--faint); }
   #sessions [data-space]:enabled:hover { background: transparent; color: var(--dim); }
   .entry { display: flex; align-items: center; border-radius: var(--r1); }
   .entry:hover { background: var(--bg-2); }
-  .entry:has([aria-selected="true"]) { background: var(--bg-3); }
+  .entry:has([aria-current="true"]) { background: var(--bg-3); }
   [data-tab] { flex: 1; padding: 7px 10px; font-size: 13.5px; white-space: nowrap; }
   #sessions [data-tab]:enabled:hover { background: transparent; }
-  [data-tab][aria-selected="true"] { color: var(--text); }
+  [data-tab][aria-current="true"] { color: var(--text); }
   /* The selected row is marked by shape too: a bar at its start edge. */
-  [data-tab][aria-selected="true"]::before { content: ""; position: absolute; inset-block: 7px; inset-inline-start: 0;
+  [data-tab][aria-current="true"]::before { content: ""; position: absolute; inset-block: 7px; inset-inline-start: 0;
     inline-size: 3px; border-radius: 999px; background: var(--accent); }
   [data-tab] .dot { flex: none; align-self: center; inline-size: 7px; block-size: 7px; border-radius: 50%; background: var(--ok); }
   [data-tab][data-state="reconnecting"] .dot { background: var(--warn); }
@@ -103,7 +104,7 @@
   .more svg { inline-size: 16px; block-size: 16px; }
   .more:enabled:hover, .more[aria-expanded="true"] { color: var(--text); background-color: var(--bg-4); }
   @media (hover: hover) {
-    .entry:not(:hover):not(:focus-within):not(:has([aria-selected="true"])) .more:not([aria-expanded="true"]) { opacity: 0; }
+    .entry:not(:hover):not(:focus-within):not(:has([aria-current="true"])) .more:not([aria-expanded="true"]) { opacity: 0; }
   }
   /* The edge that resizes the sidebar: a thin hit area over its inline-end border. */
   #sidebar-edge { position: absolute; inset-block: 0; inset-inline-end: -4px; inline-size: 8px; z-index: 2;
@@ -167,6 +168,10 @@
   .seg button { padding: 3px 9px; border-radius: var(--r1); background: transparent; color: var(--dim); }
   .seg button:enabled:hover { color: var(--text); }
   .seg button[aria-pressed="true"] { background: var(--bg-1); color: var(--text); }
+  /* Smart's quota wording is cut short rather than wrapped; its title keeps the whole text. */
+  #mode { min-inline-size: 0; max-inline-size: 100%; }
+  #fast { flex: none; }
+  #smart { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #mode button[aria-pressed="true"], #send { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
   #mode button[aria-pressed="true"]:enabled:hover, #send:enabled:hover { background: #e68a6c; }
 
@@ -241,14 +246,20 @@
   .composer-hint { margin-inline-end: auto; color: var(--dim); font-size: 11.5px; }
   #investigate { display: inline-flex; align-items: center; gap: 6px; }
   #investigate svg { flex: none; inline-size: 16px; block-size: 16px; }
-  /* A narrow main area drops labels before anything wraps: the Enter hint and
-     Investigate's word (its name stays), then the branch in the title. */
+  /* A narrow main area drops labels before anything wraps: the Enter hint,
+     Investigate's word (its name stays) and the title's leading "sidechat ·",
+     then the branch in the title. Title parts are hidden from view only, so
+     assistive tech still reads the whole title. */
   @container main (width < 560px) {
     .composer-hint, .label-wide { display: none; }
+    #title .lead { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     #session > header { padding-inline: 10px; gap: 6px; }
     .composer-dock { padding-inline: 10px; }
   }
-  @container main (width < 420px) { #title .branch { display: none; } }
+  @container main (width < 420px) {
+    #title .branch { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #mode button { padding-inline: 7px; }
+  }
 
   /* A phone-like window: the sidebar leaves the grid and opens as a drawer from the top bar. */
   @media (width < 640px) {
@@ -283,7 +294,7 @@
 <body>
 <aside id="sidebar">
   <div class="brand"><span class="logo" aria-hidden="true"></span>Sidechat</div>
-  <div id="sessions" role="tablist" aria-orientation="vertical" data-str-label="sessions"></div>
+  <nav id="sessions" data-str-label="sessions"></nav>
   <div id="row-menu" popover="manual" role="menu" tabindex="-1" data-str-label="sessionActions">
     <button id="new-chat" type="button" role="menuitem" tabindex="-1" data-str="newChat"></button>
     <button id="dismiss" type="button" role="menuitem" tabindex="-1" data-str="dismiss"></button>
@@ -291,7 +302,7 @@
   <div id="sidebar-edge" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="sidebar" data-str-label="resizeSidebar"></div>
 </aside>
 <div id="pane">
-<div id="session" role="tabpanel">
+<div id="session">
 <header>
   <button id="menu-button" type="button" aria-haspopup="dialog" aria-controls="drawer" data-str-label="showSessions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <strong id="title" dir="ltr">__TITLE__</strong>
@@ -315,7 +326,7 @@
     <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
   </fieldset>
   <fieldset>
-    <legend data-str="send"></legend>
+    <legend data-str="askSettings"></legend>
     <label><span data-str="askEngine"></span> <select id="ask-engine"></select></label>
     <div id="scope" role="group" aria-labelledby="scope-label">
       <span id="scope-label" data-str="scope"></span>
@@ -423,7 +434,7 @@ const STR = {
   savedTurn: 'Based on the session up to its last saved turn.',
   askEngine: 'Ask engine', smartEngine: 'Smart engine', addEngine: 'Add engine…', auto: 'Auto-mirror', newChat: 'New thread',
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
-  question: 'Question', placeholder: 'Ask about the session…', send: 'Ask',
+  question: 'Question', placeholder: 'Ask about the session…', send: 'Ask', askSettings: 'Ask',
   composerHint: 'Enter to send · Shift+Enter for a new line',
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
   user: 'You', answer: 'Answer', queued: 'Queued', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
@@ -701,13 +712,15 @@ $('log').addEventListener('toggle', e => {
   e.target.hasAttribute('open') ? view.open.add(id) : view.open.delete(id)
   drawn.delete(e.target.closest('[data-kind]').id)
 }, true)
-// The title's last part (the branch, or "session") is its own span, so a narrow window can drop it.
+// The title's first part ("sidechat", when a space follows it) and last part
+// (the branch, or "session") are their own spans, so a narrow window can drop them.
 function setTitle(t) {
   document.title = t
   const i = t.lastIndexOf(' · ')
   if (i < 0) { $('title').textContent = t; return }
-  const branch = Object.assign(document.createElement('span'), { className: 'branch', textContent: t.slice(i) })
-  $('title').replaceChildren(t.slice(0, i), branch)
+  const span = (className, text) => Object.assign(document.createElement('span'), { className, textContent: text })
+  const lead = t.indexOf(' · ') < i ? t.indexOf(' · ') + 3 : 0
+  $('title').replaceChildren(...(lead ? [span('lead', t.slice(0, lead))] : []), t.slice(lead, i), span('branch', t.slice(i)))
 }
 
 let displayedSmartKey
@@ -742,7 +755,8 @@ let shownLanguage // so a change to another setting leaves the picker as the use
 // The picker lists native names; a language that isn't listed is typed.
 function showPreferences(s) {
   settings = s.settings
-  $('smart').textContent = s.smartUsesCredit ? STR.smartPaid : STR.smart
+  // A narrow top bar may cut the text short; its title keeps the whole wording.
+  $('smart').textContent = $('smart').title = s.smartUsesCredit ? STR.smartPaid : STR.smart
   displayedSmartKey = s.smartRouteKey
   displayedRoute = s.mirrorRoute
   $('auto').checked = !!settings.autoTranslate
@@ -852,7 +866,7 @@ function fillEngines() {
     }
     sel.innerHTML = Object.entries(groups).map(([g, es]) =>
       `<optgroup label="${esc(g)}">${es.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
-      + `<option value="__add" data-add-engine>${STR.addEngine}</option>`
+      + `<option data-add-engine>${STR.addEngine}</option>`
     sel.value = settings[key]
   }
   showScope()
@@ -944,20 +958,19 @@ function guessLanguage(s) {
     return
   }
 }
-function newThread(target) {
-  if (!isReadOnly(target)) return post('/new-chat', {}, target)
+function newThread(tabId) {
+  if (!isReadOnly(tabId)) return post('/new-chat', {}, tabId)
 }
-$('new-chat').onclick = () => { const id = menuFor ?? tab; closeMenu(true); newThread(id) }
 // Dismiss: an ended tab goes at once; a live one only once the developer
 // confirms, having read which session it is, what history goes and what
 // pending work is cancelled. The server's next `tabs` list removes it.
 const dismissDialog = $('dismiss-dialog')
 const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`
-function dismissTab(target) {
-  const m = models.get(target)
+function dismissTab(tabId) {
+  const m = models.get(tabId)
   if (!m || isStopped) return
-  const send = () => post('/dismiss', {}, target).catch(() => banner(STR.down))
-  if (isReadOnly(target)) { send(); return }
+  const send = () => post('/dismiss', {}, tabId).catch(() => banner(STR.down))
+  if (isReadOnly(tabId)) { send(); return }
   const asks = [...m.view.chat.values()].filter(x => x.kind === 'answer' && !x.done).length
   const translations = [...m.view.blocks.values()].filter(b => b.isTranslating).length
   const pending = [asks && counted(asks, STR.ask1, STR.asks), translations && counted(translations, STR.translation1, STR.translations)].filter(Boolean)
@@ -971,7 +984,10 @@ function dismissTab(target) {
   }
   if (!dismissDialog.open) dismissDialog.showModal()
 }
-$('dismiss').onclick = () => { const id = menuFor ?? tab; closeMenu(true); dismissTab(id) }
+// A ⋯ menu item acts on the menu's row (the selected tab while it is closed), once the menu is closed.
+const onMenuRow = act => () => { const id = menuFor ?? tab; closeMenu(true); act(id) }
+$('new-chat').onclick = onMenuRow(newThread)
+$('dismiss').onclick = onMenuRow(dismissTab)
 async function engineAction(path, setting, body) {
   const id = settings[setting]
   const revision = engines.find(e => e.id === id)?.revision
@@ -1041,9 +1057,9 @@ function banner(text) {
 // but nothing that would ask the daemon to act. Dismiss stays until the daemon
 // stops. Fast, Smart and Auto-mirror get their own state back from showPreferences.
 const CONTROLS = ['input', 'send', 'investigate', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']
-const isReadOnly = target => isStopped || models.get(target)?.entry.state === 'ended'
-function applyTabActionState(target) {
-  $('new-chat').disabled = isReadOnly(target)
+const isReadOnly = tabId => isStopped || models.get(tabId)?.entry.state === 'ended'
+function applyTabActionState(tabId) {
+  $('new-chat').disabled = isReadOnly(tabId)
   $('dismiss').disabled = isStopped
 }
 function applyReadOnly() {
@@ -1109,9 +1125,11 @@ const STATE_TEXT = {
   ended: { label: STR.ended, note: STR.endedNote },
 }
 
-// Draws the sidebar: one tablist of each space's heading followed by its
-// session tabs' rows, each row with its ⋯ button. Focus stays on the item it
-// was on (`focus` names a `data-key` to move it to), else the selected row.
+// Draws the sidebar: one list of each space's heading followed by its session
+// tabs' rows, each row with its ⋯ button. Headings and rows are buttons with one
+// Tab stop between them, the selected row (marked current); ⋯ buttons are out
+// of the Tab order. Focus stays on the item it was on (`focus` names a
+// `data-key` to move it to), else the selected row.
 const DOTS = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>'
 function renderNav(focus) {
   const list = $('sessions')
@@ -1124,20 +1142,19 @@ function renderNav(focus) {
     const isSelected = e.tab === tab
     const note = STATE_TEXT[e.state]?.label ?? ''
     const name = `${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}`
-    return `<div class="entry"><button type="button" role="tab" id="tab-${esc(e.tab)}" data-tab="${esc(e.tab)}" data-key="t:${esc(e.tab)}" data-state="${esc(e.state ?? 'live')}" aria-selected="${isSelected}" tabindex="${isSelected ? 0 : -1}">`
+    return `<div class="entry"><button type="button" data-tab="${esc(e.tab)}" data-key="t:${esc(e.tab)}" data-state="${esc(e.state ?? 'live')}"${isSelected ? ' aria-current="true"' : ''} aria-keyshortcuts="Shift+F10 ContextMenu" tabindex="${isSelected ? 0 : -1}">`
       + `<span class="dot" aria-hidden="true"></span><span class="name">${esc(tabName(e))}</span>${note ? ` <span class="state">(${note})</span>` : ''}<span class="marks"></span></button>`
-      + `<button type="button" class="more" data-more="${esc(e.tab)}" data-key="m:${esc(e.tab)}" aria-haspopup="menu" aria-controls="row-menu" aria-expanded="${menuFor === e.tab}" aria-label="${esc(`${STR.moreActions}: ${name}`)}" tabindex="${isSelected ? 0 : -1}">${DOTS}</button></div>`
+      + `<button type="button" class="more" data-more="${esc(e.tab)}" data-key="m:${esc(e.tab)}" aria-haspopup="menu" aria-controls="row-menu" aria-expanded="${menuFor === e.tab}" aria-label="${esc(`${STR.moreActions}: ${name}`)}" tabindex="-1">${DOTS}</button></div>`
   }
   list.innerHTML = spaceKeys(order).map(key => {
     const tabs = inSpace(order, key)
-    return `<div><button type="button" role="tab" data-space="${esc(key)}" data-key="s:${esc(key)}" aria-selected="false" tabindex="-1"><span class="name">${esc(spaceName(tabs[0]))}</span><span class="marks"></span></button>${tabs.map(row).join('')}</div>`
+    return `<div><h2><button type="button" data-space="${esc(key)}" data-key="s:${esc(key)}" tabindex="-1"><span class="name">${esc(spaceName(tabs[0]))}</span><span class="marks"></span></button></h2>${tabs.map(row).join('')}</div>`
   }).join('')
-  $('session').setAttribute('aria-labelledby', `tab-${tab}`)
   const state = models.get(tab)?.entry.state
   $('tab-state').textContent = STATE_TEXT[state]?.note ?? ''
   applyReadOnly()
   markNav()
-  const selected = list.querySelector('[aria-selected="true"]')
+  const selected = list.querySelector('[aria-current="true"]')
   if (focus !== undefined) ([...list.querySelectorAll('[data-key]')].find(el => el.dataset.key === focus) ?? selected)?.focus()
   selected?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', container: 'nearest' })
 }
@@ -1266,14 +1283,27 @@ $('sessions').addEventListener('click', e => {
   else select(b.dataset.tab)
   closeDrawer()
 })
-// Up and Down move along the list (selection follows focus), wrapping; Home and End go to its ends.
+// The ⋯ buttons are out of the Tab order: the focused row opens its menu with Shift+F10 or the context menu key.
 $('sessions').addEventListener('keydown', e => {
-  const items = [...$('sessions').querySelectorAll('[role="tab"]')]
-  const i = items.indexOf(e.target.closest('[role="tab"]'))
-  const to = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: items.length - 1 }[e.key]
-  if (i < 0 || to === undefined) return
+  const row = e.target.closest('[data-tab]')
+  if (!row || !(e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) return
   e.preventDefault()
-  const b = items[(to + items.length) % items.length]
+  openMenu(row.dataset.tab)
+})
+// Up and Down move along `items()` of `list`, wrapping; Home and End go to its
+// ends. `pick` gets the item landed on.
+function arrows(list, items, pick) {
+  list.addEventListener('keydown', e => {
+    const all = items()
+    const i = all.indexOf(e.target)
+    const to = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: all.length - 1 }[e.key]
+    if (i < 0 || to === undefined) return
+    e.preventDefault()
+    pick(all[(to + all.length) % all.length])
+  })
+}
+// Selection follows focus along the list.
+arrows($('sessions'), () => [...$('sessions').querySelectorAll('[data-space], [data-tab]')], b => {
   if (b.dataset.space !== undefined) selectSpace(b.dataset.space, b.dataset.key)
   else select(b.dataset.tab, { focus: b.dataset.key })
 })
@@ -1291,25 +1321,18 @@ function openMenu(id) {
   try { rowMenu.showPopover() } catch {} // already open: it moves to this row's ⋯ button
   ;(menuItems()[0] ?? rowMenu).focus()
 }
-// `refocus` returns focus to the ⋯ button that opened it.
+// `refocus` returns focus to the menu's row, the list's Tab stop.
 function closeMenu(refocus) {
   if (menuFor === undefined) return
-  const more = moreButtons().find(b => b.dataset.more === menuFor)
+  const row = [...$('sessions').querySelectorAll('[data-tab]')].find(b => b.dataset.tab === menuFor)
   menuFor = undefined
   try { rowMenu.hidePopover() } catch {}
   for (const b of moreButtons()) b.setAttribute('aria-expanded', 'false')
   applyTabActionState(tab)
-  if (refocus) more?.focus()
+  if (refocus) row?.focus()
 }
-rowMenu.addEventListener('keydown', e => {
-  if (e.key === 'Tab') { closeMenu(true); return } // Tab goes on from the ⋯ button
-  const items = menuItems()
-  const i = items.indexOf(e.target)
-  const to = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: items.length - 1 }[e.key]
-  if (to === undefined || !items.length) return
-  e.preventDefault()
-  items[(to + items.length) % items.length].focus()
-})
+rowMenu.addEventListener('keydown', e => { if (e.key === 'Tab') closeMenu(true) }) // Tab goes on from the row
+arrows(rowMenu, menuItems, b => b.focus())
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && menuFor !== undefined) { e.preventDefault(); closeMenu(true) } })
 document.addEventListener('pointerdown', e => { if (menuFor !== undefined && !rowMenu.contains(e.target) && !e.target.closest?.('[data-more]')) closeMenu() })
 
@@ -1327,7 +1350,7 @@ $('menu-button').onclick = () => {
   if (drawer.open) return
   drawer.append(sidebar)
   drawer.showModal()
-  ;(sidebar.querySelector('[aria-selected="true"]') ?? sidebar.querySelector('[role="tab"]'))?.focus()
+  ;(sidebar.querySelector('[aria-current="true"]') ?? sidebar.querySelector('[data-space]'))?.focus()
 }
 drawer.addEventListener('close', closeDrawer)
 drawer.addEventListener('click', e => { if (e.target === drawer) closeDrawer() })
@@ -1342,7 +1365,9 @@ drawerMedia?.addEventListener?.('change', e => { if (!e.matches) closeDrawer() }
 // ---- the sidebar's width: dragged or keyed on its edge, remembered in this
 // browser. Storage can be refused (a private window): the default width then
 // holds and nothing else changes.
-const SIDEBAR = { min: 180, max: 440, initial: 248, key: 'sidechat.sidebarWidth' }
+// The default width is the stylesheet's `--side`, read before any width is set.
+const SIDEBAR = { min: 180, max: 440, key: 'sidechat.sidebarWidth',
+  initial: parseInt(document.defaultView.getComputedStyle(document.documentElement).getPropertyValue('--side'), 10) }
 const sidebarEdge = $('sidebar-edge')
 sidebarEdge.setAttribute('aria-valuemin', SIDEBAR.min)
 sidebarEdge.setAttribute('aria-valuemax', SIDEBAR.max)

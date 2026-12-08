@@ -61,7 +61,7 @@ An engine you have not selected receives nothing. The window itself loads no rem
 
 ## Engines
 
-Ask uses Claude Fork by default and the mirror uses Claude Haiku. Both spend Claude quota. Choose **Add engine…** in the Smart engine or Ask engine menu to create or edit an OpenAI-compatible profile. Pick a preset or enter the base URL, then choose or type a model ID. Select profiles separately in the Ask and Smart menus. A blank key keeps the existing key for the same URL. Changing the URL clears the old key. Keys are stored separately with mode 0600 on POSIX. On Windows, protection depends on your user profile ACL.
+Ask uses Claude Fork by default and the mirror uses Claude Haiku; both spend Claude quota. Choose **Add engine…** in the Smart engine or Ask engine menu to create or edit an OpenAI-compatible profile. Pick a preset or enter the base URL, then choose or type a model ID. Select profiles separately in the Ask and Smart menus. A blank key keeps the existing key for the same URL. Changing the URL clears the old key. Keys are stored separately with mode 0600 on POSIX. On Windows, protection depends on your user profile ACL.
 
 If a server is killed while saving settings, close all Sidechat sessions and remove the empty `.settings-lock` directory beside `settings.json` to resume saving.
 

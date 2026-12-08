@@ -439,6 +439,15 @@ test('Fast is disabled with its reason and fix until it is ready for the target,
   assert.equal(ui.$('#smart').disabled, true)
 })
 
+test('Smart keeps its whole quota wording as its text and tooltip, so a narrow top bar can shorten it without losing it', () => {
+  const settings = { language: 'en', style: 'as-written', mirrorMode: 'smart' }
+  const ui = openUi({ settings, smartUsesCredit: true })
+  assert.equal(ui.$('#smart').textContent, 'Smart (uses quota or API credit)')
+  assert.equal(ui.$('#smart').title, 'Smart (uses quota or API credit)')
+  ui.emit('settings', { settings, target: { code: 'en', dir: 'ltr' }, smartUsesCredit: false })
+  assert.deepEqual([ui.$('#smart').textContent, ui.$('#smart').title], ['Smart', 'Smart'])
+})
+
 test('a Fast block that lost a mask shows English, its error and Retry with Smart', () => {
   const w = openWindow()
   const r = reply('Fixed in `a.ts`.', { error: 'A masked span did not come back.', via: 'fast' })
@@ -623,11 +632,11 @@ function openSpaces({ tab = 't1', tabs = TABS } = {}) {
   const ui = openUi({ chat: [{ id: `q-${tab}`, kind: 'user', text: `asked in ${tab}`, done: true }] }, { tab, tabs })
   for (const t of tabs) if (t.tab !== tab) ui.emit('snapshot', snapshotOf(t.tab), t.tab)
   // The sidebar is one list: each space's heading, then its session tabs' rows.
-  const items = () => [...ui.document.querySelectorAll('[role="tablist"] [role="tab"]')]
+  const items = () => [...ui.document.querySelector('nav[aria-label="Sessions"]').querySelectorAll('[data-space], [data-tab]')]
   const text = el => el.textContent.replace(/\s+/g, ' ').trim()
   const nameOf = el => (el.querySelector('.name') ?? el).textContent.trim()
   const headings = () => items().filter(el => el.dataset.space !== undefined)
-  const selected = () => items().find(el => el.getAttribute('aria-selected') === 'true')
+  const selected = () => items().find(el => el.getAttribute('aria-current') === 'true')
   // The rows under the selected tab's heading: what the old tab row showed.
   const group = () => {
     const all = items()
@@ -662,19 +671,17 @@ const snapshotOf = tab => ({
   languages: [{ code: 'en', native: 'English' }], title: 'sidechat · app · main',
 })
 
-test('the sidebar lists every space as a heading with its session tabs as rows under it, in one named tablist; clicking switches the shown tab and title, and a space remembers its tab', () => {
+test('the sidebar lists every space as a heading with its session tabs as rows under it, in one named list; clicking switches the shown tab and title, and a space remembers its tab', () => {
   const w = openSpaces()
-  const lists = w.document.querySelectorAll('[role="tablist"]')
+  const lists = w.document.querySelectorAll('nav')
   assert.equal(lists.length, 1, 'one list: the top tab row is gone')
   assert.equal(lists[0].getAttribute('aria-label'), 'Sessions')
-  assert.equal(lists[0].getAttribute('aria-orientation'), 'vertical')
-  assert.deepEqual([...lists[0].querySelectorAll('[role="tab"]')].map(el => el.textContent.trim()), ['app (alpha)', 'main #1', 'main #2', 'app (beta)', 'main'])
+  assert.deepEqual([...lists[0].querySelectorAll('[data-space], [data-tab]')].map(el => el.textContent.trim()), ['app (alpha)', 'main #1', 'main #2', 'app (beta)', 'main'])
   assert.deepEqual(w.spaces(), ['app (alpha)', 'app (beta)'])
   assert.deepEqual(w.sessions(), ['main #1', 'main #2'])
   assert.deepEqual([w.space(), w.session()], ['app (alpha)', 'main #1'])
   assert.deepEqual(w.shown(), ['asked in t1'])
   assert.equal(w.document.title, 'sidechat · app (alpha) · main #1')
-  assert.equal(w.$('[role="tabpanel"]').getAttribute('aria-labelledby'), w.row('main #1').id)
 
   w.row('main #2').click()
   assert.equal(w.session(), 'main #2')
@@ -687,6 +694,20 @@ test('the sidebar lists every space as a heading with its session tabs as rows u
   w.heading('app (alpha)').click()
   assert.equal(w.session(), 'main #2', 'the heading selects the tab last selected in its space')
   assert.deepEqual(w.shown(), ['asked in t2'])
+})
+
+test('a space heading is a heading holding a button, never a tab left unselected, and the shown session\'s row is marked current', () => {
+  const w = openSpaces()
+  const list = w.$('nav[aria-label="Sessions"]')
+  assert.equal(list.querySelector('[role="tab"], [role="tablist"], [aria-selected]')?.outerHTML, undefined, 'no tab roles: a heading is not a tab')
+  const heading = w.heading('app (beta)')
+  assert.equal(heading.tagName, 'BUTTON')
+  assert.equal(heading.parentElement.tagName, 'H2')
+  const current = () => [...list.querySelectorAll('[aria-current="true"]')].map(el => el.querySelector('.name').textContent)
+  assert.deepEqual(current(), ['main #1'])
+  heading.click()
+  assert.deepEqual(current(), ['main'], 'the heading selects its space\'s tab, which is marked current')
+  assert.equal(heading.hasAttribute('aria-current'), false)
 })
 
 test('a tab whose space is not known yet stands alone as its own group, named by its title', () => {
@@ -738,14 +759,15 @@ test('each tab keeps its unsent draft and scroll position across switches', () =
 
 test('the sidebar works from the keyboard: Up and Down move through headings and rows and select what they land on, Home and End go to the ends, and only the selected row is a Tab stop', () => {
   const w = openSpaces({ tabs: [...TABS, entry('t4', ALPHA, 'feature')] })
-  const stops = () => [...w.document.querySelectorAll('[role="tablist"] [role="tab"]')].map(el => el.getAttribute('tabindex'))
-  // app (alpha), main #1, main #2, feature, app (beta), main
-  assert.deepEqual(stops(), ['-1', '0', '-1', '-1', '-1', '-1'])
+  // Every Tab stop in the session list, by name: only the selected row is one.
+  const stops = () => [...w.$('nav[aria-label="Sessions"]').querySelectorAll('button, input, select, textarea, a[href], [tabindex]')]
+    .filter(el => el.getAttribute('tabindex') !== '-1').map(el => el.getAttribute('aria-label') ?? el.textContent.trim())
+  assert.deepEqual(stops(), ['main #1'])
   w.row('main #1').focus()
   w.key(w.document.activeElement, 'ArrowDown')
   assert.equal(w.session(), 'main #2')
   assert.equal(w.document.activeElement.textContent, 'main #2')
-  assert.deepEqual(stops(), ['-1', '-1', '0', '-1', '-1', '-1'])
+  assert.deepEqual(stops(), ['main #2'])
   w.key(w.document.activeElement, 'ArrowDown')
   w.key(w.document.activeElement, 'ArrowDown')
   assert.deepEqual([w.space(), w.session()], ['app (beta)', 'main'], 'a heading selects its space\'s tab')
@@ -825,7 +847,7 @@ test('a browser that refuses storage still renders the window, and the sidebar e
   const broken = { getItem: refuse, setItem: refuse, removeItem: refuse }
   for (const w of [ui, openUi(undefined, { tabs: TABS, storage: broken })]) {
     assert.equal(w.document.title, 'sidechat · app (alpha) · main #1')
-    assert.equal(w.document.querySelectorAll('[role="tablist"] [role="tab"]').length, 5)
+    assert.equal(w.document.querySelectorAll('nav[aria-label="Sessions"] button[data-space], nav[aria-label="Sessions"] button[data-tab]').length, 5)
     const { press, width } = sidebarEdge(w)
     assert.equal(width(), 248)
     press('ArrowRight')
@@ -838,7 +860,7 @@ test('in a narrow window the sidebar opens as a drawer from the top bar, and clo
   const menu = w.$('header button[aria-label="Show sessions"]')
   assert.ok(menu, 'the top bar has a named menu button')
   const drawer = w.document.getElementById(menu.getAttribute('aria-controls'))
-  const isOpen = () => drawer.open && !!drawer.querySelector('[role="tablist"]')
+  const isOpen = () => drawer.open && !!drawer.querySelector('nav[aria-label="Sessions"]')
   assert.equal(drawer?.open, false)
 
   menu.click()
@@ -848,14 +870,14 @@ test('in a narrow window the sidebar opens as a drawer from the top bar, and clo
   assert.ok(isOpen(), 'Escape first closes the ⋯ menu')
   w.key(w.row('main #1'), 'Escape')
   assert.equal(drawer.open, false)
-  assert.equal(w.document.querySelectorAll('#sidebar [role="tablist"]').length, 1, 'the list is back in the sidebar')
+  assert.equal(w.document.querySelectorAll('#sidebar nav[aria-label="Sessions"]').length, 1, 'the list is back in the sidebar')
 
   menu.click()
   drawer.dispatchEvent(new w.window.MouseEvent('click', { bubbles: true }))
   assert.equal(drawer.open, false, 'a click on the backdrop closes it')
 
   menu.click()
-  drawer.querySelector('[role="tablist"]').dispatchEvent(new w.window.MouseEvent('click', { bubbles: true }))
+  drawer.querySelector('nav[aria-label="Sessions"]').dispatchEvent(new w.window.MouseEvent('click', { bubbles: true }))
   assert.ok(isOpen(), 'a click inside, between rows, leaves it open')
   w.row('main #2').click()
   assert.equal(drawer.open, false)
@@ -1116,7 +1138,7 @@ const stated = (tab, label, state) => ({ ...entry(tab, ALPHA, label), state })
 
 test('Reconnecting and Ended read differently in the tab row and in the selected tab\'s status', () => {
   const w = openSpaces({ tabs: [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'reconnecting'), stated('t3', 'feature', 'ended')] })
-  const item = id => w.$(`#tab-${id}`)
+  const item = id => w.$(`[data-tab="${id}"]`)
   assert.doesNotMatch(item('t1').textContent, /Reconnecting|Ended/)
   assert.match(item('t2').textContent, /Reconnecting/)
   assert.doesNotMatch(item('t2').textContent, /Ended/)
@@ -1232,7 +1254,7 @@ test('the ⋯ menu takes its row\'s rules: New thread is disabled on an Ended ro
   assert.deepEqual([w.$('#new-chat').disabled, w.$('#dismiss').disabled], [true, true])
 })
 
-test('the ⋯ menu opens on its first item, Up and Down move between items, and Escape closes it back onto its ⋯ button', () => {
+test('the ⋯ menu opens on its first item, Up and Down move between items, and Escape closes it back onto its row', () => {
   const w = openSpaces()
   const more = w.more('main #2')
   more.focus()
@@ -1246,11 +1268,30 @@ test('the ⋯ menu opens on its first item, Up and Down move between items, and 
   assert.equal(w.document.activeElement, w.$('#dismiss'))
   w.key(w.document.activeElement, 'Escape')
   assert.equal(w.more('main #2').getAttribute('aria-expanded'), 'false')
-  assert.equal(w.document.activeElement, w.more('main #2'))
+  assert.equal(w.document.activeElement, w.row('main #2'))
   w.more('main #2').click()
   w.more('main #2').click()
   assert.equal(w.more('main #2').getAttribute('aria-expanded'), 'false', 'its ⋯ button toggles it')
   assert.equal(w.session(), 'main #1', 'nothing selected a row')
+})
+
+test('the ⋯ menu opens from the focused row with Shift+F10 or the context menu key, for that row, and Escape returns to the row', () => {
+  const w = openSpaces()
+  assert.equal(w.row('main #2').getAttribute('aria-keyshortcuts'), 'Shift+F10 ContextMenu', 'the row announces its menu keys')
+  for (const press of [el => w.key(el, 'ContextMenu'), el => el.dispatchEvent(new w.window.KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }))]) {
+    const row = w.row('main #2')
+    row.focus()
+    press(row)
+    assert.equal(w.more('main #2').getAttribute('aria-expanded'), 'true')
+    assert.equal(w.document.activeElement, w.$('#new-chat'))
+    w.key(w.document.activeElement, 'Escape')
+    assert.equal(w.more('main #2').getAttribute('aria-expanded'), 'false')
+    assert.equal(w.document.activeElement, w.row('main #2'))
+  }
+  w.row('main').focus()
+  w.key(w.row('main'), 'ContextMenu')
+  w.$('#new-chat').click()
+  assert.deepEqual([w.posts.at(-1), w.tabs.at(-1)], [['/new-chat', {}], 't3'])
 })
 
 test('the final shutdown event keeps the displayed timeline readable but read-only, and the window stops listening; a stream error alone declares nothing ended', () => {
@@ -1260,8 +1301,8 @@ test('the final shutdown event keeps the displayed timeline readable but read-on
   source.readyState = 0 // the browser is retrying
   source.onerror()
   assert.match(w.$('#log').textContent, /the last reply/)
-  for (const id of ['t1', 't2']) assert.equal(w.$(`#tab-${id}`).dataset.state, 'live', 'an error is not an end')
-  assert.doesNotMatch(w.$('[role="tablist"]').textContent + w.$('#tab-state').textContent, /Ended|ended/)
+  for (const id of ['t1', 't2']) assert.equal(w.$(`[data-tab="${id}"]`).dataset.state, 'live', 'an error is not an end')
+  assert.doesNotMatch(w.$('nav[aria-label="Sessions"]').textContent + w.$('#tab-state').textContent, /Ended|ended/)
   assert.equal(w.$('#input').disabled, false)
 
   assert.equal(typeof source.on.shutdown, 'function', 'the window listens for the final event')
