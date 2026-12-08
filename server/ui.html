@@ -288,7 +288,7 @@
   #profile-form { display: grid; gap: 10px; }
   #profile-form label { display: grid; gap: 4px; min-inline-size: 0; }
   #profile-form select { max-inline-size: 100%; }
-  #profile-form .row { justify-content: flex-end; }
+  #profile-form .row { display: flex; gap: 6px; justify-content: flex-end; }
   #profile-form #list-models { justify-self: start; }
   #key-state:empty { display: none; }
   #gemini-warning { margin: 0; padding: 8px 10px; border-radius: var(--r1); color: var(--warn); background: var(--warn-bg); }
@@ -301,7 +301,7 @@
 <aside id="sidebar">
   <div class="brand"><span class="logo" aria-hidden="true"></span>Sidechat</div>
   <nav id="sessions" data-str-label="sessions"></nav>
-  <div id="row-menu" popover="manual" role="menu" tabindex="-1" data-str-label="sessionActions">
+  <div id="row-menu" popover="manual" role="menu" tabindex="-1" data-str-label="sessionActions" hidden>
     <button id="new-chat" type="button" role="menuitem" tabindex="-1" data-str="newChat"></button>
     <button id="dismiss" type="button" role="menuitem" tabindex="-1" data-str="dismiss"></button>
   </div>
@@ -728,8 +728,10 @@ function setTitle(t) {
   const i = t.lastIndexOf(' · ')
   if (i < 0) { $('title').textContent = t; return }
   const span = (className, text) => Object.assign(document.createElement('span'), { className, textContent: text })
-  const lead = t.indexOf(' · ') < i ? t.indexOf(' · ') + 3 : 0
-  $('title').replaceChildren(...(lead ? [span('lead', t.slice(0, lead))] : []), t.slice(lead, i), span('branch', t.slice(i)))
+  // A narrow bar hides the leading "sidechat · ", then the branch; a two-part title has no branch.
+  const lead = t.indexOf(' · ') + 3
+  if (lead - 3 === i) { $('title').replaceChildren(span('lead', t.slice(0, lead)), t.slice(lead)); return }
+  $('title').replaceChildren(span('lead', t.slice(0, lead)), t.slice(lead, i), span('branch', t.slice(i)))
 }
 
 let displayedSmartKey
@@ -1327,6 +1329,7 @@ function openMenu(id) {
   menuFor = id
   for (const b of moreButtons()) b.setAttribute('aria-expanded', b.dataset.more === id)
   applyTabActionState(id)
+  rowMenu.hidden = false // a browser without the Popover API shows it in place
   try { rowMenu.showPopover() } catch {} // already open: it moves to this row's ⋯ button
   ;(menuItems()[0] ?? rowMenu).focus()
 }
@@ -1336,6 +1339,7 @@ function closeMenu(refocus) {
   const row = [...$('sessions').querySelectorAll('[data-tab]')].find(b => b.dataset.tab === menuFor)
   menuFor = undefined
   try { rowMenu.hidePopover() } catch {}
+  rowMenu.hidden = true
   for (const b of moreButtons()) b.setAttribute('aria-expanded', 'false')
   applyTabActionState(tab)
   if (refocus) row?.focus()

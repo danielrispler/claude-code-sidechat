@@ -206,6 +206,23 @@ test('a running answer shows Thinking… until its first text arrives', () => {
   assert.equal(ui.$('#m-b .body').textContent.trim(), '', 'a finished answer never says Thinking…')
 })
 
+test('a narrow top bar can hide the title’s leading "sidechat ·" and its branch, never the only name it has', () => {
+  const parts = ui => [...ui.$('#title').childNodes].map(n => [n.className || 'text', n.textContent])
+  const two = openUi(undefined, { tabs: [{ tab: 't1', title: 'sidechat · scratch' }] })
+  assert.deepEqual(parts(two), [['lead', 'sidechat · '], ['text', 'scratch']])
+  const three = openUi(undefined, { tabs: [{ tab: 't1', title: 'sidechat · app · main' }] })
+  assert.deepEqual(parts(three), [['lead', 'sidechat · '], ['text', 'app'], ['branch', ' · main']])
+})
+
+test('without the Popover API the ⋯ menu stays hidden until a row opens it, and hides again when it closes', () => {
+  const w = openSpaces()
+  assert.equal(w.$('#row-menu').hidden, true)
+  w.more('main #2').click()
+  assert.equal(w.$('#row-menu').hidden, false)
+  w.key(w.document.activeElement, 'Escape')
+  assert.equal(w.$('#row-menu').hidden, true)
+})
+
 test('for an unrecognized language the input keeps the direction of the last text written in it', () => {
   const ui = openUi({ target: { name: 'Klingon' } })
   ui.emit('msg', { id: 'a', kind: 'answer', text: 'שלום', done: true, dir: 'rtl' })
