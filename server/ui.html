@@ -31,7 +31,8 @@
   .mark { font-size: 11px; line-height: 1.4; padding: 0 5px; border: 1px solid currentColor; border-radius: 8px; color: var(--accent); }
   .mark.question { color: var(--warn); }
   #spaces [role="tab"] { padding: 6px 10px; }
-  #tabs [role="tab"] { flex: none; max-width: 14em; padding: 6px 12px; }
+  #tabs [role="tab"] { flex: none; padding: 6px 12px; }
+  #tabs .name { max-width: 14em; }
   [role="tab"][aria-selected="true"] { color: var(--text); }
   [role="tab"][aria-selected="true"]::after { content: ""; position: absolute; }
   #tabs [aria-selected="true"]::after { inset: auto 0 0; border-block-end: 3px solid var(--accent); }
