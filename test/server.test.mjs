@@ -107,13 +107,22 @@ async function snapshotOf(s) {
   }
 }
 
-// Opens the window's event stream; `find(check)` resolves the first chat message
+// A window shows its own tab, visible, as ui.html reports it once its stream (in `text`) names itself.
+async function showsTab(s, text) {
+  const stream = JSON.parse(text.match(/^event: hello\ndata: (.*)$/m)[1]).stream
+  const res = await fetch(`${s.url}/view`, { method: 'POST', headers: await browserHeaders(s), body: JSON.stringify({ stream, tab: s.tab, visible: true, n: 1 }) })
+  assert.equal(res.status, 204)
+}
+
+// Opens the window's event stream, showing its tab; `find(check)` resolves the first chat message
 // matching `check`, and `until(kind)` the first finished one of that kind, each
 // with the raw stream text seen so far.
 async function watch(s) {
   const reader = (await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })).body.getReader()
   const decoder = new TextDecoder()
   let raw = ''
+  while (!/^event: hello\n.*\n\n/m.test(raw)) raw += decoder.decode((await reader.read()).value, { stream: true })
+  await showsTab(s, raw)
   // The first chat message matching `check`, from any frame seen so far or still to come.
   const find = async (check, what) => {
     const end = Date.now() + 6000
@@ -509,7 +518,7 @@ test('the CLI responsibility notice shows once, across servers', async () => {
   } finally { await w.close(); second.parent.kill('SIGKILL') }
 })
 
-// An open window: collects every SSE frame as it arrives.
+// An open window showing its tab: collects every SSE frame as it arrives.
 async function openWindow(s) {
   const res = await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })
   const reader = res.body.getReader()
@@ -518,6 +527,7 @@ async function openWindow(s) {
   void (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }) } } catch {} })()
   const frames = () => tabFrames(s, text)
   await waitFor(() => frames().some(f => f.event === 'snapshot'))
+  await showsTab(s, text)
   return { frames, raw: () => text, snapshot: () => frames().filter(f => f.event === 'snapshot').at(-1).data, close: () => reader.cancel() }
 }
 const prompt = (uuid, text) => ({ kind: 'prompt', uuid, index: 0, text })
