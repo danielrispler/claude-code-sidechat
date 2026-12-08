@@ -257,6 +257,7 @@ test('after a gap, missed keyed blocks replay in order as earlier originals befo
     try {
       const browser = (path, body) => fetch(`${a.result.url}${path}?tab=${tab}`, { method: 'POST', headers: { cookie, origin: a.result.url }, body: JSON.stringify(body) })
       assert.equal((await browser('/settings', { autoTranslate: true })).status, 204)
+      assert.equal((await w.view(tab)).status, 204, 'the window shows the tab')
       const block = (n, kind, uuid, text) => ({ kind, uuid, index: 0, text, n })
       const mirror = body => modPost(a, '/mirror', { session: 'session-a', ...body })
       const shown = uuid => w.tab(tab).filter(f => f.event === 'block' && f.data.uuid === uuid).map(f => f.data)
