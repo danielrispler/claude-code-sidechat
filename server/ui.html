@@ -548,7 +548,6 @@ function showStyle() {
   $('fast').setAttribute('aria-pressed', isFast)
   $('smart').setAttribute('aria-pressed', !isFast)
   $('smart').disabled = !isFast
-  if (isReadOnly()) $('fast').disabled = $('smart').disabled = true
 }
 $('fast').onclick = () => { save({ mirrorMode: 'fast' }); showStyle() }
 $('smart').onclick = () => { save({ mirrorMode: 'smart', smartRouteKey: displayedSmartKey }); showStyle() }
@@ -725,14 +724,15 @@ function banner(text) {
   $('banner').classList.toggle('show', !!text)
 }
 // An ended tab is read-only: its timeline stays, with Copy and Show Original,
-// but nothing that would ask the daemon to act. Dismiss stays.
-const CONTROLS = ['input', 'send', 'investigate', 'new-chat', 'language', 'language-other', 'style', 'fast', 'smart', 'scope-last', 'scope-full', 'ask-engine', 'auto', 'smart-engine']
+// but nothing that would ask the daemon to act. Dismiss stays until the daemon
+// stops. Fast, Smart and Auto-mirror get their own state back from showPreferences.
+const CONTROLS = ['input', 'send', 'investigate', 'new-chat', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']
 const isReadOnly = () => isStopped || models.get(tab)?.entry.state === 'ended'
 function applyReadOnly() {
   const locked = isReadOnly()
   $('dismiss').disabled = isStopped
-  for (const id of CONTROLS) if (locked) $(id).disabled = true
-  for (const id of ['input', 'send', 'investigate', 'new-chat', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']) if (!locked) $(id).disabled = false
+  for (const id of CONTROLS) $(id).disabled = locked
+  if (locked) for (const id of ['fast', 'smart', 'auto']) $(id).disabled = true
   for (const b of document.querySelectorAll('[data-chip]')) b.disabled = locked
 }
 
