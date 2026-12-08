@@ -7,14 +7,15 @@ import { Window } from 'happy-dom'
 
 const UI = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
 
-function openUi(snapshot) {
+// `tab` is the tab the launch named; `tabs` the first `tabs` list.
+function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }] } = {}) {
   const window = new Window({ url: 'http://127.0.0.1:1/?code=abc' })
   const { document } = window
   document.write(UI.replace(/<script\b[^>]*>[\s\S]*<\/script>/, ''))
   // Each post's path, and the tab it named (`?tab=`) in `tabs`.
   const posts = []
   const tabs = []
-  // Every stream the window opened; `emit` feeds the newest, as tab t1 unless told otherwise.
+  // Every stream the window opened; `emit` feeds the newest, as the launch's tab unless told otherwise.
   const sources = []
   class FakeEventSource {
     static CLOSED = 2
@@ -28,18 +29,18 @@ function openUi(snapshot) {
     tabs.push(url.searchParams.get('tab'))
     return { ok: url.pathname !== '/models', json: async () => ({ estimate: 42, confirmation: 'current' }) }
   }
-  // The launch named tab t1, as the server writes it into the page.
-  new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1].replaceAll('__TAB__', 't1'))(document, window.location, window.history, fetch, FakeEventSource)
+  // The launch named `tab`, as the server writes it into the page.
+  new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1].replaceAll('__TAB__', tab))(document, window.location, window.history, fetch, FakeEventSource)
   assert.equal(window.location.search, '')
-  const emit = (name, data, tab = 't1') => sources.at(-1).on[name]({ data: JSON.stringify(name === 'tabs' ? data : { tab, data }) })
-  emit('tabs', [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }])
+  const emit = (name, data, to = tab) => sources.at(-1).on[name]({ data: JSON.stringify(name === 'tabs' || name === 'select' ? data : { tab: to, data }) })
+  emit('tabs', list)
   emit('snapshot', {
     chat: [], mirror: { blocks: [], history: [] }, engines: [],
     settings: { language: 'en', style: 'as-written', scope: 'last' },
     target: { code: 'en', name: 'English', dir: 'ltr' },
     languages: [{ code: 'en', native: 'English' }, { code: 'he', native: 'עברית' }, { code: 'es', native: 'Español' }],
     ...snapshot,
-  })
+  }, tab)
   const $ = selector => document.querySelector(selector)
   const change = (selector, value) => { const el = $(selector); el.value = value; el.dispatchEvent(new window.Event('change')) }
   return { window, document, emit, posts, tabs, sources, $, change }
@@ -453,22 +454,176 @@ test('Investigate asks for confirmation and safely renders file activity', async
   assert.equal(ui.$('#m-inv img'), null)
 })
 
-test('the window shows the tab its launch named, names that tab in each write, and moves to the newest tab when its own ends', () => {
-  const ui = openUi()
-  assert.equal(ui.sources[0].url, '/events')
-  ui.emit('msg', { id: 'other', kind: 'user', text: 'from B', done: true }, 't2')
-  assert.equal(ui.document.getElementById('m-other'), null, "another tab's events are not shown")
-  ui.change('#language', 'he')
-  assert.deepEqual(ui.posts.at(-1), ['/settings', { language: 'he' }])
-  assert.equal(ui.tabs.at(-1), 't1')
+// ---- spaces and session tabs (#53): two clones of `app`, one with two sessions on main
+const ALPHA = { id: '/w/alpha/app/.git', label: 'app (alpha)' }
+const BETA = { id: '/w/beta/app/.git', label: 'app (beta)' }
+const entry = (tab, space, label) => ({ tab, title: 'sidechat · app · main', space, label, state: 'live' })
+const TABS = [entry('t1', ALPHA, 'main #1'), entry('t2', ALPHA, 'main #2'), entry('t3', BETA, 'main')]
+// A window on `TABS` (or `tabs`), launched from `tab`, each tab's snapshot holding one Ask naming it.
+function openSpaces({ tab = 't1', tabs = TABS } = {}) {
+  const ui = openUi({ chat: [{ id: `q-${tab}`, kind: 'user', text: `asked in ${tab}`, done: true }] }, { tab, tabs })
+  for (const t of tabs) if (t.tab !== tab) ui.emit('snapshot', snapshotOf(t.tab), t.tab)
+  const names = selector => [...ui.document.querySelectorAll(`${selector} [role="tab"]`)].map(el => el.textContent.trim())
+  const chosen = selector => ui.document.querySelector(`${selector} [role="tab"][aria-selected="true"]`)
+  return {
+    ...ui,
+    spaces: () => names('#spaces'), sessions: () => names('#tabs'),
+    space: () => chosen('#spaces')?.textContent.trim(), session: () => chosen('#tabs')?.textContent.trim(),
+    shown: () => [...ui.document.querySelectorAll('#log .msg.user .body')].map(el => el.textContent.trim()),
+    tabNamed: (selector, name) => [...ui.document.querySelectorAll(`${selector} [role="tab"]`)].find(el => el.textContent.trim() === name),
+    key: (el, key) => el.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key, bubbles: true })),
+  }
+}
+const snapshotOf = tab => ({
+  chat: [{ id: `q-${tab}`, kind: 'user', text: `asked in ${tab}`, done: true }], mirror: { blocks: [], history: [] }, engines: [],
+  settings: { language: 'en', style: 'as-written', scope: 'last' }, target: { code: 'en', dir: 'ltr' },
+  languages: [{ code: 'en', native: 'English' }], title: 'sidechat · app · main',
+})
 
-  ui.emit('tabs', [{ tab: 't2', title: 'sidechat · b' }])
-  assert.equal(ui.sources.length, 2, 'a fresh stream for the tab it moves to')
-  assert.equal(ui.sources[0].closed, true)
-  ui.emit('tabs', [{ tab: 't2', title: 'sidechat · b' }])
-  ui.emit('snapshot', { chat: [{ id: 'b1', kind: 'user', text: 'B asked', done: true }], mirror: { blocks: [], history: [] }, engines: [],
-    settings: { language: 'en', style: 'as-written', scope: 'last' }, target: { code: 'en', dir: 'ltr' }, languages: [{ code: 'en', native: 'English' }] }, 't2')
-  assert.match(ui.$('#m-b1').textContent, /B asked/)
-  ui.$('#new-chat').click()
-  assert.deepEqual([ui.posts.at(-1), ui.tabs.at(-1)], [['/new-chat', {}], 't2'])
+test('the sidebar lists spaces and the tab row the selected space\'s sessions, each a named tablist; clicking switches the shown tab and title, and a space remembers its tab', () => {
+  const w = openSpaces()
+  assert.equal(w.$('#spaces')?.getAttribute('role'), 'tablist')
+  assert.equal(w.$('#spaces').getAttribute('aria-label'), 'Spaces')
+  assert.equal(w.$('#spaces').getAttribute('aria-orientation'), 'vertical')
+  assert.equal(w.$('#tabs').getAttribute('aria-label'), 'Session tabs')
+  assert.deepEqual(w.spaces(), ['app (alpha)', 'app (beta)'])
+  assert.deepEqual(w.sessions(), ['main #1', 'main #2'])
+  assert.deepEqual([w.space(), w.session()], ['app (alpha)', 'main #1'])
+  assert.deepEqual(w.shown(), ['asked in t1'])
+  assert.equal(w.document.title, 'sidechat · app (alpha) · main #1')
+  assert.equal(w.$('[role="tabpanel"]').getAttribute('aria-labelledby'), w.tabNamed('#tabs', 'main #1').id)
+
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.equal(w.session(), 'main #2')
+  assert.deepEqual(w.shown(), ['asked in t2'])
+  assert.equal(w.document.title, 'sidechat · app (alpha) · main #2')
+  w.tabNamed('#spaces', 'app (beta)').click()
+  assert.deepEqual([w.space(), w.sessions(), w.session()], ['app (beta)', ['main'], 'main'])
+  assert.deepEqual(w.shown(), ['asked in t3'])
+  assert.equal(w.document.title, 'sidechat · app (beta) · main')
+  w.tabNamed('#spaces', 'app (alpha)').click()
+  assert.equal(w.session(), 'main #2', 'the space comes back on the tab last selected in it')
+  assert.deepEqual(w.shown(), ['asked in t2'])
+})
+
+test('activity in another tab or a newly joined tab never changes the selection, while a terminal\'s /sidechat selects its tab and space', () => {
+  const w = openSpaces()
+  w.emit('msg', { id: 'b1', kind: 'user', text: 'busy in t3', done: true }, 't3')
+  w.emit('block', { key: 'k', kind: 'reply', text: 'reply in t2', seq: 1 }, 't2')
+  w.emit('title', 'sidechat · app · other', 't2')
+  w.emit('tabs', [...TABS, entry('t4', BETA, 'feature')])
+  w.emit('snapshot', snapshotOf('t4'), 't4')
+  assert.deepEqual([w.space(), w.session()], ['app (alpha)', 'main #1'])
+  assert.deepEqual(w.shown(), ['asked in t1'])
+  assert.doesNotMatch(w.$('#log').textContent, /reply in t2|busy in t3/)
+  assert.equal(w.document.title, 'sidechat · app (alpha) · main #1')
+
+  w.emit('select', { tab: 't3' })
+  assert.deepEqual([w.space(), w.sessions(), w.session()], ['app (beta)', ['main', 'feature'], 'main'])
+  assert.deepEqual(w.shown(), ['asked in t3', 'busy in t3'], 'what happened there meanwhile is in its tab')
+  w.tabNamed('#spaces', 'app (alpha)').click()
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.match(w.$('#log').textContent, /reply in t2/)
+  assert.equal(w.sources.length, 1, 'one stream all along')
+})
+
+test('each tab keeps its unsent draft and scroll position across switches', () => {
+  const w = openSpaces()
+  const log = w.$('#log')
+  Object.defineProperty(log, 'scrollHeight', { value: 1000 })
+  Object.defineProperty(log, 'clientHeight', { value: 100 })
+  w.$('#input').value = 'half a question for t1'
+  log.scrollTop = 40
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.equal(w.$('#input').value, '', 'a fresh tab has no draft')
+  assert.equal(log.scrollTop, 1000, 'and starts at the newest')
+  w.$('#input').value = 'draft for t2'
+  log.scrollTop = 300
+  w.tabNamed('#spaces', 'app (beta)').click()
+  w.tabNamed('#spaces', 'app (alpha)').click()
+  assert.deepEqual([w.$('#input').value, log.scrollTop], ['draft for t2', 300])
+  w.tabNamed('#tabs', 'main #1').click()
+  assert.deepEqual([w.$('#input').value, log.scrollTop], ['half a question for t1', 40])
+})
+
+test('both tablists work from the keyboard: arrows select and focus the next item, Home and End the ends, and only the selected item is a Tab stop', () => {
+  const w = openSpaces({ tabs: [...TABS, entry('t4', ALPHA, 'feature')] })
+  const stops = selector => [...w.document.querySelectorAll(`${selector} [role="tab"]`)].map(el => el.getAttribute('tabindex'))
+  assert.deepEqual(stops('#tabs'), ['0', '-1', '-1'])
+  w.tabNamed('#tabs', 'main #1').focus()
+  w.key(w.document.activeElement, 'ArrowRight')
+  assert.equal(w.session(), 'main #2')
+  assert.equal(w.document.activeElement.textContent, 'main #2')
+  assert.deepEqual(stops('#tabs'), ['-1', '0', '-1'])
+  w.key(w.document.activeElement, 'End')
+  assert.equal(w.session(), 'feature')
+  w.key(w.document.activeElement, 'ArrowRight')
+  assert.equal(w.session(), 'main #1', 'wraps around')
+  w.key(w.document.activeElement, 'ArrowLeft')
+  assert.equal(w.session(), 'feature')
+  assert.deepEqual(w.shown(), ['asked in t4'])
+
+  w.tabNamed('#spaces', 'app (alpha)').focus()
+  w.key(w.document.activeElement, 'ArrowDown')
+  assert.deepEqual([w.space(), w.session()], ['app (beta)', 'main'])
+  assert.equal(w.document.activeElement.textContent, 'app (beta)')
+  assert.deepEqual(stops('#spaces'), ['-1', '0'])
+  w.key(w.document.activeElement, 'Home')
+  assert.deepEqual([w.space(), w.session()], ['app (alpha)', 'feature'])
+  assert.equal(w.document.activeElement.textContent, 'app (alpha)', 'focus stays in the sidebar')
+})
+
+test('when the selected tab leaves, its nearest sibling is selected; an emptied space disappears and the nearest space takes over, with no new stream', () => {
+  const three = [entry('t1', ALPHA, 'main #1'), entry('t2', ALPHA, 'main #2'), entry('t5', ALPHA, 'feature'), entry('t3', BETA, 'main')]
+  const w = openSpaces({ tab: 't2', tabs: three })
+  assert.equal(w.session(), 'main #2', 'the launch named t2')
+  w.emit('tabs', three.filter(e => e.tab !== 't2'))
+  assert.equal(w.session(), 'feature', 'the next sibling')
+  w.emit('tabs', [three[0], three[3]])
+  assert.equal(w.session(), 'main #1', 'else the previous one')
+  w.emit('tabs', [three[3]])
+  assert.deepEqual([w.spaces(), w.space(), w.session()], [['app (beta)'], 'app (beta)', 'main'])
+  assert.deepEqual(w.shown(), ['asked in t3'])
+  w.emit('tabs', [])
+  assert.deepEqual([w.spaces(), w.sessions()], [[], []])
+  assert.equal(w.sources.length, 1)
+})
+
+test('a window reopened from B shows every tab and selects B', () => {
+  const w = openSpaces({ tab: 't3' })
+  assert.deepEqual([w.spaces(), w.space(), w.session()], [['app (alpha)', 'app (beta)'], 'app (beta)', 'main'])
+  assert.deepEqual(w.shown(), ['asked in t3'])
+})
+
+test('writes name the selected tab, and an Ask or Investigate started in one tab finishes there after a switch, leaving the other tab\'s draft alone', async () => {
+  const w = openSpaces({ tab: 't1' })
+  w.$('#input').value = 'question in t1'
+  w.$('#send').click()
+  w.tabNamed('#tabs', 'main #2').click()
+  w.$('#input').value = 'draft in t2'
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual([w.posts.at(-1)[0], w.tabs.at(-1)], ['/ask', 't1'])
+  assert.equal(w.$('#input').value, 'draft in t2')
+  w.change('#style', 'explain-simply')
+  assert.deepEqual([w.posts.at(-1), w.tabs.at(-1)], [['/settings', { style: 'explain-simply' }], 't2'])
+  w.tabNamed('#tabs', 'main #1').click()
+  assert.equal(w.$('#input').value, '', 'the sent question left t1\'s draft')
+
+  w.$('#input').value = 'which files?'
+  w.$('#investigate').click()
+  await new Promise(r => setTimeout(r, 0))
+  w.emit('select', { tab: 't3' })
+  w.$('#confirm-investigate').click()
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual([w.posts.at(-1), w.tabs.at(-1)], [['/investigate', { question: 'which files?', confirmation: 'current' }], 't1'])
+})
+
+test('the budget warning follows the selected tab\'s usage', () => {
+  const w = openSpaces()
+  w.emit('usage', { estimatedBudgetTokens: 1_700_000 }, 't2')
+  assert.equal(w.$('#budget').textContent, '', "t2's usage is not t1's")
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.match(w.$('#budget').textContent, /80%/)
+  w.tabNamed('#tabs', 'main #1').click()
+  assert.equal(w.$('#budget').textContent, '')
 })

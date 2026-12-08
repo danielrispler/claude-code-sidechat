@@ -981,14 +981,17 @@ test('/open launches a fresh single-use URL each time', { skip: process.platform
   } finally { s.parent.kill('SIGKILL') }
 })
 
-test('/open with a window already connected launches nothing and says where it is', async () => {
-  const s = await start()
+test('/open with a window already connected launches nothing and says where it is and what it selected', async () => {
+  const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'sidechat-folder-')))
+  const s = await start({ cwd: folder })
   try {
     const res = await fetch(`${s.url}/events`, { headers: await browserHeaders(s) })
     const reader = res.body.getReader()
     await reader.read()
     const opened = await fetch(`${s.url}/open`, { method: 'POST', headers: { 'x-sidechat-token': s.token } })
-    assert.deepEqual(await opened.json(), { state: 'already-open', url: s.url })
+    const { state, url, selected } = await opened.json()
+    assert.deepEqual({ state, url }, { state: 'already-open', url: s.url })
+    assert.deepEqual(selected, { space: basename(folder), label: 'session' })
     await reader.cancel()
   } finally { s.parent.kill('SIGKILL') }
 })

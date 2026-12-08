@@ -27,6 +27,8 @@ import { createUserScope } from './user-scope.mjs'
 
 const UI = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8')
 const POLL_MS = 20_000 // the longest a bridge's command poll is held open
+// The longest a launch holds the next one while its window connects; tests shorten it.
+const LAUNCH_WAIT_MS = Number(process.env.SIDECHAT_LAUNCH_WAIT_MS) || 10_000
 
 const readJson = req =>
   new Promise(resolve => {
@@ -171,6 +173,35 @@ export async function startApp({ startHelper, onEnd }) {
     return `${base}/?code=${code}`
   }
 
+  // One window: a connected one is never duplicated, and the caller's tab is
+  // selected in it (`select`); the OS focus stays where the developer put it.
+  // Launches take turns: one that started a browser holds the next caller
+  // until its window connects or the wait runs out.
+  const isOpen = () => [...clients].some(c => !c.destroyed)
+  let launching // settles when the launched window connects, or the wait is over
+  let connected = () => {}
+  async function open(entry, base) {
+    while (launching) await launching
+    if (isOpen()) {
+      broadcast(frame('select', { tab: entry.tab }))
+      return 'already-open'
+    }
+    const { promise, resolve } = Promise.withResolvers()
+    let timer
+    const settle = () => {
+      clearTimeout(timer)
+      if (launching === promise) { launching = undefined; connected = () => {} }
+      resolve()
+    }
+    launching = promise
+    connected = settle
+    let state = 'failed'
+    for (const cmd of launchCommands(launchUrl(base, entry.tab))) if (await launch(cmd)) { state = cmd.kind; break }
+    if (state === 'failed') settle()
+    else if (launching === promise) timer = setTimeout(settle, LAUNCH_WAIT_MS)
+    return state
+  }
+
   let port = 0
   const server = createServer(async (req, res) => {
     // Defense against DNS rebinding: only our own address.
@@ -210,6 +241,7 @@ export async function startApp({ startHelper, onEnd }) {
         res.write(frame('snapshot', { tab: entry.tab, data: entry.attachment.snapshot() }))
       }
       req.on('close', () => clients.delete(res))
+      connected()
       return
     }
     if (req.method !== 'POST') { res.writeHead(404).end(); return }
@@ -275,12 +307,12 @@ export async function startApp({ startHelper, onEnd }) {
         res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(launchUrl(base, entry.tab))
         return
       case '/open': {
-        // One window: a connected one is never duplicated.
-        let state = 'failed'
-        if ([...clients].some(c => !c.destroyed)) state = 'already-open'
-        else for (const cmd of launchCommands(launchUrl(base, entry.tab))) if (await launch(cmd)) { state = cmd.kind; break }
+        const state = await open(entry, base)
         log(`open: ${state}`)
-        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ state, url: base }))
+        await attachment.located()
+        const shown = tabList().find(e => e.tab === entry.tab)
+        const selected = shown?.space && { space: shown.space.label, label: shown.label }
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ state, url: base, ...(selected && { selected }) }))
         return
       }
       case '/end':
