@@ -4,6 +4,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { readCliProfile } from './cli.mjs'
+import { isLanguage, normalizeLanguage } from './language.mjs'
 import { validEndpoint } from './profile-store.mjs'
 import { validApiKey } from './openai.mjs'
 
@@ -60,6 +61,11 @@ export function createUserScope({ store, stored, log }) {
   const watchers = new Set()
   // Set once the CLI engine's responsibility notice has been shown; the window can't set it.
   let cliNoticeShown = stored.cliNoticeShown === true
+  // Whether a target language was ever set through the window, by the picker or the browser
+  // guess: every save writes a language, so the saved one alone can't tell a choice from the default.
+  // A non-English one saved before this was recorded was a choice.
+  let languageChosen = stored.languageChosen === true
+    || (isLanguage(stored.language) && normalizeLanguage(stored.language) !== 'en')
 
   return {
     store,
@@ -87,10 +93,14 @@ export function createUserScope({ store, stored, log }) {
       cliNoticeShown = true
       return true
     },
+    languageChosen: () => languageChosen,
     // Keeps the rest of the file (the developer's profiles) as it is now, edits since startup included.
-    saveDefaults(prefs) {
-      try { store.saveSettings({ ...prefs, ...(cliNoticeShown && { cliNoticeShown }) }) }
+    // `choosesLanguage`: these defaults carry a language the window set.
+    saveDefaults(prefs, { choosesLanguage = false } = {}) {
+      const chosen = languageChosen || choosesLanguage
+      try { store.saveSettings({ ...prefs, ...(cliNoticeShown && { cliNoticeShown }), ...(chosen && { languageChosen: chosen }) }) }
       catch (err) { log(`prefs not saved: ${err.code ?? 'configuration error'}`); return false }
+      languageChosen = chosen
       return true
     },
   }

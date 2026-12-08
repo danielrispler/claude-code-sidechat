@@ -235,7 +235,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   selectTranslations()
 
   // This attachment's choices become the defaults the next session starts with.
-  const savePrefs = () => user.saveDefaults({ ...settings, freeAuto: policy.freeAuto })
+  const savePrefs = choosesLanguage => user.saveDefaults({ ...settings, freeAuto: policy.freeAuto }, { choosesLanguage })
 
   function preferences() {
     const target = targetOf(settings.language)
@@ -246,7 +246,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       smartUsesCredit: !isPassThrough(target, settings.style),
     }
   }
-  const snapshot = () => ({ chat, mirror, engines: user.engines(), presets: PRESETS, languages: LANGUAGES, usage, title, ...preferences() })
+  const snapshot = () => ({ chat, mirror, engines: user.engines(), presets: PRESETS, languages: LANGUAGES, languageChosen: user.languageChosen(), usage, title, ...preferences() })
   // The shared engine list changed: fall back from a removed engine and drop consent for a changed destination.
   const unwatch = user.watch(() => {
     if (!Object.hasOwn(profiles, settings.smartEngine)) settings.smartEngine = 'claude-haiku'
@@ -807,7 +807,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       applySettings(body)
       if (previousLanguage !== settings.language) fast = { state: 'checking' }
       syncMirrorPolicy(previous, body.mirrorRoute === undefined || sameRoute(body.mirrorRoute, previous) ? body.autoTranslate : undefined)
-      if (!savePrefs()) {
+      if (!savePrefs('language' in body && VALID.language(body.language))) {
         ;({ settings, fast, policy } = before)
         send('settings', preferences())
         return 503
