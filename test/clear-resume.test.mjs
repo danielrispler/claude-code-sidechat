@@ -55,6 +55,8 @@ test('a clear keeps the tab, starts it over at a divider, and dispatches nothing
 
     assert.equal((await modPost(a, '/boundary', { session: 'session-a', reason: 'clear' })).status, 204)
     const cleared = await current(a, cookie)
+    assert.ok(await waitFor(() => w.snapshot(a.result.tab)?.boundary === true), 'the open window is told its markers start over here')
+    assert.equal(cleared.boundary, undefined, "a stream's opening snapshot is no boundary")
     assert.deepEqual(cleared.mirror.blocks, [], 'the Mirror starts over')
     assert.equal(cleared.chat.at(-1)?.kind, 'divider')
     assert.equal(cleared.chat.at(-1)?.text, 'new session')

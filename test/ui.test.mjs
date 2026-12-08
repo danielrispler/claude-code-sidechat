@@ -716,7 +716,7 @@ test('a clear or resume clears the tab\'s unread and question markers, and a tab
   w.$('#log').scrollTop = 0
   assert.deepEqual(w.read('#tabs'), ['main #1 1 question', 'main #2 new 1 question'])
   // t2's /clear: the daemon resets its Mirror and sends its boundary snapshot.
-  w.emit('snapshot', { ...snapshotOf('t2'), chat: [...snapshotOf('t2').chat, { id: 'd', kind: 'divider', text: 'new session', done: true }] }, 't2')
+  w.emit('snapshot', { ...snapshotOf('t2'), chat: [...snapshotOf('t2').chat, { id: 'd', kind: 'divider', text: 'new session', done: true }], boundary: true }, 't2')
   assert.deepEqual(w.read('#tabs'), ['main #1 1 question', 'main #2'])
   assert.deepEqual(w.read('#spaces'), ['app (alpha) 1 question', 'app (beta)'])
 
@@ -728,10 +728,43 @@ test('a clear or resume clears the tab\'s unread and question markers, and a tab
   assert.deepEqual(w.read('#spaces'), ['app (alpha) 1 question'], 't2 ended: only t1\'s own question remains')
 })
 
+test("a reconnected stream's snapshots keep each tab's unread and question markers, and mark a tab whose newest activity came while the stream was down", () => {
+  const w = openSpaces()
+  const r = live('reply', { text: 'busy' })
+  const u1 = live('ask', { toolUseId: 'u1', questions: QUESTIONS })
+  w.emit('block', r, 't2')
+  w.emit('block', u1, 't2')
+  w.emit('msg', { id: 'a3', kind: 'answer', text: 'Partly', done: false, seq: 50 }, 't3')
+  w.tabNamed('#spaces', 'app (beta)').click()
+  w.tabNamed('#spaces', 'app (alpha)').click()
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new 1 question', 'app (beta)'])
+
+  // The browser reconnects: the daemon sends every tab's snapshot again. t2's is
+  // what the window already had; t3's answer finished while the stream was down.
+  w.emit('hello', { stream: 's2' })
+  w.emit('tabs', TABS)
+  w.emit('snapshot', snapshotOf('t1'), 't1')
+  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [r, u1], history: [] } }, 't2')
+  w.emit('snapshot', { ...snapshotOf('t3'), chat: [...snapshotOf('t3').chat, { id: 'a3', kind: 'answer', text: 'Partly, then all', done: true, seq: 50 }] }, 't3')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'], "t2's unread survives a snapshot that brings nothing new")
+  assert.deepEqual(w.read('#spaces'), ['app (alpha) new 1 question', 'app (beta) new'], "t3's answer came while the stream was down")
+
+  // A reply that arrived during the gap in a tab with nothing unread marks it too.
+  w.tabNamed('#tabs', 'main #2').click()
+  w.tabNamed('#tabs', 'main #1').click()
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 1 question'])
+  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [r, u1, live('reply', { text: 'while away' })], history: [] } }, 't2')
+  assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
+})
+
 test('the opening load, replayed blocks, tool steps and re-sent translations stay quiet, while a replayed card still counts as waiting', () => {
   const w = openSpaces()
   const r = live('reply', { text: 'Looking.' })
   w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [prompt('go'), r], history: [{ kind: 'reply', text: 'old' }] } }, 't2')
+  // The reply is new to the window: the reader reads it, and nothing below adds to it.
+  w.tabNamed('#tabs', 'main #2').click()
+  w.tabNamed('#tabs', 'main #1').click()
   w.emit('block', prompt('opening load'), 't2')
   w.emit('block', reply('replayed after a gap'), 't2')
   w.emit('block', card('u1', QUESTIONS), 't2')

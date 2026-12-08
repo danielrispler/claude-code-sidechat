@@ -705,7 +705,8 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     watermark = 0
     chat.push({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new session', done: true })
     threadStart = chat.length
-    send('snapshot', snapshot())
+    // The window's markers start over here, and only here.
+    send('snapshot', { ...snapshot(), boundary: true })
   }
 
   // What the mod saw: the session id and directory it read. False for a stale

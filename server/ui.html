@@ -840,6 +840,13 @@ function waiting(m) {
   const answered = new Set(blocks.filter(b => b.kind === 'tool-result').map(b => b.toolUseId))
   return blocks.filter(b => b.kind === 'ask' && !answered.has(b.toolUseId)).length
 }
+// What sets a tab's unread marker: an Ask answer with more to read than the tab
+// has, or a new prompt, reply or question card it has not had.
+function isNewAnswer(m, x) {
+  const was = m.view.chat.get(x.id)
+  return x.kind === 'answer' && !x.queued && (x.text !== (was?.text ?? '') || (x.done && !was?.done))
+}
+const isNewBlock = (m, b) => b.isNew && !m.view.blocks.has(b.key) && TRANSLATABLE.has(b.kind)
 // The newest activity of the selected tab is in view: it is read.
 function seen() {
   const m = models.get(shown)
@@ -956,10 +963,14 @@ function connect() {
   stream.addEventListener('tabs', e => updateTabs(JSON.parse(e.data)))
   stream.addEventListener('select', e => { const { tab: id } = JSON.parse(e.data); if (models.has(id)) select(id) })
   on('usage', (m, u) => { (m.snap ??= {}).usage = u }, showUsage)
+  // A tab's first snapshot (its opening load) and a clear or resume
+  // (`boundary`) start it over, unread. Any other is the stream coming back:
+  // the tab stays as unread as it was, and activity it missed meanwhile marks it.
   on('snapshot', (m, s) => {
-    const { chat, mirror, ...rest } = s
+    const { chat, mirror, boundary, ...rest } = s
+    if (boundary || !m.snap) m.unread = false
+    else if (chat.some(x => isNewAnswer(m, x)) || mirror.blocks.some(b => isNewBlock(m, b))) m.unread = true
     m.snap = rest
-    m.unread = false // the session's starting point: its opening load, or a clear or resume
     m.view.chat = new Map(chat.map(x => [x.id, x]))
     m.view.blocks = new Map(mirror.blocks.map(b => [b.key, b]))
     m.view.history = mirror.history
@@ -997,12 +1008,11 @@ function connect() {
     paint()
   })
   on('msg', (m, x) => {
-    const was = m.view.chat.get(x.id)
-    if (x.kind === 'answer' && !x.queued && (x.text !== (was?.text ?? '') || (x.done && !was?.done))) m.unread = true
+    if (isNewAnswer(m, x)) m.unread = true
     m.view.chat.set(x.id, x)
   }, x => { if (x.kind === 'answer') followDirection(x, x.text); paint() })
   on('block', (m, b) => {
-    if (b.isNew && !m.view.blocks.has(b.key) && TRANSLATABLE.has(b.kind)) m.unread = true
+    if (isNewBlock(m, b)) m.unread = true
     m.view.blocks.set(b.key, b)
   }, b => { followDirection(b, b.translation); paint() })
   on('title', (m, t) => { (m.snap ??= {}).title = t }, showTitle)
