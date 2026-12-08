@@ -88,12 +88,13 @@ const server = net.createServer(socket => {
     // Raced the last detach: the bridge retries discovery against a new generation.
     if (state !== 'serving' || socket.destroyed) return socket.destroy()
     socket.setTimeout(0)
-    clearTimeout(unclaimed)
     let tab, token
     try { ({ tab, token } = app.attach({ session, cwd, env })) } catch (err) {
+      // Still unclaimed: with nobody else attached, the timer still ends it.
       log(`attach failed: ${err.code ?? err.message}`)
       return socket.destroy()
     }
+    clearTimeout(unclaimed)
     attachments.set(tab, { token, socket })
     onHeld = hold(socket, tab, leases.open(tab))
     sendLine(socket, attached(tab, { token }))
