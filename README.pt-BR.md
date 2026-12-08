@@ -1,0 +1,19 @@
+[English](README.md) · [简体中文](README.zh-CN.md) · [Español](README.es.md) · Português · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [العربية](README.ar.md) · [繁體中文](README.zh-TW.md) · [עברית](README.he.md)
+
+# claude-code-sidechat
+
+![A janela do Sidechat ao lado de uma sessão do Claude Code](docs/assets/sidechat-window.png)
+
+O Sidechat é um tradutor ao vivo, uma janela lateral de navegador e um assistente de perguntas e respostas para o Claude Code que não polui a sessão principal: qualquer idioma, com suporte a escrita da direita para a esquerda. Ele espelha cada turno no seu idioma (ou em inglês simples) e responde perguntas sobre a sessão sem adicionar nada ao contexto da sessão principal.
+
+## Instalação
+
+```
+/plugin install sidechat --marketplace danielrispler/claude-code-sidechat
+```
+
+Depois, no Claude Code, execute `/sidechat`. A janela abre. No menu **Language**, escolha o idioma de destino pelo nome nativo, ou escolha **Other…** e digite o nome ou o código de um idioma.
+
+Para todo o resto (mecanismos, o que é enviado e armazenado, configuração), veja o [README em inglês](README.md).
+
+Traduzido do inglês; correções são bem-vindas. Issues em português são bem-vindas.

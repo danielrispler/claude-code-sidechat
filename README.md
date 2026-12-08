@@ -1,3 +1,5 @@
+English · [简体中文](README.zh-CN.md) · [Español](README.es.md) · [Português](README.pt-BR.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [العربية](README.ar.md) · [繁體中文](README.zh-TW.md) · [עברית](README.he.md)
+
 # claude-code-sidechat
 
 Live translator, sidecar browser window, and zero-pollution Q&A assistant for Claude Code: any language, with RTL support.
