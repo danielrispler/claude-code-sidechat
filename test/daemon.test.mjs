@@ -178,6 +178,30 @@ test('cleanup kills only processes still running, never the pid of one that alre
   } finally { process.kill = kill; t.cleanup() }
 })
 
+// Windows hands a freed pid to the next process at once, so a terminal's new
+// daemon or bridge can get a pid the harness saw gone in an earlier test.
+// Played here by marking the next pids gone before the terminal starts.
+test('a pid seen gone earlier and then reported by a new terminal process is alive to the harness, and cleanup kills it', async () => {
+  const t = terminals()
+  const sent = []
+  const kill = process.kill
+  try {
+    const next = Number(execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }))
+    process.kill = () => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }) }
+    for (let pid = next + 1; pid < next + 400; pid++) isAlive(pid)
+    process.kill = kill
+    const a = await t.start()
+    assert.equal(a.result?.type, 'attached', JSON.stringify(a.lines))
+    assert.ok(a.result.pid > next && a.result.pid < next + 400 && a.bridgePid > next && a.bridgePid < next + 400, 'its pids were marked gone before it started')
+    assert.ok(isAlive(a.result.pid) && isAlive(a.bridgePid), 'its daemon and bridge are alive')
+    process.kill = (pid, signal) => { sent.push([pid, signal]); return kill.call(process, pid, signal) }
+    t.cleanup()
+    process.kill = kill
+    const killed = sent.filter(([, signal]) => signal === 'SIGKILL').map(([pid]) => pid)
+    assert.ok(killed.includes(a.result.pid) && killed.includes(a.bridgePid), 'cleanup kills its daemon and bridge')
+  } finally { process.kill = kill; t.cleanup() }
+})
+
 test('a startup lock left by a dead process, or held far too long, does not block startup', async () => {
   const dead = execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' })
   for (const [holder, age] of [[dead, 0], [String(process.pid), 60]]) {
