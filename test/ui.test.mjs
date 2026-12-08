@@ -841,6 +841,17 @@ test('dragging the sidebar edge resizes it within its limits, and the width hold
   assert.equal(width(), 280, 'a move after letting go changes nothing')
 })
 
+test('a drag that loses its pointer capture stops, so later moves over the edge change nothing', () => {
+  const ui = openUi()
+  const { edge, width } = sidebarEdge(ui)
+  const pointer = (type, clientX) => edge.dispatchEvent(new ui.window.PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX }))
+  pointer('pointerdown', 248)
+  pointer('pointermove', 300)
+  pointer('lostpointercapture', 300)
+  pointer('pointermove', 400)
+  assert.equal(width(), 300)
+})
+
 test('a browser that refuses storage still renders the window, and the sidebar edge still resizes at the default width', () => {
   const refuse = () => { throw new DOMException('The operation is insecure.', 'SecurityError') }
   const ui = openUi(undefined, { tabs: TABS, storage: refuse })
@@ -882,6 +893,20 @@ test('in a narrow window the sidebar opens as a drawer from the top bar, and clo
   w.row('main #2').click()
   assert.equal(drawer.open, false)
   assert.deepEqual([w.session(), w.shown()], ['main #2', ['asked in t2']])
+})
+
+test('moving the session list into or out of the drawer closes an open ⋯ menu, so the next ⋯ click opens it again', () => {
+  const w = openSpaces()
+  const menu = w.$('header button[aria-label="Show sessions"]')
+  const drawer = w.document.getElementById(menu.getAttribute('aria-controls'))
+  w.more('main #2').click()
+  menu.click()
+  assert.equal(w.more('main #2').getAttribute('aria-expanded'), 'false', 'opening the drawer')
+  w.more('main #2').click()
+  drawer.dispatchEvent(new w.window.MouseEvent('click', { bubbles: true }))
+  assert.equal(w.more('main #2').getAttribute('aria-expanded'), 'false', 'closing the drawer')
+  w.more('main #2').click()
+  assert.equal(w.more('main #2').getAttribute('aria-expanded'), 'true')
 })
 
 test('when the selected tab leaves, its nearest sibling is selected; an emptied space disappears and the nearest space takes over, with no new stream', () => {

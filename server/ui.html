@@ -1342,12 +1342,15 @@ document.addEventListener('pointerdown', e => { if (menuFor !== undefined && !ro
 const sidebar = $('sidebar')
 const drawer = $('drawer')
 const drawerMedia = document.defaultView.matchMedia?.('(width < 640px)')
+// Moving the list disconnects the ⋯ menu's popover, so close it first.
 function closeDrawer() {
+  closeMenu()
   if (drawer.open) drawer.close()
   if (sidebar.parentElement === drawer) document.body.prepend(sidebar)
 }
 $('menu-button').onclick = () => {
   if (drawer.open) return
+  closeMenu()
   drawer.append(sidebar)
   drawer.showModal()
   ;(sidebar.querySelector('[aria-current="true"]') ?? sidebar.querySelector('[data-space]'))?.focus()
@@ -1404,6 +1407,7 @@ sidebarEdge.addEventListener('pointerdown', e => {
     sidebarEdge.removeEventListener('pointermove', move)
     sidebarEdge.removeEventListener('pointerup', end)
     sidebarEdge.removeEventListener('pointercancel', end)
+    sidebarEdge.removeEventListener('lostpointercapture', end)
     sidebarEdge.classList.remove('dragging')
     setSidebarWidth(sidebarWidth)
   }
@@ -1411,6 +1415,7 @@ sidebarEdge.addEventListener('pointerdown', e => {
   sidebarEdge.addEventListener('pointermove', move)
   sidebarEdge.addEventListener('pointerup', end)
   sidebarEdge.addEventListener('pointercancel', end)
+  sidebarEdge.addEventListener('lostpointercapture', end)
 })
 
 // One stream carries every tab: `tabs` lists them, `select` is a terminal's
