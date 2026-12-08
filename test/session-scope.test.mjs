@@ -70,6 +70,7 @@ test('a key file edit withdraws every tab’s paid consent before the next dispa
     const w = await openWindow(a.result.url, cookie)
     try {
       assert.ok(await waitFor(() => w.snapshot(a.result.tab) && w.snapshot(b.result.tab)))
+      assert.equal((await w.view(a.result.tab)).status, 204, 'the window shows A')
       await consent(a, cookie)
       await consent(b, cookie)
       const before = api.requests.length
@@ -86,10 +87,12 @@ test('a key file edit withdraws every tab’s paid consent before the next dispa
         assert.equal(s.settings.autoTranslate, false, 'consent is withdrawn in each tab')
         assert.match(s.mirrorNotice, /quota|API key/)
       }
+      assert.equal((await w.view(b.result.tab)).status, 204, 'the window shows B')
       assert.equal((await modPost(b, '/mirror', { session: 'session-b', blocks: [reply('b1', 'Later.')] })).status, 204)
       await new Promise(r => setTimeout(r, 300))
       assert.equal(paidCalls(before).length, 1, 'B spends nothing without fresh consent')
 
+      assert.equal((await w.view(a.result.tab)).status, 204, 'the window shows A again')
       await consent(a, cookie)
       assert.equal((await modPost(a, '/mirror', { session: 'session-a', blocks: [reply('a3', 'Approved again.')] })).status, 204)
       assert.ok(await waitFor(() => blockOf(w, a, 'a3')?.translation))

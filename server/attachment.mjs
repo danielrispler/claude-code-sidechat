@@ -79,7 +79,8 @@ const sameRoute = (a, b) => a?.kind === b.kind && a.token === b.token
 
 // `deliver(command)` hands a model command (a Claude call) to this attachment's
 // mod; its result comes back through `receiveModelResult`. `send(event, data)`
-// reaches this attachment's window and `isWatched()` says whether one is open.
+// reaches this attachment's window and `isWatched()` says whether the window
+// shows this tab, selected and visible: only then does automatic work start.
 // `startHelper` spawns a child process; this attachment owns it until `close()`.
 // `moved()` is told when the session's space or branch changed.
 export function createAttachment({ user, session, cwd, defaults = {}, dir, send, isWatched, deliver, startHelper: spawnChild, apple, log, moved = () => {} }) {
@@ -111,6 +112,9 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
   const translationCache = new WeakMap()
   let activeTranslationKey
   let mirrorQueue = Promise.resolve()
+  // Counts the times this tab stopped being watched (`pause`): automatic work
+  // queued before the latest is never dispatched, even once it is watched again.
+  let watchPeriod = 0
   const helpers = new Set() // child processes this attachment started
   const pendingModel = new Map() // id -> settle, for Claude calls run by the mod
   // Every mod call whose result hasn't come back, settled or not: a cancelled or
@@ -532,6 +536,10 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     const target = targetOf(language)
     const isFast = !isRetry && settings.mirrorMode === 'fast' && mirrorRoute().kind !== 'paid'
     const version = policy.consentVersion
+    const period = watchPeriod
+    // Automatic work goes out only while its tab is still watched, in the same
+    // period, with the consent and language it was queued under.
+    const isStillAutomatic = () => isWatched() && period === watchPeriod && settings.autoTranslate && version === policy.consentVersion && language === settings.language
     // The engine as it was when queued: a profile edit or a new key since then refuses the call.
     const engine = JSON.stringify([profiles[id]?.revision, user.credentialOf(id)])
     const job = {}
@@ -543,7 +551,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     // Pass-through waits its turn too, so blocks appear in the session's order.
     mirrorQueue = mirrorQueue.then(async () => {
       user.refresh()
-      if (!isCurrent() || (automatic && (!isWatched() || !settings.autoTranslate || version !== policy.consentVersion || language !== settings.language))) return
+      if (!isCurrent() || (automatic && !isStillAutomatic())) return
       if (isPassThrough(target, style)) {
         const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: q.header, question: q.question, options: q.options.map(o => o.description) })) : block.text
         Object.assign(block, { translation, via: 'pass-through', error: undefined, isTranslating: false }, written(target, ''))
@@ -554,7 +562,7 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
       if (isFast) {
         // A language change during a check chains another; wait for the last.
         while (fastCheck) await fastCheck
-        if (fast.state === 'ready' && fast.target === target.code && isCurrent()) await translateFast(block, target, isCurrent)
+        if (fast.state === 'ready' && fast.target === target.code && isCurrent() && (!automatic || isStillAutomatic())) await translateFast(block, target, isCurrent)
         return
       }
       if (engine !== JSON.stringify([profiles[id]?.revision, user.credentialOf(id)])) {
@@ -728,6 +736,8 @@ export function createAttachment({ user, session, cwd, defaults = {}, dir, send,
     located: () => titleQueue,
     // A window opened on this attachment.
     windowOpened: checkFast,
+    // The tab stopped being watched: queued automatic work is dropped before dispatch.
+    pause() { watchPeriod++ },
     receiveTranscript({ session: next, cwd: nextCwd, messages: incoming }) {
       if (!observe(next, nextCwd)) return 409
       if (Array.isArray(incoming)) messages = incoming

@@ -185,7 +185,7 @@ const $ = id => document.getElementById(id)
 // session names its tab (`to`, the selected one unless said); engine profiles
 // belong to no tab.
 let tab = '__TAB__'
-const post = (path, body, to = tab) => fetch(path === '/profiles' || path === '/models' ? path : `${path}?tab=${encodeURIComponent(to)}`, {
+const post = (path, body, to = tab) => fetch(path === '/profiles' || path === '/models' || path === '/view' ? path : `${path}?tab=${encodeURIComponent(to)}`, {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 })
 
@@ -777,7 +777,7 @@ function waiting(m) {
 // The newest activity of the selected tab is in view: it is read.
 function seen() {
   const m = models.get(shown)
-  if (!m?.unread || document.visibilityState === 'hidden' || !isAtBottom()) return
+  if (!m?.unread || document.visibilityState !== 'visible' || !isAtBottom()) return
   m.unread = false
   markNav()
 }
@@ -795,6 +795,7 @@ function select(id, { focus } = {}) {
   showTitle()
   if (shown === id) return
   shown = id
+  reportView()
   view = m?.view ?? newView()
   $('input').value = m?.draft ?? ''
   if (m?.snap?.languages) showSnapshot(m.snap)
@@ -805,6 +806,18 @@ function select(id, { focus } = {}) {
   log.scrollTop = !m || m.atBottom ? log.scrollHeight : m.scrollTop
   seen()
 }
+// Auto-mirror runs only in the tab this window shows while the page is
+// visible, so the daemon is told both on each change, over the stream it named
+// (`hello`); `n` orders the reports. Focus is never reported: reading beside
+// the terminal keeps translating. Until a report lands the daemon treats the
+// window as showing nothing.
+let streamName
+let reports = 0
+function reportView() {
+  if (streamName) post('/view', { stream: streamName, tab: shown ?? '', visible: document.visibilityState === 'visible', n: ++reports }).catch(() => {})
+}
+document.addEventListener('visibilitychange', reportView)
+
 function selectSpace(key, focus) {
   const id = picked.get(key) ?? inSpace(order, key)[0]?.tab
   if (id !== undefined) select(id, { focus })
@@ -873,6 +886,7 @@ function connect() {
     seen()
   })
   const merge = (m, data) => Object.assign(m.snap ??= {}, data)
+  stream.addEventListener('hello', e => { streamName = JSON.parse(e.data).stream; reportView() })
   stream.addEventListener('tabs', e => updateTabs(JSON.parse(e.data)))
   stream.addEventListener('select', e => { const { tab: id } = JSON.parse(e.data); if (models.has(id)) select(id) })
   on('usage', (m, u) => { (m.snap ??= {}).usage = u }, showUsage)

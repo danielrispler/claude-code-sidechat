@@ -32,7 +32,7 @@ function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidec
   // The launch named `tab`, as the server writes it into the page.
   new Function('document', 'location', 'history', 'fetch', 'EventSource', UI.match(/<script\b[^>]*>([\s\S]*)<\/script>/)[1].replaceAll('__TAB__', tab))(document, window.location, window.history, fetch, FakeEventSource)
   assert.equal(window.location.search, '')
-  const emit = (name, data, to = tab) => sources.at(-1).on[name]({ data: JSON.stringify(name === 'tabs' || name === 'select' ? data : { tab: to, data }) })
+  const emit = (name, data, to = tab) => sources.at(-1).on[name]?.({ data: JSON.stringify(name === 'tabs' || name === 'select' || name === 'hello' ? data : { tab: to, data }) })
   emit('tabs', list)
   emit('snapshot', {
     chat: [], mirror: { blocks: [], history: [] }, engines: [],
@@ -756,4 +756,37 @@ test('markers change in place: activity elsewhere never moves focus or the selec
   assert.ok(w.document.activeElement === focused, 'the same item keeps focus')
   assert.equal(w.tabNamed('#spaces', 'app (alpha)').getAttribute('aria-selected'), 'true')
   assert.deepEqual(w.read('#tabs'), ['main #1', 'main #2 new 1 question'])
+})
+
+test('the window reports the selected tab and page visibility over its stream, never focus, and nothing before the stream names itself', () => {
+  const w = openSpaces()
+  let visibility = 'visible'
+  Object.defineProperty(w.document, 'visibilityState', { configurable: true, get: () => visibility })
+  const views = () => w.posts.filter(([path]) => path === '/view').map(([, body]) => body)
+  assert.deepEqual(views(), [], 'no report before the stream names itself: the daemon treats the window as showing nothing')
+
+  w.emit('hello', { stream: 's1' })
+  assert.deepEqual(views().at(-1), { stream: 's1', tab: 't1', visible: true, n: 1 })
+  w.tabNamed('#tabs', 'main #2').click()
+  assert.deepEqual(views().at(-1), { stream: 's1', tab: 't2', visible: true, n: 2 })
+  w.emit('select', { tab: 't3' })
+  assert.deepEqual(views().at(-1), { stream: 's1', tab: 't3', visible: true, n: 3 })
+
+  // Focus moving to the terminal keeps the window visible: nothing is reported.
+  const count = views().length
+  for (const target of [w.window, w.document]) target.dispatchEvent(new w.window.Event('blur'))
+  w.document.dispatchEvent(new w.window.Event('focusout'))
+  assert.equal(views().length, count, 'focus loss alone reports nothing')
+
+  visibility = 'hidden'
+  w.document.dispatchEvent(new w.window.Event('visibilitychange'))
+  assert.deepEqual(views().at(-1), { stream: 's1', tab: 't3', visible: false, n: 4 })
+  visibility = 'visible'
+  w.document.dispatchEvent(new w.window.Event('visibilitychange'))
+  assert.deepEqual(views().at(-1), { stream: 's1', tab: 't3', visible: true, n: 5 })
+
+  // A reconnected stream has a new name: the window reports again on it.
+  w.emit('hello', { stream: 's2' })
+  assert.deepEqual(views().at(-1), { stream: 's2', tab: 't3', visible: true, n: 6 })
+  assert.ok(w.posts.every(([path], i) => path !== '/view' || w.tabs[i] === null), 'a report names no tab in its address')
 })
