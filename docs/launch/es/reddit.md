@@ -17,10 +17,7 @@ Hola. Uso Claude Code a diario y casi todo sale en inglés, así que hice una he
 
 Se llama sidechat. Escribes `/sidechat` y se abre una ventana en el navegador junto a la terminal que va mostrando cada turno traducido a tu idioma. También tiene una caja para preguntar cosas sobre la sesión: la respuesta no se añade al contexto de la conversación principal.
 
-Dos cosas que me importaban:
-
-- Traducción local en macOS 26 o superior (el traductor de Apple), sin enviar nada fuera. Si prefieres otro motor, eliges tú cuál (Claude, una API compatible con OpenAI con tu clave, o un CLI que ya uses).
-- Como lee tu sesión, el README explica qué ejecuta, qué envía y a quién, y qué guarda en disco.
+En macOS 26 o superior traduce en tu equipo con el traductor de Apple, sin enviar nada fuera. Si prefieres otro motor, eliges tú: Claude o una API compatible con OpenAI con tu clave, y para las preguntas también un CLI que ya uses. Como lee tu sesión, el README explica qué ejecuta, qué envía y a quién, y qué guarda en disco.
 
 Es de código abierto (MIT). README en español: https://github.com/danielrispler/claude-code-sidechat/blob/main/README.es.md
 

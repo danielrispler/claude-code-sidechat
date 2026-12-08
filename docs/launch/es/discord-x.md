@@ -17,9 +17,9 @@ Mensaje (corto, para un canal de proyectos):
 - Un hilo de tres mensajes, con la etiqueta #ClaudeCode. Una publicación en X admite 280 caracteres para cuentas sin suscripción; comprueba tu límite.
 - Fecha más temprana: la misma que el resto.
 
-1/3 Hice sidechat: una ventana al lado de Claude Code que traduce cada turno de tu sesión a tu idioma y te deja preguntar sin ensuciar el contexto principal. Código abierto. #ClaudeCode
+1/3 Hice sidechat, una ventana al lado de Claude Code que traduce cada turno de tu sesión a tu idioma y te deja preguntar sin ensuciar el contexto principal. Es de código abierto (MIT). #ClaudeCode
 
-2/3 En macOS 26+ traduce en tu equipo, sin enviar nada fuera. Si no, eliges el motor: Claude, una API compatible con OpenAI o un CLI que ya uses. El README explica qué ejecuta, qué envía y qué guarda.
+2/3 En macOS 26+ traduce en tu equipo, sin enviar nada fuera. Si no, eliges el motor: Claude o una API compatible con OpenAI, y para preguntar también un CLI que ya uses. El README explica qué ejecuta, qué envía y qué guarda.
 
 3/3 Instalar: /plugin install sidechat --marketplace danielrispler/claude-code-sidechat
 README en español: https://github.com/danielrispler/claude-code-sidechat/blob/main/README.es.md

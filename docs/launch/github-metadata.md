@@ -5,10 +5,10 @@ Proposal only. Nothing here has been applied. Apply it yourself with `gh repo ed
 ## Description (English, then Chinese)
 
 ```
-Live translator and side window for Claude Code: read each turn in your language, ask follow-ups off the main context. Any language, RTL. | Claude Code 实时翻译侧边窗口：用你的语言阅读每一轮对话，追问不污染主会话上下文。支持任意语言和从右到左文字。
+Live translator and side window for Claude Code: read each turn in your language and ask follow-ups off the main context. Works in any language, including right-to-left ones. | Claude Code 实时翻译侧边窗口：用你的语言阅读每一轮对话，追问不进入主会话的上下文。支持任意语言，包括从右到左的文字。
 ```
 
-GitHub's limit is 350 characters; this text is 200.
+GitHub's limit is 350 characters; this text is 241.
 Search matches name, description and topics by default, so the Chinese phrase makes the repo findable by Chinese queries (research: `docs/sidechat/research/global-reach-research.md`, section 3).
 
 ## Topics (18 of 20, ASCII only)
