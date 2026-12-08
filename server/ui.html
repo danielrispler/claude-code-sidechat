@@ -226,7 +226,7 @@ const STR = {
   investigateTimeout: 'Investigate timed out.', investigateStream: 'Claude returned an invalid event.',
   investigateStepLimit: 'Investigate reached its tool-step limit.', investigateNoAnswer: 'Investigate ended without an answer.',
   investigateExecutable: 'Claude Code could not be found outside the session directory.',
-  activity: 'Checking', staleInvestigate: 'The session, thread or confirmation changed. Request a fresh estimate.',
+  activity: 'Checking', staleInvestigate: 'This tab\'s session or folder changed, or the estimate is no longer current. Request a fresh estimate.',
   savedTurn: 'Based on the session up to its last saved turn.',
   askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
@@ -794,20 +794,26 @@ function showTitle() {
   setTitle(e?.space && e.label ? `sidechat · ${e.space.label} · ${e.label}` : m?.snap?.title ?? e?.title ?? 'sidechat')
 }
 
+// What a tab that is not live says: in its item (`label`) and above its timeline (`note`).
+const STATE_TEXT = {
+  reconnecting: { label: STR.reconnecting, note: STR.reconnectingNote },
+  ended: { label: STR.ended, note: STR.endedNote },
+}
+
 // Draws both tablists. Focus stays in the list it was in (`focus` names one to move it to), on the selected item.
 function renderNav(focus) {
   const within = ['spaces', 'tabs'].find(id => $(id).contains(document.activeElement))
   const current = models.has(tab) ? spaceKey(models.get(tab).entry) : undefined
   // A tab that is not live says so in words: Reconnecting (it may come back) or Ended (it will not).
   const item = (attrs, isSelected, name, state) => {
-    const note = state === 'reconnecting' || state === 'ended' ? STR[state] : ''
+    const note = STATE_TEXT[state]?.label ?? ''
     return `<button type="button" role="tab" ${attrs} aria-selected="${isSelected}" tabindex="${isSelected ? 0 : -1}"><span class="name">${esc(name)}</span>${note ? ` <span class="state">(${note})</span>` : ''}<span class="marks"></span></button>`
   }
   $('spaces').innerHTML = spaceKeys(order).map((key, i) => item(`id="space-${i}" data-space="${esc(key)}"`, key === current, spaceName(inSpace(order, key)[0]))).join('')
   $('tabs').innerHTML = (current === undefined ? [] : inSpace(order, current)).map(e => item(`id="tab-${esc(e.tab)}" data-tab="${esc(e.tab)}" data-state="${esc(e.state ?? 'live')}"`, e.tab === tab, tabName(e), e.state)).join('')
   $('session').setAttribute('aria-labelledby', `tab-${tab}`)
   const state = models.get(tab)?.entry.state
-  $('tab-state').textContent = state === 'reconnecting' ? STR.reconnectingNote : state === 'ended' ? STR.endedNote : ''
+  $('tab-state').textContent = STATE_TEXT[state]?.note ?? ''
   applyReadOnly()
   markNav()
   const into = focus ?? within
