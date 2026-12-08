@@ -43,7 +43,7 @@ To list the processes:
 ## 3. First exit
 
 1. Exit terminal A, the one that started the current daemon. Try each variant on its own run: `/exit`, closing the terminal window, and on Windows closing the console window, which terminates the whole process tree. `/exit` also kills its own process tree by parent (seen on macOS in the first #49 run), which is why the daemon must not descend from the terminal that started it.
-2. List the processes. Expect A's bridge gone and the daemon still running.
+2. List the processes. Expect A's bridge gone and the daemon still running. For `/exit` and for closing the window, `daemon.log` should show `ended (terminal ended), 1 left` within a second or two, never `lease reconnecting` followed by `ended (expired)`.
 3. In terminal B, run `/sidechat`. Expect the same daemon and generation, and no `the daemon went away`.
 
 ## 4. Final cleanup

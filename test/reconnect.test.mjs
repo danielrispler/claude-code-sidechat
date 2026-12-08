@@ -49,6 +49,26 @@ test('an attachment whose heartbeats stop is Reconnecting, then expires exactly 
   } finally { t.cleanup() }
 })
 
+// Claude Code's /exit SIGTERMs the bridge before the mod's session end runs,
+// and closing the window hangs it up (#49's macOS probe): either is the
+// terminal's confirmed end, never a break to wait out. Windows has no such
+// signals: a kill there is TerminateProcess, which no handler sees.
+for (const signal of ['SIGTERM', 'SIGHUP']) {
+  test(`a bridge sent ${signal} ends its attachment at once, without waiting out the grace`, { skip: process.platform === 'win32' && 'no catchable signals on Windows' }, async () => {
+    const t = terminals() // the real 30 s grace: only a confirmed end is this quick
+    try {
+      const a = await t.start({}, ['--session', 'session-a', '--cwd', t.tmp])
+      const b = await t.start({}, ['--session', 'session-b', '--cwd', t.tmp])
+      assert.equal(b.result?.pid, a.result?.pid)
+      process.kill(a.bridgePid, signal)
+      assert.ok(await waitFor(() => ends(t, 'terminal ended') === 1, 3000), readFileSync(join(t.runtime, 'daemon.log'), 'utf8'))
+      assert.equal(ends(t, 'expired'), 0)
+      assert.equal((await modPost(a, '/transcript', { messages: [] })).status, 403, 'its credential is revoked')
+      assert.equal((await modPost(b, '/transcript', { messages: [] })).status, 204, 'the other terminal is still served')
+    } finally { t.cleanup() }
+  })
+}
+
 const askHaiku = (c, cookie, question) =>
   fetch(`${c.result.url}/ask?tab=${c.result.tab}`, { method: 'POST', headers: { cookie, origin: c.result.url }, body: JSON.stringify({ question, engine: { id: 'claude-haiku' } }) })
 const answers = (w, tab) => w.tab(tab).filter(f => f.event === 'msg' && f.data.kind === 'answer' && f.data.done).map(f => f.data)
