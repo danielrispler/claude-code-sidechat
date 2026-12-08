@@ -933,6 +933,16 @@ test('dismissing a live tab first asks, naming the session, the history it loses
   assert.deepEqual([w.posts.at(-1), w.tabs.at(-1)], [['/dismiss', {}], 't2'], 'the tab it named')
 })
 
+test('a Dismiss confirmation cannot post after the daemon shuts down', () => {
+  const w = openSpaces()
+  w.$('#dismiss').click()
+  assert.equal(w.$('#dismiss-dialog').open, true)
+  const before = w.posts.length
+  w.emit('shutdown', {})
+  w.$('#confirm-dismiss').click()
+  assert.deepEqual(w.posts.slice(before), [])
+})
+
 test('the final shutdown event keeps the displayed timeline readable but read-only, and the window stops listening; a stream error alone declares nothing ended', () => {
   const w = openSpaces({ tab: 't1' })
   w.emit('block', { key: 'k', kind: 'reply', text: 'the last reply', seq: 1 }, 't1')
