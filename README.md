@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md) · [Español](README.es.md) · [Portu
 
 Live translator, sidecar browser window, and zero-pollution Q&A assistant for Claude Code: any language, with RTL support.
 
-![The Sidechat window: a Claude Code session translated into Spanish, with the Ask box below](docs/assets/sidechat-window.png)
+![The Sidechat window with session tabs in the sidebar, a translated Mirror, and an Ask question and answer above the composer](docs/assets/sidechat-window.png)
 
 The `sidechat` plugin opens a side window for a live Claude Code session. It mirrors each turn in your own language (or in plain English) and answers follow-up questions about the session, without adding anything to the main session's context. RTL languages render right-to-left automatically.
 
@@ -61,7 +61,7 @@ An engine you have not selected receives nothing. The window itself loads no rem
 
 ## Engines
 
-Ask uses Claude Fork by default and the mirror uses Claude Haiku; both spend Claude quota. Open **Engine profiles** in the window to create or edit an OpenAI-compatible profile. Pick a preset or enter the base URL, then choose or type a model ID. Select profiles separately in the Ask and Smart menus. A blank key keeps the existing key for the same URL. Changing the URL clears the old key. Keys are stored separately with mode 0600 on POSIX. On Windows, protection depends on your user profile ACL.
+Ask uses Claude Fork by default and the mirror uses Claude Haiku; both spend Claude quota. Choose **Add engine…** in the Smart engine or Ask engine menu to create or edit an OpenAI-compatible profile. Pick a preset or enter the base URL, then choose or type a model ID. Select profiles separately in the Ask and Smart menus. A blank key keeps the existing key for the same URL. Changing the URL clears the old key. Keys are stored separately with mode 0600 on POSIX. On Windows, protection depends on your user profile ACL.
 
 If a server is killed while saving settings, close all Sidechat sessions and remove the empty `.settings-lock` directory beside `settings.json` to resume saving.
 

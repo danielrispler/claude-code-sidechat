@@ -8,174 +8,383 @@
 <style nonce="__NONCE__">
   :root {
     color-scheme: dark;
-    --bg: #262624; --panel: #1f1e1d; --line: #43423e; --text: #f5f4ee; --dim: #b0ada3;
-    --accent: #d97757; --user: #141413; --mirror: #3a2f29; --code: #1f1e1d; --ok: #8bd5a0; --warn: #e6b35c;
+    --bg-0: #161514;
+    --bg-1: #1e1d1b;
+    --bg-2: #272624;
+    --bg-3: #31302d;
+    --bg-4: #3c3b37;
+    --text: #efede6;
+    --dim: #a8a49b;
+    --faint: #7d796f;
+    --accent: #d97757;
+    --accent-ink: #1e110b;
+    --accent-soft: #422e25;
+    --mirror: #322c28;
+    --ok: #8bd5a0;
+    --warn: #e6b35c;
+    --warn-bg: #3d2a17;
+    --r1: 8px;
+    --r2: 12px;
+    --r3: 18px;
+    --side: 248px;
+    --timeline: 760px;
+  }
+  @supports (color: color-mix(in oklab, white, black)) {
+    :root { --mirror: color-mix(in oklab, var(--accent) 7%, var(--bg-2)); }
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  html, body { margin: 0; block-size: 100%; background: var(--bg-1); color: var(--text);
     font: 15px/1.6 -apple-system, "SF Pro Text", "Segoe UI", Arial, sans-serif; }
-  body { display: flex; }
-  /* Spaces down the side, the selected space's session tabs across the top; the selected one is marked by shape, not color alone. */
-  #pane, #session { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-  #spaces { flex: none; width: 9.5em; overflow-y: auto; padding: 6px 0; background: var(--panel); border-inline-end: 1px solid var(--line); display: flex; flex-direction: column; }
-  #tabs { flex: none; display: flex; overflow-x: auto; scrollbar-width: none; background: var(--panel); border-bottom: 1px solid var(--line); }
-  #spaces:empty, #tabs:empty { display: none; }
-  [role="tab"] { position: relative; border: 0; border-radius: 0; background: transparent; color: var(--dim);
-    font-size: 13px; text-align: start; white-space: nowrap; display: flex; align-items: baseline; gap: 6px; }
-  /* A long name shortens; its unread and question markers never do. In the sidebar they take a line of their own. */
-  [role="tab"] .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  body { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  #pane { grid-column: 2; container: main / inline-size; }
+  #pane, #session { min-inline-size: 0; min-block-size: 0; display: flex; flex-direction: column; }
+  #session { flex: 1; }
+  #sidebar { position: relative; inline-size: var(--side); min-inline-size: 0; background: var(--bg-0); display: flex; flex-direction: column; }
+
+  button, select, textarea, input:not([type="checkbox"]) { font: inherit; color: var(--text); background-color: var(--bg-3);
+    border: 0; border-radius: var(--r1); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button { padding: 4px 10px; cursor: pointer; }
+  button:enabled:hover, select:enabled:hover { background-color: var(--bg-4); }
+  button:disabled, select:disabled { opacity: .5; cursor: default; }
+  input[type="checkbox"] { accent-color: var(--accent); }
+  input:not([type="checkbox"]) { min-inline-size: 0; padding: 4px 8px; }
+  a { color: var(--accent); }
+
+  select { color-scheme: dark; padding: 4px 8px; max-inline-size: min(190px, 100%); min-inline-size: 0; }
+  select option, select optgroup { background-color: var(--bg-3); color: var(--text); }
+  #language { border-radius: 999px; padding-inline: 12px; background-color: var(--accent-soft); }
+  #language:enabled:hover { background-color: var(--bg-4); }
+  @supports (appearance: base-select) and selector(::picker(select)) {
+    select, select::picker(select) { appearance: base-select; }
+    select { align-items: center; gap: 8px; }
+    select:enabled { cursor: pointer; }
+    select::picker(select) { background-color: var(--bg-2); color: var(--text); border: 0;
+      border-radius: var(--r2); padding: 6px; margin-block: 4px; box-shadow: 0 8px 24px #0008; }
+    select::picker-icon { color: var(--dim); }
+    select option, select optgroup { background-color: transparent; }
+    select optgroup { color: var(--dim); }
+    select option { padding: 6px 10px; border-radius: var(--r1); }
+    select option:hover, select option:focus-visible { background-color: var(--bg-4); }
+    select option:focus-visible { outline-offset: -2px; }
+    select option::checkmark { color: var(--accent); }
+  }
+
+  /* ---- the sidebar: the Sidechat name, then each space's heading and its session tabs' rows */
+  .brand { display: flex; align-items: center; gap: 8px; padding: 14px 18px 8px; font-weight: 650; }
+  .brand .logo { inline-size: 10px; block-size: 10px; border-radius: 3px; background: var(--accent); rotate: 45deg; }
+  #sessions { flex: 1; min-block-size: 0; overflow-y: auto; padding: 4px 8px 12px; display: flex; flex-direction: column; gap: 2px; }
+  #sessions h2 { margin: 0; font: inherit; }
+  [data-space], [data-tab] { position: relative; background: transparent; color: var(--dim); font-size: 13px; text-align: start;
+    display: flex; align-items: baseline; gap: 6px; min-inline-size: 0; }
+  [data-space]:focus-visible, [data-tab]:focus-visible { outline-offset: -2px; }
+  [data-space] .name, [data-tab] .name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .marks { flex: none; display: inline-flex; gap: 4px; }
   .marks:empty { display: none; }
-  #spaces [role="tab"] { flex-wrap: wrap; }
-  #spaces .marks { flex-basis: 100%; }
-  .mark { font-size: 11px; line-height: 1.4; padding: 0 5px; border: 1px solid currentColor; border-radius: 8px; color: var(--accent); }
-  .mark.question { color: var(--warn); }
-  #spaces [role="tab"] { padding: 6px 10px; }
-  #tabs [role="tab"] { flex: none; padding: 6px 12px; }
-  #tabs .name { max-width: 14em; }
-  [role="tab"][aria-selected="true"] { color: var(--text); }
-  [role="tab"][aria-selected="true"]::after { content: ""; position: absolute; }
-  #tabs [aria-selected="true"]::after { inset: auto 0 0; border-block-end: 3px solid var(--accent); }
-  #spaces [aria-selected="true"]::after { inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--accent); }
-  header { padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel);
-    display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 13px; }
-  header label { display: inline-flex; gap: 4px; align-items: center; color: var(--dim); }
-  select, button, textarea { font: inherit; color: var(--text); background: var(--bg);
-    border: 1px solid var(--line); border-radius: 6px; }
-  select { padding: 2px 4px; max-width: 190px; }
-  button { padding: 3px 10px; cursor: pointer; }
-  button:hover { border-color: var(--accent); }
-  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .mark { font-size: 11px; line-height: 1.4; padding-inline: 6px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent); }
+  .mark.question { background: var(--warn-bg); color: var(--warn); }
+  [data-space] { inline-size: 100%; flex-wrap: wrap; padding: 12px 10px 4px; font-size: 12px; font-weight: 600; color: var(--faint); }
+  #sessions [data-space]:enabled:hover { background: transparent; color: var(--dim); }
+  .entry { display: flex; align-items: center; border-radius: var(--r1); }
+  .entry:hover { background: var(--bg-2); }
+  .entry:has([aria-current="true"]) { background: var(--bg-3); }
+  [data-tab] { flex: 1; padding: 7px 10px; font-size: 13.5px; white-space: nowrap; }
+  #sessions [data-tab]:enabled:hover { background: transparent; }
+  [data-tab][aria-current="true"] { color: var(--text); }
+  /* The selected row is marked by shape too: a bar at its start edge. */
+  [data-tab][aria-current="true"]::before { content: ""; position: absolute; inset-block: 7px; inset-inline-start: 0;
+    inline-size: 3px; border-radius: 999px; background: var(--accent); }
+  [data-tab] .dot { flex: none; align-self: center; inline-size: 7px; block-size: 7px; border-radius: 50%; background: var(--ok); }
+  [data-tab][data-state="reconnecting"] .dot { background: var(--warn); }
+  [data-tab][data-state="ended"] .dot { background: var(--faint); }
+  [data-tab] .state { font-size: 11px; color: var(--warn); }
+  .more { flex: none; display: inline-grid; place-items: center; padding: 4px 6px; margin-inline-end: 4px;
+    background: transparent; color: var(--dim); line-height: 0; }
+  .more svg { inline-size: 16px; block-size: 16px; }
+  .more:enabled:hover, .more[aria-expanded="true"] { color: var(--text); background-color: var(--bg-4); }
+  @media (hover: hover) {
+    .entry:not(:hover):not(:focus-within):not(:has([aria-current="true"])) .more:not([aria-expanded="true"]) { opacity: 0; }
+  }
+  /* The edge that resizes the sidebar: a thin hit area over its inline-end border. */
+  #sidebar-edge { position: absolute; inset-block: 0; inset-inline-end: -4px; inline-size: 8px; z-index: 2;
+    cursor: col-resize; touch-action: none; }
+  #sidebar-edge::after { content: ""; position: absolute; inset-block: 0; inset-inline-start: 3px; inline-size: 2px; }
+  #sidebar-edge:hover::after, #sidebar-edge:focus-visible::after, #sidebar-edge.dragging::after { background: var(--accent); }
+  #sidebar-edge:focus-visible { outline: 0; }
+  body:has(#sidebar-edge.dragging) { cursor: col-resize; user-select: none; }
+  /* The one ⋯ menu, anchored to the ⋯ button that opened it; centred where anchoring is missing. */
+  #row-menu { border: 0; padding: 6px; border-radius: var(--r2); background: var(--bg-2); color: var(--text);
+    box-shadow: 0 8px 24px #0008; min-inline-size: 180px; }
+  #row-menu:popover-open { display: grid; gap: 2px; }
+  #row-menu button { text-align: start; background: transparent; padding: 7px 10px; }
+  #row-menu button:enabled:hover, #row-menu button:focus-visible { background-color: var(--bg-4); }
+  #row-menu button:focus-visible { outline-offset: -2px; }
+  #dismiss { color: #f0a08a; }
+  .more[aria-expanded="true"] { anchor-name: --row-menu; }
+  @supports (position-area: block-end) {
+    #row-menu { margin: 4px 0; position-anchor: --row-menu; position-area: block-end span-inline-end;
+      position-try-fallbacks: flip-block, flip-inline; }
+  }
+
+  #session > header { padding: 10px 16px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, auto) auto;
+    gap: 6px 10px; align-items: center; font-size: 13px; }
+  #title { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #menu-button { display: none; place-items: center; inline-size: 32px; block-size: 32px; padding: 0;
+    background: transparent; color: var(--dim); }
+  #menu-button svg { inline-size: 18px; block-size: 18px; }
+  #menu-button:hover, #menu-button:focus-visible { color: var(--text); }
+  #language-other { grid-area: 2 / 2 / auto / -1; justify-self: start; inline-size: 150px; max-inline-size: 100%; }
+  #budget { grid-column: 1 / -1; }
+  #budget:empty { position: absolute; }
+  #settings-button { display: grid; place-items: center; inline-size: 32px; block-size: 32px; padding: 0;
+    background: transparent; color: var(--dim); font-size: 20px; line-height: 1; }
+  #settings-button:hover, #settings-button:focus-visible, #settings-button[aria-expanded="true"] { color: var(--text); }
+  #settings-panel { position: fixed; inset: auto; inset-block-start: var(--settings-top, 56px); inset-inline-end: 16px;
+    margin: 0; border: 0; padding: 14px; border-radius: var(--r2); inline-size: min(320px, calc(100vi - 24px));
+    max-block-size: calc(100dvb - var(--settings-top, 56px) - 8px); overflow: auto;
+    background: var(--bg-2); color: var(--text); box-shadow: 0 8px 24px #0008; font-size: 13px; z-index: 1; }
+  @supports (position-area: block-end) and (position-try-fallbacks: flip-block) {
+    #settings-button { anchor-name: --settings-button; }
+    #settings-panel:popover-open { inset: auto; max-block-size: calc(100dvb - 16px);
+      position-anchor: --settings-button; position-area: block-end span-inline-start;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; margin-block: 6px; }
+  }
+  #settings-panel fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; display: grid; gap: 10px; }
+  #settings-panel fieldset + fieldset { margin-block-start: 16px; }
+  #settings-panel legend { padding: 0; margin-block-end: 6px; font-weight: 650; }
+  #settings-panel label, #scope:not([hidden]) { display: grid; gap: 4px; color: var(--dim); }
+  #settings-panel select { max-inline-size: 100%; }
+  #settings-panel .auto-setting { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text); }
+  #auto { appearance: none; position: relative; flex: none; margin: 0; inline-size: 34px; block-size: 20px;
+    border-radius: 999px; background: var(--bg-4); cursor: pointer; }
+  #auto::before { content: ""; position: absolute; inset-block-start: 3px; inset-inline-start: 3px;
+    inline-size: 14px; block-size: 14px; border-radius: 50%; background: var(--text); }
+  #auto:checked { background: var(--accent); }
+  #auto:checked::before { inset-inline-start: 17px; background: var(--accent-ink); }
+  #auto:disabled { opacity: .5; cursor: default; }
+  .seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--bg-3); }
   .seg[hidden] { display: none; }
-  .seg button { border: 0; border-radius: 0; background: transparent; }
-  .seg button[aria-pressed="true"] { background: var(--accent); color: #10131a; }
-  #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-  .msg { padding: 8px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
-  .msg.user { background: var(--user); align-self: flex-start; max-width: 90%; }
-  /* The mirror is the highlighted part: everything that comes from the main session. */
-  .mirror-row { background: var(--mirror); border: 0; border-inline-start: 4px solid var(--accent); border-radius: 0 10px 10px 0; padding: 8px 12px; }
-  .mirror-row.old { opacity: .75; }
-  .mirror-row .who { color: var(--accent); font-size: 11.5px; font-weight: 700; letter-spacing: .04em; margin-bottom: 2px; }
+  .seg button { padding: 3px 9px; border-radius: var(--r1); background: transparent; color: var(--dim); }
+  .seg button:enabled:hover { color: var(--text); }
+  .seg button[aria-pressed="true"] { background: var(--bg-1); color: var(--text); }
+  /* Smart's quota wording is cut short rather than wrapped; its title keeps the whole text. */
+  #mode { min-inline-size: 0; max-inline-size: 100%; }
+  #fast { flex: none; }
+  #smart { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #mode button[aria-pressed="true"], #send { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  #mode button[aria-pressed="true"]:enabled:hover, #send:enabled:hover { background: #e68a6c; }
+
+  #log { flex: 1; min-block-size: 0; overflow-y: auto; padding-block: 8px 24px;
+    padding-inline: max(16px, calc((100% - var(--timeline)) / 2)); display: flex; flex-direction: column; gap: 10px; }
+  .msg, .mirror-row { padding: 10px 14px; border-radius: var(--r2); background: var(--bg-2); overflow-wrap: anywhere; }
+  .msg.user { background: var(--bg-3); align-self: flex-end; max-inline-size: 85%; border-end-end-radius: 4px; }
+  .mirror-row[data-kind="reply"], .mirror-row.card { background: var(--mirror); }
+  .mirror-row[data-kind="tools"], .msg.divider { background: transparent; padding-block: 4px; }
+  .msg.notice { background: var(--accent-soft); }
+  .mirror-row.old .who { color: var(--dim); }
+  .mirror-row .who { color: var(--accent); font-size: 12px; font-weight: 650; margin-block-end: 2px; }
+  .card .who { display: flex; flex-wrap: wrap; gap: 4px 8px; }
   .mirror-row.prompt .body { font-weight: 600; }
-  .actions, .tools, .card header { direction: ltr; text-align: left; }
-  .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; font-size: 12px; }
-  .actions button { font-size: 11.5px; padding: 1px 8px; background: transparent; color: var(--dim); }
-  .actions button:hover { color: var(--text); }
+  .actions, .tools, .card header { direction: ltr; text-align: start; }
+  .actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-block-start: 6px; font-size: 12px; }
+  .actions button { font-size: 12px; padding: 2px 8px; background: transparent; color: var(--dim); }
+  .actions button:hover, .actions button:focus-visible { color: var(--text); }
+  /* Keep actions in the tab order. On touch they stay visible. */
+  @media (hover: hover) {
+    .mirror-row:not(:hover):not(:focus-within) .actions button { opacity: 0; pointer-events: none; }
+  }
   .tools { color: var(--dim); font-size: 12.5px; }
   .tools summary { cursor: pointer; overflow-wrap: anywhere; }
-  .tools ul { list-style: none; margin: 4px 0 0; padding-inline-start: 16px; }
+  .tools ul { list-style: none; margin-block: 4px 0; padding-inline-start: 16px; }
   .tools code { overflow-wrap: anywhere; }
   .card ul { list-style: none; padding: 0; }
-  .card li { background: var(--panel); border-radius: 8px; padding: 6px 10px; margin-top: 6px; }
+  .card li { background: var(--bg-2); border-radius: var(--r1); padding: 6px 10px; margin-block-start: 6px; }
   .tag { font-size: 11px; color: var(--dim); }
-  .tag.waiting, .warn { color: var(--warn); }
+  .tag.waiting, .warn, .error { color: var(--warn); }
   .tag.answered { color: var(--ok); }
   .working { color: var(--accent); font-size: 12px; }
   .small { font-size: 12px; color: var(--dim); }
-  #title { flex-basis: 100%; font-size: 14px; }
-  .msg.notice { border-color: var(--accent); }
-  .msg .tag { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
-  .msg p, .msg ul, .msg ol { margin: 4px 0; }
+  .msg .tag { margin-block-end: 2px; }
+  .msg p, .msg ul, .msg ol { margin-block: 4px; }
   .msg ul, .msg ol { padding-inline-start: 20px; }
-  .error { color: var(--warn); }
-  select:disabled, button:disabled { opacity: .5; cursor: default; }
-  #language-other { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; width: 130px; }
-  code { font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; background: var(--code);
+  code { font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; background: var(--bg-0);
     padding: 1px 4px; border-radius: 4px; direction: ltr; unicode-bidi: isolate; }
-  pre { direction: ltr; text-align: left; background: var(--code); padding: 8px 10px;
-    border-radius: 6px; overflow-x: auto; margin: 6px 0; }
+  pre { direction: ltr; text-align: start; background: var(--bg-0); padding: 8px 10px;
+    border-radius: var(--r1); overflow-x: auto; margin-block: 6px; }
   pre code { padding: 0; background: none; }
-  .foot { margin-top: 6px; font-size: 11px; color: var(--dim); direction: ltr; text-align: left; }
-  .badge { display: inline-block; padding: 0 6px; border-radius: 10px; margin-inline-end: 6px; }
+  .foot { margin-block-start: 8px; font-size: 11.5px; color: var(--dim); direction: ltr; text-align: start; }
+  .badge { display: inline-block; padding-inline: 7px; border-radius: 999px; margin-inline-end: 6px; }
   .badge.zero { background: #1e3a28; color: var(--ok); }
-  .badge.cost { background: #3d2a17; color: var(--warn); }
-  .cancel { margin-top: 6px; font-size: 12px; padding: 1px 8px; }
-  .typing::after { content: "▍"; animation: blink 1s steps(1) infinite; }
+  .badge.cost { background: var(--warn-bg); color: var(--warn); }
+  .cancel { margin-block-start: 6px; font-size: 12px; padding: 2px 8px; }
+  .typing::after { content: "▍"; }
+  @media (prefers-reduced-motion: no-preference) {
+    .typing::after { animation: blink 1s steps(1) infinite; }
+  }
   @keyframes blink { 50% { opacity: 0; } }
-  footer { border-top: 1px solid var(--line); background: var(--panel); padding: 8px 12px; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-  .chips button { font-size: 13px; padding: 1px 8px; border-radius: 12px; }
-  .row { display: flex; gap: 6px; }
-  textarea { flex: 1; resize: none; padding: 6px 8px; min-height: 40px; max-height: 160px; }
-  .empty { color: var(--dim); text-align: center; margin-top: 30px; }
-  table { border-collapse: collapse; margin: 6px 0; font-size: 14px; }
-  th, td { border: 1px solid var(--line); padding: 3px 8px; }
-  #banner { display: none; padding: 6px 12px; background: #3d2a17; color: var(--warn); font-size: 13px; }
+  .thinking { color: var(--dim); }
+  @media (prefers-reduced-motion: no-preference) {
+    .thinking { color: transparent; background: linear-gradient(90deg, var(--faint) 30%, var(--text) 50%, var(--faint) 70%) 0 0 / 300% 100%;
+      background-clip: text; animation: shimmer 1.6s linear infinite; }
+  }
+  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+  .empty { color: var(--dim); text-align: center; margin-block-start: 30px; }
+  table { border-collapse: collapse; margin-block: 6px; font-size: 14px; }
+  th, td { padding: 3px 8px; }
+  thead, tbody tr:nth-child(even) { background: var(--bg-3); }
+
+  .composer-dock { padding: 0 16px 16px; }
+  .composer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px;
+    max-inline-size: var(--timeline); margin-inline: auto; padding: 8px;
+    background: var(--bg-2); border-radius: var(--r3); }
+  .chips { display: flex; gap: 6px; overflow-x: auto; }
+  .chips button { flex: none; color: var(--dim); font-size: 12.5px; padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
+  .chips button:focus-visible { outline-offset: -2px; }
+  .chips button:enabled:hover { color: var(--text); }
+  #input { background: transparent; resize: none; inline-size: 100%; min-inline-size: 0;
+    padding: 6px 8px; field-sizing: content; min-block-size: calc(2lh + 12px); max-block-size: calc(9lh + 12px);
+    overflow-y: auto; text-align: start; }
+  #input:focus-visible { outline-offset: -2px; }
+  #input:placeholder-shown { direction: inherit; }
+  .composer-bar { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
+  .composer-bar button { min-inline-size: 0; overflow-wrap: anywhere; }
+  .composer-hint { margin-inline-end: auto; color: var(--dim); font-size: 11.5px; }
+  #investigate { display: inline-flex; align-items: center; gap: 6px; }
+  #investigate svg { flex: none; inline-size: 16px; block-size: 16px; }
+  /* A narrow main area drops labels before anything wraps: the Enter hint,
+     Investigate's word (its name stays) and the title's leading "sidechat ·",
+     then the branch in the title. Title parts are hidden from view only, so
+     assistive tech still reads the whole title. */
+  @container main (width < 560px) {
+    .composer-hint, .label-wide { display: none; }
+    #title .lead { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #session > header { padding-inline: 10px; gap: 6px; }
+    .composer-dock { padding-inline: 10px; }
+  }
+  @container main (width < 420px) {
+    #title .branch { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    #mode button { padding-inline: 7px; }
+  }
+
+  /* A phone-like window: the sidebar leaves the grid and opens as a drawer from the top bar. */
+  @media (width < 640px) {
+    body > #sidebar { display: none; }
+    #menu-button { display: inline-grid; }
+    #session > header { grid-template-columns: auto minmax(0, 1fr) minmax(0, auto) minmax(0, auto) auto; }
+    #language-other { grid-column: 3 / -1; }
+  }
+  #drawer:modal { margin: 0; padding: 0; border: 0; border-radius: 0; inset-inline-start: 0; inset-inline-end: auto;
+    block-size: 100dvb; max-block-size: none; inline-size: min(300px, 85vi); max-inline-size: none; background: var(--bg-0); }
+  #drawer #sidebar { inline-size: 100%; block-size: 100%; }
+  #drawer #sidebar-edge { display: none; }
+
+  #banner { display: none; padding: 6px 12px; background: var(--warn-bg); color: var(--warn); font-size: 13px; }
   #banner.show { display: block; }
-  #tab-state { padding: 6px 12px; background: var(--panel); color: var(--warn); font-size: 13px; border-bottom: 1px solid var(--line); }
+  #tab-state { padding: 6px 12px; background: var(--bg-2); color: var(--warn); font-size: 13px; }
   #tab-state:empty { display: none; }
-  [role="tab"] .state { font-size: 11px; color: var(--warn); }
-  #profile-editor { padding: 4px 12px; overflow-y: auto; }
-  #profile-editor summary { cursor: pointer; }
-  #profile-form { display: grid; gap: 6px; padding: 8px 0; }
-  #gemini-warning { color: var(--warn); }
-  dialog:modal { background: var(--panel); color: inherit; max-width: 32em; overscroll-behavior: contain; }
+  #profile-editor { inline-size: 440px; padding: 20px; overflow-y: auto; }
+  #profile-title { margin: 0 0 14px; font-size: 17px; }
+  #profile-form { display: grid; gap: 10px; }
+  #profile-form label { display: grid; gap: 4px; min-inline-size: 0; }
+  #profile-form select { max-inline-size: 100%; }
+  #profile-form .row { display: flex; gap: 6px; justify-content: flex-end; }
+  #profile-form #list-models { justify-self: start; }
+  #key-state:empty { display: none; }
+  #gemini-warning { margin: 0; padding: 8px 10px; border-radius: var(--r1); color: var(--warn); background: var(--warn-bg); }
+  dialog:modal { background: var(--bg-2); color: inherit; border: 0; border-radius: var(--r3);
+    max-inline-size: min(32em, calc(100vi - 32px)); overscroll-behavior: contain; }
   dialog::backdrop { background: #0009; overflow: hidden; overscroll-behavior: contain; }
 </style>
 </head>
 <body>
-<div id="spaces" role="tablist" aria-orientation="vertical" data-str-label="spaces"></div>
+<aside id="sidebar">
+  <div class="brand"><span class="logo" aria-hidden="true"></span>Sidechat</div>
+  <nav id="sessions" data-str-label="sessions"></nav>
+  <div id="row-menu" popover="manual" role="menu" tabindex="-1" data-str-label="sessionActions" hidden>
+    <button id="new-chat" type="button" role="menuitem" tabindex="-1" data-str="newChat"></button>
+    <button id="dismiss" type="button" role="menuitem" tabindex="-1" data-str="dismiss"></button>
+  </div>
+  <div id="sidebar-edge" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="sidebar" data-str-label="resizeSidebar"></div>
+</aside>
 <div id="pane">
-<div id="tabs" role="tablist" data-str-label="sessionTabs"></div>
-<div id="session" role="tabpanel">
+<div id="session">
 <header>
+  <button id="menu-button" type="button" aria-haspopup="dialog" aria-controls="drawer" data-str-label="showSessions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <strong id="title" dir="ltr">__TITLE__</strong>
-  <label><span data-str="language"></span> <select id="language"></select></label>
+  <select id="language" data-str-label="language"></select>
   <input id="language-other" data-str-label="languageOther" data-str-placeholder="languageOther" maxlength="60" hidden>
-  <label><span data-str="style"></span> <select id="style">
-    <option value="as-written" data-str="asWritten"></option>
-    <option value="explain-simply" data-str="explainSimply"></option>
-  </select></label>
   <span class="seg" id="mode" role="group" data-str-label="mode">
     <button id="fast" data-str="fast" aria-pressed="false" disabled></button>
     <button id="smart" data-str="smart" aria-pressed="true"></button>
   </span>
-  <span class="seg" id="scope" role="group" data-str-label="scope">
-    <button id="scope-last" aria-pressed="true" data-str="scopeLast" data-str-title="scopeLastTitle"></button>
-    <button id="scope-full" aria-pressed="false" data-str="scopeFull" data-str-title="scopeFullTitle"></button>
-  </span>
-  <label><span data-str="askEngine"></span> <select id="ask-engine"></select></label>
-  <label><input type="checkbox" id="auto"> <span id="auto-label" data-str="auto"></span></label>
-  <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
-  <button id="new-chat" data-str="newChat"></button>
-  <button id="dismiss" data-str="dismiss"></button>
+  <button id="settings-button" type="button" popovertarget="settings-panel" aria-controls="settings-panel" data-str-label="settings"><span aria-hidden="true">⚙</span></button>
   <span id="budget" role="status" class="warn"></span>
 </header>
-<details id="profile-editor">
-  <summary data-str="profiles"></summary>
-  <form id="profile-form">
-    <label><span data-str="profile"></span> <select id="profile-choice" name="profile"></select></label>
-    <label><span data-str="preset"></span> <select id="profile-preset" name="preset"></select></label>
-    <label><span data-str="profileName"></span> <input id="profile-name" name="label" required></label>
-    <label><span data-str="baseUrl"></span> <input id="profile-url" name="baseUrl" type="url" required></label>
-    <p id="gemini-warning" data-str="geminiWarning" hidden></p>
-    <label><span data-str="key"></span> <input id="profile-key" name="key" type="password" autocomplete="off"></label>
-    <span id="key-state"></span>
-    <label><span data-str="model"></span> <input id="profile-model" name="model" list="model-options" required></label>
-    <datalist id="model-options"></datalist>
-    <button id="list-models" type="button" data-str="listModels"></button>
-    <button type="submit" data-str="saveProfile"></button>
-    <span id="profile-status" role="status"></span>
-  </form>
-</details>
+<div id="settings-panel" popover="auto" hidden>
+  <fieldset>
+    <legend data-str="mirror"></legend>
+    <label class="auto-setting"><span id="auto-label" data-str="auto"></span> <input type="checkbox" id="auto" role="switch"></label>
+    <label><span data-str="style"></span> <select id="style">
+      <option value="as-written" data-str="asWritten"></option>
+      <option value="explain-simply" data-str="explainSimply"></option>
+    </select></label>
+    <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
+  </fieldset>
+  <fieldset>
+    <legend data-str="askSettings"></legend>
+    <label><span data-str="askEngine"></span> <select id="ask-engine"></select></label>
+    <div id="scope" role="group" aria-labelledby="scope-label">
+      <span id="scope-label" data-str="scope"></span>
+      <span class="seg">
+        <button id="scope-last" aria-pressed="true" data-str="scopeLast" data-str-title="scopeLastTitle"></button>
+        <button id="scope-full" aria-pressed="false" data-str="scopeFull" data-str-title="scopeFullTitle"></button>
+      </span>
+    </div>
+  </fieldset>
+</div>
 <div id="banner" role="status"></div>
 <div id="tab-state" role="status"></div>
 <main id="log"></main>
-<footer>
-  <div class="chips">
-    <button data-str="explainSimply" data-chip="explainChip"></button>
-    <button data-str="risks" data-chip="risksChip"></button>
-    <button data-str="diff" data-chip="diffChip"></button>
-    <button data-str="next" data-chip="nextChip"></button>
-  </div>
-  <div class="row">
-    <textarea id="input" rows="2" dir="ltr" data-str-label="question" data-str-placeholder="placeholder"></textarea>
-    <button id="investigate" data-str="investigate"></button>
-    <button id="send" data-str="send"></button>
+<footer class="composer-dock">
+  <div class="composer">
+    <div class="chips">
+      <button data-str="explainSimply" data-chip="explainChip"></button>
+      <button data-str="risks" data-chip="risksChip"></button>
+      <button data-str="diff" data-chip="diffChip"></button>
+      <button data-str="next" data-chip="nextChip"></button>
+    </div>
+    <textarea id="input" rows="2" dir="ltr" data-str-label="question" data-str-placeholder="placeholder" aria-describedby="composer-hint"></textarea>
+    <div class="composer-bar">
+      <span id="composer-hint" class="composer-hint" data-str="composerHint"></span>
+      <button id="investigate" data-str-label="investigate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><span class="label-wide" data-str="investigateAction"></span></button>
+      <button id="send" data-str="send"></button>
+    </div>
   </div>
 </footer>
 </div>
 </div>
+<dialog id="drawer" data-str-label="sessions"></dialog>
+<dialog id="profile-editor" aria-labelledby="profile-title">
+  <h1 id="profile-title" data-str="profiles"></h1>
+  <form id="profile-form">
+    <label><span data-str="profile"></span> <select id="profile-choice" name="profile" autofocus></select></label>
+    <label><span data-str="preset"></span> <select id="profile-preset" name="preset"></select></label>
+    <label><span data-str="profileName"></span> <input id="profile-name" name="label" required></label>
+    <label><span data-str="baseUrl"></span> <input id="profile-url" name="baseUrl" type="url" required></label>
+    <p id="gemini-warning" data-str="geminiWarning" hidden></p>
+    <label><span data-str="key"></span> <input id="profile-key" name="key" type="password" autocomplete="off" aria-describedby="key-state"></label>
+    <span id="key-state"></span>
+    <label><span data-str="model"></span> <input id="profile-model" name="model" list="model-options" required></label>
+    <datalist id="model-options"></datalist>
+    <button id="list-models" type="button" data-str="listModels"></button>
+    <div class="row">
+      <button id="close-profile" type="button" data-str="close"></button>
+      <button type="submit" data-str="saveProfile"></button>
+    </div>
+    <span id="profile-status" role="status"></span>
+  </form>
+</dialog>
 <dialog id="investigate-dialog" aria-labelledby="investigate-title" aria-describedby="investigate-estimate">
   <h1 id="investigate-title" data-str="investigate"></h1>
   <p id="investigate-estimate"></p>
@@ -203,36 +412,38 @@ const post = (path, body, to = tab) => fetch(path === '/profiles' || path === '/
 
 // ---- every string the window shows (SPEC: Window; English only in v1)
 const STR = {
-  spaces: 'Spaces', sessionTabs: 'Session tabs', unread: 'new', oneQuestion: 'question', manyQuestions: 'questions',
+  sessions: 'Sessions', moreActions: 'More actions', sessionActions: 'Session actions', unread: 'new', oneQuestion: 'question', manyQuestions: 'questions',
   reconnecting: 'Reconnecting', ended: 'Ended', dismiss: 'Dismiss tab', keepTab: 'Keep tab', dismissTitle: 'Dismiss',
   dismissLoss: 'Its Sidechat history (the Mirror and the Ask thread) is discarded. Claude Code itself is not stopped: its terminal keeps running, and /sidechat there joins it again.',
   pendingWork: 'Pending work is cancelled:', noPendingWork: 'It has no pending work.',
   ask1: 'Ask', asks: 'Asks', translation1: 'translation', translations: 'translations',
   reconnectingNote: 'Reconnecting to its terminal… Automatic work is paused.',
   endedNote: 'This session ended. Its timeline stays readable until you dismiss it.',
-  profiles: 'Engine profiles', profile: 'Profile', newProfile: 'New profile', preset: 'Preset', custom: 'Custom',
+  profiles: 'Engine profiles', profile: 'Profile', newProfile: 'New profile', preset: 'Preset', custom: 'Custom', close: 'Close',
   profileName: 'Name', baseUrl: 'Base URL', model: 'Model ID', key: 'API key (optional)', storedKey: 'Key saved for this URL',
   geminiWarning: 'Use a billed Gemini key for private code. Google may use content sent with a free-tier key for training.',
   listModels: 'List models', saveProfile: 'Save profile', saved: 'Profile saved.', modelFallback: 'Type a model ID manually.',
   modelsReady: 'Choose or type a model ID.', failedSave: 'Could not save the profile. Try again.',
   staleProfile: 'This profile changed. Select it again to load its latest values.',
-  language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code',
+  resizeSidebar: 'Resize sidebar', showSessions: 'Show sessions',
+  language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code', settings: 'Settings',
   style: 'Style', asWritten: 'As written', explainSimply: 'Explain simply',
   mode: 'Mirror mode', fast: 'Fast', smart: 'Smart', smartPaid: 'Smart (uses quota or API credit)', autoPaid: 'Auto-mirror (uses quota or API credit)', requiresSmart: 'Requires Smart', checkingFast: 'Checking on-device translation…',
   scope: 'Context scope', scopeLast: 'Latest turn', scopeFull: 'Whole session',
   scopeLastTitle: "The latest turn and the session's first request", scopeFullTitle: 'The full session transcript',
-  investigate: 'Investigate in repo', decline: 'Don’t run', runAnyway: 'Run anyway',
+  investigate: 'Investigate in repo', investigateAction: 'Investigate', decline: 'Don’t run', runAnyway: 'Run anyway',
   estimate: 'This fork cannot reuse the session cache. Approximate Claude input tokens:',
   investigateTimeout: 'Investigate timed out.', investigateStream: 'Claude returned an invalid event.',
   investigateStepLimit: 'Investigate reached its tool-step limit.', investigateNoAnswer: 'Investigate ended without an answer.',
   investigateExecutable: 'Claude Code could not be found outside the session directory.',
   activity: 'Checking', staleInvestigate: 'This tab\'s session or folder changed, or the estimate is no longer current. Request a fresh estimate.',
   savedTurn: 'Based on the session up to its last saved turn.',
-  askEngine: 'Ask engine', smartEngine: 'Smart engine', auto: 'Auto-mirror', newChat: 'New thread',
+  askEngine: 'Ask engine', smartEngine: 'Smart engine', addEngine: 'Add engine…', auto: 'Auto-mirror', newChat: 'New thread',
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
-  question: 'Question', placeholder: 'Ask about the session… (Enter to send, Shift+Enter for a new line)', send: 'Ask',
+  question: 'Question', placeholder: 'Ask about the session…', send: 'Ask', askSettings: 'Ask',
+  composerHint: 'Enter to send · Shift+Enter for a new line',
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
-  user: 'You', answer: 'Answer', queued: 'Queued', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
+  user: 'You', answer: 'Answer', thinking: 'Thinking…', queued: 'Queued', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
   budgetDenied: 'Claude declined this call because its budget was reached.',
   switchTo: 'Switch to', setupEngine: 'Set up an engine',
   budgetWarning: 'Claude usage has reached 80% of the estimated 2M-token budget for this session.',
@@ -368,7 +579,7 @@ const who = label => `<div class="who" dir="ltr">${STR.mirrorTag} · ${label}</d
 const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind) && x.translation === undefined && !x.isTranslating)
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
 const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, STR.translate) : '')
-const actions = b => (isReadOnly() ? '' : retry(b) + turnAction(b)) + translating(b)
+const actions = b => (isReadOnly(tab) ? '' : retry(b) + turnAction(b)) + translating(b)
 const textOf = b => (isTranslated(b) ? { html: md(b.translation), lang: b.lang, dir: b.dir } : undefined)
 
 const promptHtml = b => `${who(STR.youToClaude)}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}`
@@ -394,7 +605,10 @@ function toolsHtml(group) {
 const askHtml = m => {
   if (m.kind === 'divider') return `<div class="tag">${m.text === 'new thread' ? STR.newChat : STR.divider}</div>`
   if (m.queued) return `<div class="tag">${STR.answer} · ${STR.queued}</div>`
-  const body = `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
+  // Until the first text arrives, a running answer says it is thinking.
+  const body = !m.done && !m.text
+    ? `<div class="body" dir="ltr"><span class="thinking">${STR.thinking}</span></div>`
+    : `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
   const files = m.files?.map(path => `<div dir="ltr"><code>${esc(path)}</code></div>`).join('') ?? ''
   const activity = m.activity ? `<div dir="ltr">${STR.activity}: <code>${esc(m.activity)}</code></div>` : ''
   const saved = m.files && m.done ? `<div class="foot" dir="ltr">${STR.savedTurn}</div>` : ''
@@ -484,8 +698,7 @@ $('log').addEventListener('click', e => {
   const b = e.target.closest('button')
   if (!b) return
   if (b.dataset.setup !== undefined) {
-    $('profile-editor').open = true
-    $('profile-choice').focus()
+    openProfileEditor()
   } else if (b.dataset.switchAsk || b.dataset.switchSmart) {
     const patch = b.dataset.switchAsk ? { askEngine: b.dataset.switchAsk } : { smartEngine: b.dataset.switchSmart }
     post('/settings', patch).then(r => { if (!r.ok) banner(STR.down) }).catch(() => banner(STR.down))
@@ -508,19 +721,53 @@ $('log').addEventListener('toggle', e => {
   e.target.hasAttribute('open') ? view.open.add(id) : view.open.delete(id)
   drawn.delete(e.target.closest('[data-kind]').id)
 }, true)
-const setTitle = t => { document.title = t; $('title').textContent = t }
+// The title's first part ("sidechat", when a space follows it) and last part
+// (the branch, or "session") are their own spans, so a narrow window can drop them.
+function setTitle(t) {
+  document.title = t
+  const i = t.lastIndexOf(' · ')
+  if (i < 0) { $('title').textContent = t; return }
+  const span = (className, text) => Object.assign(document.createElement('span'), { className, textContent: text })
+  // A narrow bar hides the leading "sidechat · ", then the branch; a two-part title has no branch.
+  const lead = t.indexOf(' · ') + 3
+  if (lead - 3 === i) { $('title').replaceChildren(span('lead', t.slice(0, lead)), t.slice(lead)); return }
+  $('title').replaceChildren(span('lead', t.slice(0, lead)), t.slice(lead, i), span('branch', t.slice(i)))
+}
 
 let displayedSmartKey
 let displayedRoute
 let settings = {}
 let target = {}
-const setInputDirection = dir => $('input').setAttribute('dir', dir === 'rtl' ? 'rtl' : 'ltr')
+let defaultInputDirection = 'ltr'
+const directionProbe = document.createElement('bdi')
+directionProbe.textContent = '\u200f'
+const supportsAutoDirection = document.defaultView.CSS?.supports('selector(:dir(rtl))') && directionProbe.matches(':dir(rtl)')
+function updateInputDirection() {
+  const input = $('input')
+  let dir = defaultInputDirection
+  if (supportsAutoDirection) {
+    // The trailing direction mark only decides the result if the draft has no strong character.
+    directionProbe.textContent = input.value + (dir === 'rtl' ? '\u200f' : '\u200e')
+    dir = directionProbe.matches(':dir(rtl)') ? 'rtl' : 'ltr'
+  } else {
+    const first = input.value.match(/[\p{Letter}\u061c\u200e\u200f]/u)?.[0]
+    if (first) dir = /[\u0590-\u08ff\u200f\ufb1d-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u.test(first) ? 'rtl' : 'ltr'
+  }
+  input.dir = dir
+}
+function setInputDirection(dir) {
+  defaultInputDirection = dir === 'rtl' ? 'rtl' : 'ltr'
+  updateInputDirection()
+}
+
+$('input').oninput = updateInputDirection
 let languages = []
 let shownLanguage // so a change to another setting leaves the picker as the user has it
 // The picker lists native names; a language that isn't listed is typed.
 function showPreferences(s) {
   settings = s.settings
-  $('smart').textContent = s.smartUsesCredit ? STR.smartPaid : STR.smart
+  // A narrow top bar may cut the text short; its title keeps the whole wording.
+  $('smart').textContent = $('smart').title = s.smartUsesCredit ? STR.smartPaid : STR.smart
   displayedSmartKey = s.smartRouteKey
   displayedRoute = s.mirrorRoute
   $('auto').checked = !!settings.autoTranslate
@@ -564,6 +811,11 @@ const save = patch => { Object.assign(settings, patch); post('/settings', patch)
 let engines = []
 let presets = {}
 let editing
+const profileEditor = $('profile-editor')
+function openProfileEditor() {
+  if (!profileEditor.open) profileEditor.showModal()
+}
+$('close-profile').onclick = () => profileEditor.close()
 const options = pairs => pairs.map(([value, text]) => `<option value="${esc(value)}">${esc(text)}</option>`).join('')
 function fillProfiles() {
   const selected = $('profile-choice').value
@@ -625,6 +877,7 @@ function fillEngines() {
     }
     sel.innerHTML = Object.entries(groups).map(([g, es]) =>
       `<optgroup label="${esc(g)}">${es.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
+      + `<option data-add-engine>${STR.addEngine}</option>`
     sel.value = settings[key]
   }
   showScope()
@@ -633,6 +886,41 @@ function fillEngines() {
 const showScope = () => { $('scope').hidden = engines.find(e => e.id === settings.askEngine)?.hasScope === false }
 
 // ---- controls (choices are saved by the server, so they survive new windows)
+const settingsButton = $('settings-button')
+const settingsPanel = $('settings-panel')
+const topBar = settingsButton.closest('header')
+// Keep the fixed fallback below the bar when Other… or the budget warning adds a row.
+const positionSettings = () => settingsPanel.style.setProperty('--settings-top', `${topBar.getBoundingClientRect().bottom + 6}px`)
+const ResizeObserver = document.defaultView.ResizeObserver
+if (ResizeObserver) new ResizeObserver(positionSettings).observe(topBar)
+if (typeof settingsPanel.showPopover === 'function') {
+  settingsPanel.hidden = false
+  settingsPanel.addEventListener('beforetoggle', e => { if (e.newState === 'open') positionSettings() })
+  settingsPanel.addEventListener('toggle', e => {
+    // Light dismiss can leave focus on the outside click target.
+    if (e.newState === 'closed' && !document.querySelector('dialog[open]')) settingsButton.focus()
+  })
+} else {
+  const setSettingsOpen = open => {
+    settingsPanel.hidden = !open
+    settingsButton.setAttribute('aria-expanded', String(open))
+    if (open) positionSettings()
+  }
+  const dismissSettings = () => {
+    setSettingsOpen(false)
+    settingsButton.focus()
+  }
+  setSettingsOpen(false)
+  settingsButton.onclick = () => setSettingsOpen(settingsPanel.hidden)
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.defaultPrevented || settingsPanel.hidden || e.target.closest?.('dialog[open]')) return
+    e.preventDefault()
+    dismissSettings()
+  })
+  document.addEventListener('click', e => {
+    if (!settingsPanel.hidden && !settingsPanel.contains(e.target) && !settingsButton.contains(e.target)) dismissSettings()
+  })
+}
 let scope = 'last'
 const setScope = (s, isSaved) => {
   scope = s
@@ -642,9 +930,18 @@ const setScope = (s, isSaved) => {
 }
 $('scope-last').onclick = () => setScope('last', true)
 $('scope-full').onclick = () => setScope('full', true)
-$('ask-engine').onchange = e => { save({ askEngine: e.target.value }); showScope() }
+function changeEngine(select, key) {
+  if (select.options[select.selectedIndex]?.hasAttribute('data-add-engine')) {
+    select.value = settings[key]
+    openProfileEditor()
+    return
+  }
+  save({ [key]: select.value })
+  if (key === 'askEngine') showScope()
+}
+$('ask-engine').onchange = e => changeEngine(e.target, 'askEngine')
 $('auto').onchange = e => post('/settings', { autoTranslate: e.target.checked, mirrorRoute: displayedRoute })
-$('smart-engine').onchange = e => save({ smartEngine: e.target.value })
+$('smart-engine').onchange = e => changeEngine(e.target, 'smartEngine')
 $('language').onchange = e => {
   $('language-other').hidden = !!e.target.value
   if (e.target.value) save({ language: e.target.value })
@@ -672,18 +969,19 @@ function guessLanguage(s) {
     return
   }
 }
-$('new-chat').onclick = () => post('/new-chat', {})
+function newThread(tabId) {
+  if (!isReadOnly(tabId)) return post('/new-chat', {}, tabId)
+}
 // Dismiss: an ended tab goes at once; a live one only once the developer
 // confirms, having read which session it is, what history goes and what
 // pending work is cancelled. The server's next `tabs` list removes it.
 const dismissDialog = $('dismiss-dialog')
 const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`
-$('dismiss').onclick = () => {
-  const m = models.get(tab)
-  if (!m) return
-  const target = tab
-  const send = () => post('/dismiss', {}, target).catch(() => banner(STR.down))
-  if (isReadOnly()) { send(); return }
+function dismissTab(tabId) {
+  const m = models.get(tabId)
+  if (!m || isStopped) return
+  const send = () => post('/dismiss', {}, tabId).catch(() => banner(STR.down))
+  if (isReadOnly(tabId)) { send(); return }
   const asks = [...m.view.chat.values()].filter(x => x.kind === 'answer' && !x.done).length
   const translations = [...m.view.blocks.values()].filter(b => b.isTranslating).length
   const pending = [asks && counted(asks, STR.ask1, STR.asks), translations && counted(translations, STR.translation1, STR.translations)].filter(Boolean)
@@ -691,9 +989,16 @@ $('dismiss').onclick = () => {
   $('dismiss-title').textContent = `${STR.dismissTitle} ${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}?`
   $('dismiss-loss').textContent = STR.dismissLoss
   $('dismiss-pending').textContent = pending.length ? `${STR.pendingWork} ${pending.join(', ')}.` : STR.noPendingWork
-  $('confirm-dismiss').onclick = () => { dismissDialog.close(); send() }
+  $('confirm-dismiss').onclick = () => {
+    dismissDialog.close()
+    if (!isStopped) send()
+  }
   if (!dismissDialog.open) dismissDialog.showModal()
 }
+// A ⋯ menu item acts on the menu's row (the selected tab while it is closed), once the menu is closed.
+const onMenuRow = act => () => { const id = menuFor ?? tab; closeMenu(true); act(id) }
+$('new-chat').onclick = onMenuRow(newThread)
+$('dismiss').onclick = onMenuRow(dismissTab)
 async function engineAction(path, setting, body) {
   const id = settings[setting]
   const revision = engines.find(e => e.id === id)?.revision
@@ -707,8 +1012,11 @@ const ask = (q, isEnglish) => q.trim() && engineAction('/ask', 'askEngine', { qu
 const investigateDialog = $('investigate-dialog')
 // A question finishes in the tab it was asked in; a draft is cleared there only if it is still the question.
 function clearDraft(origin, question, sameAs = text => text === question) {
-  if (origin === shown) { if (sameAs($('input').value)) $('input').value = '' }
-  else if (models.has(origin) && sameAs(models.get(origin).draft)) models.get(origin).draft = ''
+  if (origin === shown) {
+    if (!sameAs($('input').value)) return
+    $('input').value = ''
+    updateInputDirection()
+  } else if (models.has(origin) && sameAs(models.get(origin).draft)) models.get(origin).draft = ''
 }
 $('investigate').onclick = async () => {
   const question = $('input').value.trim()
@@ -737,7 +1045,11 @@ $('send').onclick = async () => {
   const origin = tab
   if (await ask(q)) clearDraft(origin, q)
 }
-$('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('send').click() } }
+$('input').onkeydown = e => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return
+  e.preventDefault()
+  $('send').click()
+}
 // Cancel ends the running answer; the next queued question starts at once.
 $('log').addEventListener('click', e => {
   const b = e.target.closest('[data-cancel]')
@@ -755,11 +1067,15 @@ function banner(text) {
 // An ended tab is read-only: its timeline stays, with Copy and Show Original,
 // but nothing that would ask the daemon to act. Dismiss stays until the daemon
 // stops. Fast, Smart and Auto-mirror get their own state back from showPreferences.
-const CONTROLS = ['input', 'send', 'investigate', 'new-chat', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']
-const isReadOnly = () => isStopped || models.get(tab)?.entry.state === 'ended'
-function applyReadOnly() {
-  const locked = isReadOnly()
+const CONTROLS = ['input', 'send', 'investigate', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']
+const isReadOnly = tabId => isStopped || models.get(tabId)?.entry.state === 'ended'
+function applyTabActionState(tabId) {
+  $('new-chat').disabled = isReadOnly(tabId)
   $('dismiss').disabled = isStopped
+}
+function applyReadOnly() {
+  const locked = isReadOnly(tab)
+  applyTabActionState(menuFor ?? tab)
   for (const id of CONTROLS) $(id).disabled = locked
   if (locked) for (const id of ['fast', 'smart', 'auto']) $(id).disabled = true
   for (const b of document.querySelectorAll('[data-chip]')) b.disabled = locked
@@ -820,25 +1136,38 @@ const STATE_TEXT = {
   ended: { label: STR.ended, note: STR.endedNote },
 }
 
-// Draws both tablists. Focus stays in the list it was in (`focus` names one to move it to), on the selected item.
+// Draws the sidebar: one list of each space's heading followed by its session
+// tabs' rows, each row with its ⋯ button. Headings and rows are buttons with one
+// Tab stop between them, the selected row (marked current); ⋯ buttons are out
+// of the Tab order. Focus stays on the item it was on (`focus` names a
+// `data-key` to move it to), else the selected row.
+const DOTS = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>'
 function renderNav(focus) {
-  const within = ['spaces', 'tabs'].find(id => $(id).contains(document.activeElement))
-  const current = models.has(tab) ? spaceKey(models.get(tab).entry) : undefined
+  const list = $('sessions')
+  const active = document.activeElement
+  const within = list.contains(active)
+  focus ??= within ? active.dataset.key : undefined
+  if (menuFor !== undefined && !models.has(menuFor)) closeMenu()
   // A tab that is not live says so in words: Reconnecting (it may come back) or Ended (it will not).
-  const item = (attrs, isSelected, name, state) => {
-    const note = STATE_TEXT[state]?.label ?? ''
-    return `<button type="button" role="tab" ${attrs} aria-selected="${isSelected}" tabindex="${isSelected ? 0 : -1}"><span class="name">${esc(name)}</span>${note ? ` <span class="state">(${note})</span>` : ''}<span class="marks"></span></button>`
+  const row = e => {
+    const isSelected = e.tab === tab
+    const note = STATE_TEXT[e.state]?.label ?? ''
+    const name = `${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}`
+    return `<div class="entry"><button type="button" data-tab="${esc(e.tab)}" data-key="t:${esc(e.tab)}" data-state="${esc(e.state ?? 'live')}"${isSelected ? ' aria-current="true"' : ''} aria-keyshortcuts="Shift+F10 ContextMenu" tabindex="${isSelected ? 0 : -1}">`
+      + `<span class="dot" aria-hidden="true"></span><span class="name">${esc(tabName(e))}</span>${note ? ` <span class="state">(${note})</span>` : ''}<span class="marks"></span></button>`
+      + `<button type="button" class="more" data-more="${esc(e.tab)}" data-key="m:${esc(e.tab)}" aria-haspopup="menu" aria-controls="row-menu" aria-expanded="${menuFor === e.tab}" aria-label="${esc(`${STR.moreActions}: ${name}`)}" tabindex="-1">${DOTS}</button></div>`
   }
-  $('spaces').innerHTML = spaceKeys(order).map((key, i) => item(`id="space-${i}" data-space="${esc(key)}"`, key === current, spaceName(inSpace(order, key)[0]))).join('')
-  $('tabs').innerHTML = (current === undefined ? [] : inSpace(order, current)).map(e => item(`id="tab-${esc(e.tab)}" data-tab="${esc(e.tab)}" data-state="${esc(e.state ?? 'live')}"`, e.tab === tab, tabName(e), e.state)).join('')
-  $('session').setAttribute('aria-labelledby', `tab-${tab}`)
+  list.innerHTML = spaceKeys(order).map(key => {
+    const tabs = inSpace(order, key)
+    return `<div><h2><button type="button" data-space="${esc(key)}" data-key="s:${esc(key)}" tabindex="-1"><span class="name">${esc(spaceName(tabs[0]))}</span><span class="marks"></span></button></h2>${tabs.map(row).join('')}</div>`
+  }).join('')
   const state = models.get(tab)?.entry.state
   $('tab-state').textContent = STATE_TEXT[state]?.note ?? ''
   applyReadOnly()
   markNav()
-  const into = focus ?? within
-  if (into) $(into).querySelector('[aria-selected="true"]')?.focus()
-  $('tabs').querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', container: 'nearest' })
+  const selected = list.querySelector('[aria-current="true"]')
+  if (focus !== undefined) ([...list.querySelectorAll('[data-key]')].find(el => el.dataset.key === focus) ?? selected)?.focus()
+  selected?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', container: 'nearest' })
 }
 
 // Unread and question markers, as text inside each item so they are part of its
@@ -855,8 +1184,8 @@ function markNav() {
     if (box.innerHTML !== html) box.innerHTML = html
     el.title = el.textContent.replace(/\s+/g, ' ').trim()
   }
-  for (const el of $('spaces').children) draw(el, inSpace(order, el.dataset.space))
-  for (const el of $('tabs').children) draw(el, order.filter(e => e.tab === el.dataset.tab))
+  for (const el of $('sessions').querySelectorAll('[data-space]')) draw(el, inSpace(order, el.dataset.space))
+  for (const el of $('sessions').querySelectorAll('[data-tab]')) draw(el, order.filter(e => e.tab === el.dataset.tab))
 }
 // A tab's question cards still waiting for their answer in the terminal. An
 // ended tab has nobody left to answer them: its cards stay readable, uncounted.
@@ -898,7 +1227,10 @@ function select(id, { focus } = {}) {
   view = m?.view ?? newView()
   $('input').value = m?.draft ?? ''
   if (m?.snap?.languages) showSnapshot(m.snap)
-  else showUsage(undefined)
+  else {
+    showUsage(undefined)
+    updateInputDirection()
+  }
   log.replaceChildren()
   drawn.clear()
   paint()
@@ -953,21 +1285,151 @@ function updateTabs(list) {
 
 $('log').addEventListener('scroll', seen, { passive: true })
 document.addEventListener('visibilitychange', seen)
-$('spaces').addEventListener('click', e => { const b = e.target.closest('[data-space]'); if (b) selectSpace(b.dataset.space) })
-$('tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) select(b.dataset.tab) })
-// Arrow keys move the selection along a tablist (selection follows focus); Home and End go to its ends.
-function arrows(list, back, on, pick) {
+// A click selects: a heading its space's remembered tab, a row its tab; a ⋯ button opens or closes its row's menu.
+$('sessions').addEventListener('click', e => {
+  const b = e.target.closest('[data-more], [data-space], [data-tab]')
+  if (!b) return
+  if (b.dataset.more !== undefined) { menuFor === b.dataset.more ? closeMenu() : openMenu(b.dataset.more); return }
+  if (b.dataset.space !== undefined) selectSpace(b.dataset.space)
+  else select(b.dataset.tab)
+  closeDrawer()
+})
+// The ⋯ buttons are out of the Tab order: the focused row opens its menu with Shift+F10 or the context menu key.
+$('sessions').addEventListener('keydown', e => {
+  const row = e.target.closest('[data-tab]')
+  if (!row || !(e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) return
+  e.preventDefault()
+  openMenu(row.dataset.tab)
+})
+// Up and Down move along `items()` of `list`, wrapping; Home and End go to its
+// ends. `pick` gets the item landed on.
+function arrows(list, items, pick) {
   list.addEventListener('keydown', e => {
-    const items = [...list.querySelectorAll('[role="tab"]')]
-    const i = items.indexOf(e.target.closest('[role="tab"]'))
-    const to = { [back]: i - 1, [on]: i + 1, Home: 0, End: items.length - 1 }[e.key]
+    const all = items()
+    const i = all.indexOf(e.target)
+    const to = { ArrowUp: i - 1, ArrowDown: i + 1, Home: 0, End: all.length - 1 }[e.key]
     if (i < 0 || to === undefined) return
     e.preventDefault()
-    pick(items[(to + items.length) % items.length])
+    pick(all[(to + all.length) % all.length])
   })
 }
-arrows($('spaces'), 'ArrowUp', 'ArrowDown', b => selectSpace(b.dataset.space, 'spaces'))
-arrows($('tabs'), 'ArrowLeft', 'ArrowRight', b => select(b.dataset.tab, { focus: 'tabs' }))
+// Selection follows focus along the list.
+arrows($('sessions'), () => [...$('sessions').querySelectorAll('[data-space], [data-tab]')], b => {
+  if (b.dataset.space !== undefined) selectSpace(b.dataset.space, b.dataset.key)
+  else select(b.dataset.tab, { focus: b.dataset.key })
+})
+
+// ---- the ⋯ menu: one popover, opened from any row, acting on that row's tab
+// (`menuFor`); while it is closed its items follow the selected tab.
+let menuFor
+const rowMenu = $('row-menu')
+const moreButtons = () => [...$('sessions').querySelectorAll('[data-more]')]
+const menuItems = () => [...rowMenu.querySelectorAll('[role="menuitem"]')].filter(b => !b.disabled)
+function openMenu(id) {
+  menuFor = id
+  for (const b of moreButtons()) b.setAttribute('aria-expanded', b.dataset.more === id)
+  applyTabActionState(id)
+  rowMenu.hidden = false // a browser without the Popover API shows it in place
+  try { rowMenu.showPopover() } catch {} // already open: it moves to this row's ⋯ button
+  ;(menuItems()[0] ?? rowMenu).focus()
+}
+// `refocus` returns focus to the menu's row, the list's Tab stop.
+function closeMenu(refocus) {
+  if (menuFor === undefined) return
+  const row = [...$('sessions').querySelectorAll('[data-tab]')].find(b => b.dataset.tab === menuFor)
+  menuFor = undefined
+  try { rowMenu.hidePopover() } catch {}
+  rowMenu.hidden = true
+  for (const b of moreButtons()) b.setAttribute('aria-expanded', 'false')
+  applyTabActionState(tab)
+  if (refocus) row?.focus()
+}
+rowMenu.addEventListener('keydown', e => { if (e.key === 'Tab') closeMenu(true) }) // Tab goes on from the row
+arrows(rowMenu, menuItems, b => b.focus())
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && menuFor !== undefined) { e.preventDefault(); closeMenu(true) } })
+document.addEventListener('pointerdown', e => { if (menuFor !== undefined && !rowMenu.contains(e.target) && !e.target.closest?.('[data-more]')) closeMenu() })
+
+// ---- a phone-like window: the sidebar opens as a modal drawer from the top
+// bar's menu button, and goes back to the page when it closes (Escape, a
+// click on the backdrop, choosing a session, or the window growing wide).
+const sidebar = $('sidebar')
+const drawer = $('drawer')
+const drawerMedia = document.defaultView.matchMedia?.('(width < 640px)')
+// Moving the list disconnects the ⋯ menu's popover, so close it first.
+function closeDrawer() {
+  closeMenu()
+  if (drawer.open) drawer.close()
+  if (sidebar.parentElement === drawer) document.body.prepend(sidebar)
+}
+$('menu-button').onclick = () => {
+  if (drawer.open) return
+  closeMenu()
+  drawer.append(sidebar)
+  drawer.showModal()
+  ;(sidebar.querySelector('[aria-current="true"]') ?? sidebar.querySelector('[data-space]'))?.focus()
+}
+drawer.addEventListener('close', closeDrawer)
+drawer.addEventListener('click', e => { if (e.target === drawer) closeDrawer() })
+// An open ⋯ menu takes Escape first.
+drawer.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.defaultPrevented || menuFor !== undefined) return
+  e.preventDefault()
+  closeDrawer()
+})
+drawerMedia?.addEventListener?.('change', e => { if (!e.matches) closeDrawer() })
+
+// ---- the sidebar's width: dragged or keyed on its edge, remembered in this
+// browser. Storage can be refused (a private window): the default width then
+// holds and nothing else changes.
+// The default width is the stylesheet's `--side`, read before any width is set.
+const SIDEBAR = { min: 180, max: 440, key: 'sidechat.sidebarWidth',
+  initial: parseInt(document.defaultView.getComputedStyle(document.documentElement).getPropertyValue('--side'), 10) }
+const sidebarEdge = $('sidebar-edge')
+sidebarEdge.setAttribute('aria-valuemin', SIDEBAR.min)
+sidebarEdge.setAttribute('aria-valuemax', SIDEBAR.max)
+let sidebarWidth
+function setSidebarWidth(px, isSaved = true) {
+  sidebarWidth = Math.round(Math.min(SIDEBAR.max, Math.max(SIDEBAR.min, px)))
+  document.documentElement.style.setProperty('--side', `${sidebarWidth}px`)
+  sidebarEdge.setAttribute('aria-valuenow', sidebarWidth)
+  if (isSaved) try { document.defaultView.localStorage.setItem(SIDEBAR.key, String(sidebarWidth)) } catch {}
+}
+let storedWidth
+try { storedWidth = parseInt(document.defaultView.localStorage.getItem(SIDEBAR.key), 10) } catch {}
+setSidebarWidth(Number.isFinite(storedWidth) ? storedWidth : SIDEBAR.initial, false)
+// "Wider" is toward the inline end, so a right-to-left page drags and keys the other way.
+const edgeSign = () => (document.defaultView.getComputedStyle(sidebarEdge).direction === 'rtl' ? -1 : 1)
+sidebarEdge.addEventListener('keydown', e => {
+  const step = (e.shiftKey ? 64 : 16) * edgeSign()
+  const to = { ArrowRight: sidebarWidth + step, ArrowLeft: sidebarWidth - step, Home: SIDEBAR.min, End: SIDEBAR.max }[e.key]
+  if (to === undefined) return
+  e.preventDefault()
+  setSidebarWidth(to)
+})
+sidebarEdge.addEventListener('dblclick', () => setSidebarWidth(SIDEBAR.initial))
+// The edge captures the pointer, so a drag keeps going over the timeline or outside the window.
+sidebarEdge.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return
+  e.preventDefault()
+  try { sidebarEdge.setPointerCapture(e.pointerId) } catch {}
+  const start = e.clientX
+  const from = sidebarWidth
+  const sign = edgeSign()
+  const move = ev => setSidebarWidth(from + (ev.clientX - start) * sign, false)
+  const end = () => {
+    sidebarEdge.removeEventListener('pointermove', move)
+    sidebarEdge.removeEventListener('pointerup', end)
+    sidebarEdge.removeEventListener('pointercancel', end)
+    sidebarEdge.removeEventListener('lostpointercapture', end)
+    sidebarEdge.classList.remove('dragging')
+    setSidebarWidth(sidebarWidth)
+  }
+  sidebarEdge.classList.add('dragging')
+  sidebarEdge.addEventListener('pointermove', move)
+  sidebarEdge.addEventListener('pointerup', end)
+  sidebarEdge.addEventListener('pointercancel', end)
+  sidebarEdge.addEventListener('lostpointercapture', end)
+})
 
 // One stream carries every tab: `tabs` lists them, `select` is a terminal's
 // /sidechat selecting its tab, and each other event is { tab, data } for one
