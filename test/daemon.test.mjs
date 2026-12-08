@@ -180,8 +180,10 @@ test('cleanup kills only processes still running, never the pid of one that alre
 
 // Windows hands a freed pid to the next process at once, so a terminal's new
 // daemon or bridge can get a pid the harness saw gone in an earlier test.
-// Played here by marking the next pids gone before the terminal starts.
-test('a pid seen gone earlier and then reported by a new terminal process is alive to the harness, and cleanup kills it', async () => {
+// Played here by marking the next pids gone before the terminal starts, which
+// needs pids handed out in order: POSIX only. On Windows the reuse itself
+// happens, and the tests above meet it.
+test('a pid seen gone earlier and then reported by a new terminal process is alive to the harness, and cleanup kills it', { skip: process.platform === 'win32' && 'Windows pids are not handed out in order, so the next ones cannot be marked in advance' }, async () => {
   const t = terminals()
   const sent = []
   const kill = process.kill
