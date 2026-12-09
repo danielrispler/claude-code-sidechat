@@ -190,9 +190,22 @@
   .actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-block-start: 6px; font-size: 12px; }
   .actions button { font-size: 12px; padding: 2px 8px; background: transparent; color: var(--dim); }
   .actions button:hover, .actions button:focus-visible { color: var(--text); }
+  .retry-split { display: inline-flex; }
+  .retry-split button { background: var(--bg-3); }
+  .retry-split [data-retry] { border-start-end-radius: 0; border-end-end-radius: 0; }
+  .retry-split [data-retry-menu] { border-inline-start: 1px solid var(--dim); border-start-start-radius: 0; border-end-start-radius: 0; }
+  [data-retry-menu][aria-expanded="true"] { anchor-name: --retry-caret; background-color: var(--bg-4); }
+  #retry-menu { position: fixed; inset: auto; margin: 0; z-index: 2; padding: 8px; border: 0; border-radius: var(--r2);
+    color: var(--text); background: var(--bg-2); box-shadow: 0 8px 24px #0008; max-block-size: 50dvh; overflow: auto; }
+  #retry-menu .small { margin-block: 6px 2px; }
+  #retry-menu button { display: block; inline-size: 100%; text-align: start; }
+  @supports (position-area: block-end) {
+    #retry-menu { position-anchor: --retry-caret; position-area: block-end span-inline-end;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+  }
   /* Keep actions in the tab order. On touch they stay visible. */
   @media (hover: hover) {
-    .mirror-row:not(:hover):not(:focus-within) .actions button { opacity: 0; pointer-events: none; }
+    .mirror-row:not(:hover):not(:focus-within):not(:has([data-retry-menu][aria-expanded="true"])) .actions button { opacity: 0; pointer-events: none; }
   }
   .tools { color: var(--dim); font-size: 12.5px; }
   .tools summary { cursor: pointer; overflow-wrap: anywhere; }
@@ -346,6 +359,7 @@
 <div id="banner" role="status"></div>
 <div id="tab-state" role="status"></div>
 <main id="log"></main>
+<div id="retry-menu" popover="manual" role="menu" data-str-label="retranslateWith" hidden></div>
 <footer class="composer-dock">
   <div class="composer">
     <div class="chips">
@@ -451,7 +465,7 @@ const STR = {
   error: 'Error', errorLine: 'Error: {message}', budgetDeniedAction: '{denied} {action}', claudeTokens: 'Claude tokens: {n}', footCancelled: 'Cancelled · {details}', cancel: 'Cancel', cancelled: 'Cancelled',
   mirrorWho: 'MIRROR · {label}', youToClaude: 'You → Claude', claude: 'Claude', toolStep: '{n} tool step · {last}', toolSteps: '{n} tool steps · {last}', answerQueued: 'Answer · Queued',
   answered: '✓ answered in terminal', waiting: 'waiting: answer in the terminal',
-  translate: 'Translate', translating: 'Translating…', retry: 'Retry', retryWithSmart: 'Retry with Smart',
+  translate: 'Translate', translating: 'Translating…', retry: 'Retry', retryWithSmart: 'Retry with Smart', retranslateWith: 'Retranslate with…',
   showOriginal: 'Show Original', showTranslation: 'Show Translation', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed',
   explainChip: 'Explain simply what happened in the latest turn.',
   risks: 'Risks?', risksChip: 'What are the risks of this change?',
@@ -551,7 +565,11 @@ const button = (attr, value, label) => `<button type="button" ${attr}="${esc(val
 const isTranslated = b => b.translation !== undefined && b.via !== 'pass-through'
 // Fast output gets a Smart retry; Smart output a plain one. Both spend only when clicked.
 // A Fast block that failed (a lost mask) stays English, and offers Smart too.
-const retry = b => (isTranslated(b) || b.error) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? str('retryWithSmart') : str('retry')) : ''
+function retry(b) {
+  if ((!isTranslated(b) && !b.error) || b.isTranslating) return ''
+  const main = button('data-retry', b.key, str(b.via === 'fast' ? 'retryWithSmart' : 'retry'))
+  return `<span class="retry-split">${main}<button type="button" data-retry-menu="${esc(b.key)}" aria-haspopup="menu" aria-controls="retry-menu" aria-expanded="false" aria-label="${esc(str('retranslateWith'))}" title="${esc(str('retranslateWith'))}">▾</button></span>`
+}
 const translating = b => b.isTranslating ? `<span class="working">${str('translating')}</span>` : ''
 function failed(item) {
   if (!item.error) return ''
@@ -590,8 +608,9 @@ const turnAction = b => (untranslated(b.key).length ? button('data-translate', b
 const actions = b => (isReadOnly(tab) ? '' : retry(b) + turnAction(b)) + translating(b)
 const textOf = b => (isTranslated(b) ? { html: md(b.translation), lang: b.lang, dir: b.dir } : undefined)
 
-const promptHtml = b => `${who(str('youToClaude'))}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}`
-const replyHtml = b => `${who(str('claude'))}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}${isTranslated(b) && !b.isTranslating ? foot(b.meta) : ''}`
+const mirrorFooter = b => failed(b) + (isTranslated(b) && !b.isTranslating ? foot(b.meta) : '')
+const promptHtml = b => `${who(str('youToClaude'))}${message(b.key, md(b.text), textOf(b), actions(b))}${mirrorFooter(b)}`
+const replyHtml = b => `${who(str('claude'))}${message(b.key, md(b.text), textOf(b), actions(b))}${mirrorFooter(b)}`
 // Read-only: you answer in the terminal. The prose follows the translation; option labels stay English.
 function cardHtml(b, isAnswered) {
   const draw = tr => b.questions.map((q, i) => {
@@ -601,7 +620,7 @@ function cardHtml(b, isAnswered) {
   }).join('')
   const state = isAnswered ? `<span class="tag answered">${str('answered')}</span>` : `<span class="tag waiting">${str('waiting')}</span>`
   const translated = isTranslated(b) ? { html: draw(b.translation), lang: b.lang, dir: b.dir } : undefined
-  return `<header class="who" dir="ltr"><span>${esc(str('mirrorWho', { label: 'AskUserQuestion' }))}</span> ${state}</header>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
+  return `<header class="who" dir="ltr"><span>${esc(str('mirrorWho', { label: 'AskUserQuestion' }))}</span> ${state}</header>${message(b.key, draw(undefined), translated, actions(b))}${mirrorFooter(b)}`
 }
 function toolsHtml(group) {
   const last = group.steps.at(-1).text
@@ -694,6 +713,13 @@ function paint() {
   }
   if (!list.length) log.innerHTML = `<div class="empty">${str('empty')}</div>`
   if (atBottom) log.scrollTop = log.scrollHeight
+  if (retryFor !== undefined) {
+    const caret = retryCaret()
+    if (caret) {
+      caret.setAttribute('aria-expanded', 'true')
+      positionRetryMenu(caret)
+    } else closeRetryMenu()
+  }
 }
 
 $('log').addEventListener('click', e => {
@@ -705,8 +731,14 @@ $('log').addEventListener('click', e => {
     const patch = b.dataset.switchAsk ? { askEngine: b.dataset.switchAsk } : { smartEngine: b.dataset.switchSmart }
     post('/settings', patch).then(r => { if (!r.ok) banner(str('down')) }).catch(() => banner(str('down')))
   } else if (b.dataset.translate !== undefined) {
-    engineAction('/translate', 'smartEngine', { keys: untranslated(b.dataset.translate).map(x => x.key) })
-  } else if (b.dataset.retry !== undefined) engineAction('/translate', 'smartEngine', { keys: [b.dataset.retry], retry: true })
+    engineAction('/translate', selectedEngine('smartEngine'), { keys: untranslated(b.dataset.translate).map(x => x.key) })
+  } else if (b.dataset.retryMenu !== undefined) {
+    if (retryFor === b.dataset.retryMenu) closeRetryMenu()
+    else {
+      openRetryMenu(b)
+      if (!e.detail) retryItems()[0]?.focus() // Enter or Space on the native button
+    }
+  } else if (b.dataset.retry !== undefined) engineAction('/translate', selectedEngine('smartEngine'), { keys: [b.dataset.retry], retry: true })
   else if (b.dataset.original !== undefined) {
     const id = b.dataset.original
     view.original.has(id) ? view.original.delete(id) : view.original.add(id)
@@ -870,22 +902,95 @@ $('profile-form').onsubmit = async event => {
     $('profile-status').textContent = str('saved')
   } catch { $('profile-status').textContent = str('failedSave') }
 }
+function engineGroups(setting) {
+  const groups = new Map()
+  for (const e of engines) {
+    if (setting === 'smartEngine' && (e.id === 'claude-fork' || e.isAskOnly)) continue
+    const group = str(e.usesClaudeQuota ? 'claudeGroup' : e.isAskOnly ? 'cliGroup' : 'apiGroup')
+    if (!groups.has(group)) groups.set(group, [])
+    groups.get(group).push(e)
+  }
+  return [...groups]
+}
 function fillEngines() {
   for (const [sel, key] of [[$('ask-engine'), 'askEngine'], [$('smart-engine'), 'smartEngine']]) {
-    const groups = {}
-    for (const e of engines) {
-      if (key === 'smartEngine' && (e.id === 'claude-fork' || e.isAskOnly)) continue // the fork and CLI engines never mirror
-      ;(groups[e.usesClaudeQuota ? str('claudeGroup') : e.isAskOnly ? str('cliGroup') : str('apiGroup')] ??= []).push(e)
-    }
-    sel.innerHTML = Object.entries(groups).map(([g, es]) =>
+    sel.innerHTML = engineGroups(key).map(([g, es]) =>
       `<optgroup label="${esc(g)}">${es.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
       + `<option data-add-engine>${str('addEngine')}</option>`
     sel.value = settings[key]
   }
+  if (retryFor !== undefined) fillRetryMenu()
   showScope()
 }
 // The fork always sees the whole session, so it has no scope to pick.
 const showScope = () => { $('scope').hidden = engines.find(e => e.id === settings.askEngine)?.hasScope === false }
+
+// One menu outside the timeline keeps its items in place while streamed rows redraw.
+const retryMenu = $('retry-menu')
+let retryFor
+const retryCaret = () => document.getElementById(`m-${retryFor}`)?.querySelector('[data-retry-menu]')
+function fillRetryMenu() {
+  const focused = retryMenu.contains(document.activeElement) ? document.activeElement.dataset.engine : undefined
+  retryMenu.innerHTML = `<strong>${esc(str('retranslateWith'))}</strong>` + engineGroups('smartEngine').map(([label, group]) =>
+    `<div role="group" aria-label="${esc(label)}"><div class="small" aria-hidden="true">${esc(label)}</div>${group.map(e =>
+      `<button type="button" role="menuitem" tabindex="-1" data-engine="${esc(e.id)}"${e.revision ? ` data-revision="${esc(e.revision)}"` : ''} dir="ltr">${esc(e.label)}</button>`).join('')}</div>`).join('')
+  if (focused !== undefined) {
+    const items = retryItems()
+    ;(items.find(item => item.dataset.engine === focused) ?? items[0])?.focus()
+  }
+}
+function openRetryMenu(caret) {
+  closeRetryMenu()
+  retryFor = caret.dataset.retryMenu
+  caret.setAttribute('aria-expanded', 'true')
+  fillRetryMenu()
+  retryMenu.hidden = false
+  retryMenu.showPopover?.()
+  positionRetryMenu(caret)
+}
+function positionRetryMenu(caret) {
+  if (!document.defaultView.CSS?.supports('position-area', 'block-end')) {
+    const rect = caret.getBoundingClientRect()
+    const { innerWidth, innerHeight } = document.defaultView
+    retryMenu.style.left = Math.max(0, Math.min(rect.left, innerWidth - retryMenu.offsetWidth)) + 'px'
+    retryMenu.style.top = (rect.bottom + retryMenu.offsetHeight <= innerHeight ? rect.bottom : Math.max(0, rect.top - retryMenu.offsetHeight)) + 'px'
+  }
+}
+function closeRetryMenu(refocus = false) {
+  if (retryFor === undefined) return
+  const caret = retryCaret()
+  retryFor = undefined
+  caret?.setAttribute('aria-expanded', 'false')
+  retryMenu.hidePopover?.()
+  retryMenu.hidden = true
+  if (refocus) caret?.focus()
+}
+const retryItems = () => [...retryMenu.querySelectorAll('[role="menuitem"]')]
+arrows(retryMenu, retryItems, item => item.focus())
+$('log').addEventListener('keydown', e => {
+  const caret = e.target.closest('[data-retry-menu]')
+  if (!caret || !['ArrowDown', 'ArrowUp'].includes(e.key)) return
+  e.preventDefault()
+  if (retryFor !== caret.dataset.retryMenu) openRetryMenu(caret)
+  retryItems().at(e.key === 'ArrowUp' ? -1 : 0)?.focus()
+})
+document.addEventListener('keydown', e => {
+  if (retryFor === undefined) return
+  if (e.key === 'Escape') { e.preventDefault(); closeRetryMenu(true) }
+  else if (e.key === 'Tab') closeRetryMenu(true)
+})
+const dismissRetryOutside = e => {
+  if (retryFor !== undefined && !retryMenu.contains(e.target) && e.target !== retryCaret()) closeRetryMenu()
+}
+document.addEventListener('pointerdown', dismissRetryOutside)
+document.addEventListener('focusin', dismissRetryOutside)
+retryMenu.addEventListener('click', e => {
+  const item = e.target.closest('[data-engine]')
+  if (!item || retryFor === undefined) return
+  const key = retryFor
+  closeRetryMenu(true)
+  engineAction('/translate', { id: item.dataset.engine, revision: item.dataset.revision }, { keys: [key], retry: true })
+})
 
 // ---- controls (choices are saved by the server, so they survive new windows)
 const settingsButton = $('settings-button')
@@ -1002,16 +1107,18 @@ function dismissTab(tabId) {
 const onMenuRow = act => () => { const id = menuFor ?? tab; closeMenu(true); act(id) }
 $('new-chat').onclick = onMenuRow(newThread)
 $('dismiss').onclick = onMenuRow(dismissTab)
-async function engineAction(path, setting, body) {
+function selectedEngine(setting) {
   const id = settings[setting]
-  const revision = engines.find(e => e.id === id)?.revision
+  return { id, revision: engines.find(e => e.id === id)?.revision }
+}
+async function engineAction(path, { id, revision }, body) {
   try {
     const response = await post(path, { ...body, engine: { id, revision } })
     if (!response.ok) banner(response.status === 409 ? str('engineChanged') : str('down'))
     return response.ok
   } catch { banner(str('down')); return false }
 }
-const ask = (q, isEnglish) => q.trim() && engineAction('/ask', 'askEngine', { question: q.trim(), scope, isEnglish })
+const ask = (q, isEnglish) => q.trim() && engineAction('/ask', selectedEngine('askEngine'), { question: q.trim(), scope, isEnglish })
 const investigateDialog = $('investigate-dialog')
 // A question finishes in the tab it was asked in; a draft is cleared there only if it is still the question.
 function clearDraft(origin, question, sameAs = text => text === question) {
@@ -1242,6 +1349,7 @@ function select(id, { focus } = {}) {
   renderNav(focus)
   showTitle()
   if (shown === id) return
+  closeRetryMenu()
   shown = id
   reportView()
   view = m?.view ?? newView()

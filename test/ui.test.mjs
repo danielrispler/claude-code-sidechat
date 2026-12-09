@@ -369,6 +369,85 @@ test('Translate and Retry post only when clicked; the retry label follows the mo
   assert.match(w.log.querySelector('[data-kind="prompt"]').textContent, /Translating…/)
 })
 
+test('Retry and Retranslate with… send the selected and the one-message engine respectively', () => {
+  const w = openWindow()
+  const r = reply('Try again.', { error: 'Failed', via: 'fast' })
+  const s = snapshot({ blocks: [r] })
+  s.engines.push(
+    { id: 'other', label: 'Other API', revision: 'v2' },
+    { id: 'claude-fork', label: 'Fork', usesClaudeQuota: true },
+    { id: 'claude-haiku', label: 'Haiku', usesClaudeQuota: true },
+    { id: 'cli', label: 'My CLI', isAskOnly: true },
+  )
+  w.emit('snapshot', s)
+  w.$('[data-retry]').click()
+  const caret = w.$('#log button[aria-haspopup="menu"]')
+  assert.equal(caret?.getAttribute('aria-label'), 'Retranslate with…')
+  caret.click()
+  const menu = w.document.getElementById(caret.getAttribute('aria-controls'))
+  assert.equal(menu.getAttribute('role'), 'menu')
+  assert.equal(caret.getAttribute('aria-expanded'), 'true')
+  const groups = [...menu.querySelectorAll('[role="group"]')]
+  assert.deepEqual(groups.map(g => [g.getAttribute('aria-label'), [...g.querySelectorAll('[role="menuitem"]')].map(b => b.textContent)]), [
+    ['Your API (no Claude quota)', ['API', 'Other API']], ['Claude (uses Claude quota)', ['Haiku']],
+  ])
+  groups[0].querySelectorAll('button')[1].click()
+  assert.deepEqual(w.posts, [
+    { path: '/translate', body: { keys: [r.key], retry: true, engine: { id: 'api', revision: 'v1' } } },
+    { path: '/translate', body: { keys: [r.key], retry: true, engine: { id: 'other', revision: 'v2' } } },
+  ])
+  assert.equal(caret.getAttribute('aria-expanded'), 'false')
+  assert.equal(w.$('#smart-engine').value, 'api')
+})
+
+test('the keyboard retry menu keeps the focused engine through a card redraw and returns focus on Escape', () => {
+  const w = openWindow()
+  const key = (el, key) => el.dispatchEvent(new w.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  const c = card('q', QUESTIONS, { translation: [{ question: 'איפה?', options: ['כאן', 'שם'] }], via: 'smart' })
+  const s = snapshot({ blocks: [c] })
+  s.engines.push({ id: 'claude-haiku', label: 'Haiku', usesClaudeQuota: true })
+  w.emit('snapshot', s)
+  const caret = () => w.$('#log button[aria-haspopup="menu"]')
+  const menu = w.document.getElementById(caret().getAttribute('aria-controls'))
+  caret().focus()
+  key(caret(), 'ArrowDown')
+  assert.equal(w.document.activeElement.textContent, 'API')
+  key(w.document.activeElement, 'ArrowDown')
+  assert.equal(w.document.activeElement.textContent, 'Haiku')
+  w.emit('block', result('q'))
+  assert.equal(caret().getAttribute('aria-expanded'), 'true')
+  assert.equal(w.document.activeElement.textContent, 'Haiku')
+  key(w.document.activeElement, 'Escape')
+  assert.ok(menu.hidden)
+  assert.equal(w.document.activeElement, caret())
+  assert.equal(caret().getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(w.posts, [])
+})
+
+test('an open retry menu follows window label changes and keeps the same engine focused', () => {
+  const w = openWindow()
+  const r = reply('Done.', { translation: 'תוקן.', via: 'smart' })
+  w.emit('snapshot', snapshot({ blocks: [r] }))
+  w.$('#log [aria-haspopup="menu"]').click()
+  const menu = w.$('[role="menu"][aria-label="Retranslate with…"]')
+  menu.querySelector('[role="menuitem"]').focus()
+  Object.assign(strings(w).table, { retranslateWith: 'Erneut übersetzen mit…', apiGroup: 'Eigene API' })
+  strings(w).relabel()
+  assert.match(menu.textContent, /Erneut übersetzen mit…/)
+  assert.equal(menu.querySelector('[role="group"]').getAttribute('aria-label'), 'Eigene API')
+  assert.equal(w.document.activeElement.textContent, 'API')
+})
+
+test('translated prompts and AskUserQuestion cards identify the engine that produced each translation', () => {
+  const w = openWindow()
+  const p = { ...prompt('Pick one.'), translation: 'בחרו.', via: 'fast', meta: { engine: 'Apple (on device)', latencyMs: 100, claudeQuota: 0 } }
+  const c = card('q', QUESTIONS, { translation: [{ question: 'איפה?', options: ['כאן', 'שם'] }], via: 'smart',
+    meta: { engine: 'Claude Haiku', latencyMs: 500, claudeQuota: 42 } })
+  w.emit('snapshot', snapshot({ blocks: [p, c] }))
+  assert.match(w.$('[data-kind="prompt"] .foot')?.textContent ?? '', /Apple \(on device\) · 0\.1s/)
+  assert.match(w.$('[data-kind="ask"] .foot')?.textContent ?? '', /Claude Haiku · 0\.5s/)
+})
+
 test('after a language switch, a turn translated into the old language shows that translation and a Translate action', () => {
   const w = openWindow()
   const p = block('prompt', { text: 'fix the bug', translation: 'תקן את הבאג', via: 'smart', translationLanguage: 'he', ...HE })
