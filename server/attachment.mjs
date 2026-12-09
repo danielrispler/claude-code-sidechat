@@ -548,25 +548,28 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       showBlock(block)
       // A live prompt follows auto-mirror only while the path is free (pass-through, or Fast
       // ready for the target); otherwise it waits for Translate.
-      if (settings.autoTranslate && !block.isEarlier && mirrorsWithoutTranslateClick(block, mirrorRoute())) translate(block, false, true)
+      if (settings.autoTranslate && !block.isEarlier && mirrorsWithoutTranslateClick(block, mirrorRoute())) translate(block, { automatic: true })
     }
   }
 
   // Translate and Retry from the window: blocks of this session only, and a
   // translated one again only on Retry. Nothing else spends on the window's behalf.
-  function translateKeys({ keys, retry }) {
+  function translateKeys({ keys, retry, engine }) {
+    if (keys?.length && (!VALID.smartEngine(engine?.id) || !matchesEngine(engine, engine.id))) return 409
     for (const key of list(keys)) {
       const block = mirror.blocks.find(b => b.key === key)
-      if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined)) translate(block, retry === true)
+      if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined)) {
+        translate(block, { id: engine.id, forceSmart: retry === true || engine.id !== settings.smartEngine })
+      }
     }
   }
 
   // A retry always uses Smart: "Retry with Smart" after Fast, "Retry" after Smart.
-  function translate(block, isRetry = false, automatic = false) {
+  function translate(block, { id = settings.smartEngine, forceSmart = false, automatic = false } = {}) {
     if (block.isTranslating) return // queued or running: one call per click
-    const { smartEngine: id, language, style } = settings
+    const { language, style } = settings
     const target = targetOf(language)
-    const isFast = !isRetry && settings.mirrorMode === 'fast' && mirrorRoute().kind !== 'paid'
+    const isFast = !forceSmart && settings.mirrorMode === 'fast' && mirrorRoute().kind !== 'paid'
     const version = policy.consentVersion
     const period = watchPeriod
     // Automatic work goes out only while its tab is still watched, in the same
@@ -603,7 +606,10 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         return
       }
       // The retry spends under the first call's consent, so it needs that consent still.
-      const mayRetry = () => isCurrent() && (!automatic || isStillAutomatic()) && isSameEngine()
+      const mayRetry = () => {
+        user.refresh()
+        return isCurrent() && (!automatic || isStillAutomatic()) && isSameEngine()
+      }
       if (block.kind === 'ask') { await translateCard(block, id, target, style, isCurrent, mayRetry); return }
       // A failed call keeps what the block showed before (English, the first time), so Translate or Retry can run again.
       try {
@@ -805,10 +811,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       if (isWaiting) retired.add(old)
       else if (old === sessionId) startOver(old)
     },
-    translate(body) {
-      if (body.keys?.length && !matchesEngine(body.engine, settings.smartEngine)) return 409
-      translateKeys(body)
-    },
+    translate: translateKeys,
     investigate(body) {
       const question = typeof body.question === 'string' && body.question.trim()
       if (!question) return 400
@@ -858,7 +861,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         const start = mirror.blocks.findLastIndex(b => b.kind === 'prompt')
         const route = mirrorRoute()
         for (const block of mirror.blocks.slice(Math.max(0, start))) {
-          if (mirrorsWithoutTranslateClick(block, route)) translate(block, true)
+          if (mirrorsWithoutTranslateClick(block, route)) translate(block, { forceSmart: true })
         }
       }
       send('settings', preferences())

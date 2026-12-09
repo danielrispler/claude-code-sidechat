@@ -19,12 +19,12 @@ const STUB_CLI = fileURLToPath(new URL('stub-cli.mjs', import.meta.url))
 process.env.STUB_CLI_PID = join(mkdtempSync(join(tmpdir(), 'sidechat-attach-')), 'cli.pid')
 
 // The OS user's shared config: one fake OpenAI-compatible engine and one CLI that never answers.
-function userScope() {
+function userScope(model = 'test-model') {
   const dir = mkdtempSync(join(tmpdir(), 'sidechat-attach-'))
   const config = join(dir, 'config')
   mkdirSync(config)
   writeFileSync(join(config, 'settings.json'), JSON.stringify({
-    profiles: { test: { type: 'openai-compatible', label: 'Test API', baseUrl: api.url, model: 'test-model' } },
+    profiles: { test: { type: 'openai-compatible', label: 'Test API', baseUrl: api.url, model } },
     cliProfiles: { hung: { command: process.execPath, args: [STUB_CLI, '--hang'], promptVia: 'stdin' } },
     cliNoticeShown: true,
   }))
@@ -163,6 +163,40 @@ test('each attachment holds and translates its own Mirror blocks, even for the s
   await waitFor(() => a.attachment.snapshot().mirror.blocks[0].translation, 'A’s translation')
   assert.equal(b.attachment.snapshot().mirror.blocks[0].translation, undefined, 'B’s copy is untranslated')
   assert.ok(!b.events.some(e => e.event === 'block' && e.data.translation), 'B’s window never sees A’s translation')
+})
+
+test('a one-message retry accepts only a current mirror engine and spends once with its key', async () => {
+  const a = attach(userScope(), 'session-a', { language: 'he', smartEngine: 'claude-haiku' })
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, blocks: [
+    { kind: 'reply', uuid: 'r1', index: 0, text: 'Check `code`.' },
+  ] })
+  const keys = a.attachment.snapshot().mirror.blocks.map(b => b.key)
+  const retry = engine => a.attachment.translate({ keys, retry: true, engine })
+  const before = api.requests.length
+  for (const engine of [shown(a, 'claude-fork'), shown(a, 'hung'), { id: 'test', revision: 'old' }, { id: 'unknown' }, null]) {
+    assert.equal(retry(engine), 409)
+  }
+  assert.equal(retry(shown(a, 'test')), undefined, 'the chosen API engine is accepted')
+  await waitFor(() => a.attachment.snapshot().mirror.blocks[0].translation, 'the chosen translation')
+  assert.deepEqual(api.requests.slice(before).map(r => [r.body.model, r.authorization]), [['test-model', 'Bearer test-key']])
+  assert.equal(a.commands.length, 0)
+  assert.equal(a.attachment.snapshot().settings.smartEngine, 'claude-haiku')
+})
+
+test('a one-message engine whose key changed during translation cannot spend on a protected-text retry', async () => {
+  const scope = userScope('late-model')
+  const a = attach(scope, 'session-a', { language: 'he' })
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, blocks: [
+    { kind: 'reply', uuid: 'r1', index: 0, text: 'Check `original`.' },
+  ] })
+  const [block] = a.attachment.snapshot().mirror.blocks
+  const before = api.requests.length
+  a.attachment.translate({ keys: [block.key], retry: true, engine: shown(a, 'test') })
+  await waitFor(() => api.requests.length > before, 'the first call to the chosen engine')
+  writeFileSync(join(scope.dir, 'config', 'keys.json'), JSON.stringify({ test: { baseUrl: api.url, key: 'new-key' } }))
+  await waitFor(() => !a.attachment.snapshot().mirror.blocks[0].isTranslating, 'the translation to settle')
+  assert.equal(api.requests.length - before, 1)
+  assert.equal(a.attachment.snapshot().mirror.blocks[0].translation, undefined)
 })
 
 test('closing one attachment kills its own helpers and interrupts its work, while the other keeps running', async () => {
