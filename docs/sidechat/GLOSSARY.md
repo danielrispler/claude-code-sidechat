@@ -4,6 +4,8 @@
 
 **Mirror**: the window's running view of the main session, rendered in the target language and style.
 
+**Earlier turn**: a Mirror turn from before Sidechat showed the session live, including turns from before Sidechat joined it. Like any Mirror turn it has Translate, Show Original and Copy.
+
 **Ask**: a side question about the main session, answered in the target language. Neither the question nor its answer enters the main session.
 
 **Investigate**: an Ask whose answer may read the repository's files, without changing anything. It belongs to the Ask thread like any other Ask.

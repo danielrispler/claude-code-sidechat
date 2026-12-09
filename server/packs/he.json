@@ -146,6 +146,8 @@
   "translating": "בתרגום…",
   "retry": "ניסיון נוסף",
   "retryWithSmart": "ניסיון נוסף במצב חכם",
+  "retranslateWith": "תרגום מחדש עם…",
+  "translateBatch": "תרגום {batchSize} הבאים (נותרו {remaining})",
   "showOriginal": "הצגת המקור",
   "showTranslation": "הצגת התרגום",
   "copy": "העתקה",
