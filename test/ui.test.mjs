@@ -11,7 +11,7 @@ const UI = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
 
 // `tab` is the tab the launch named; `tabs` the first `tabs` list; `browserLanguages` the browser's language list;
 // `storage` stands in for the browser's localStorage: a Storage, or a function that throws as a refusing browser does.
-function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }], browserLanguages = ['en-US'], storage, IntersectionObserver, automaticStatus = 202 } = {}) {
+function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }], browserLanguages = ['en-US'], storage, IntersectionObserver, draftResponse, automaticStatus = 202 } = {}) {
   const window = new Window({ url: 'http://127.0.0.1:1/?code=abc' })
   const { document } = window
   if (IntersectionObserver) window.IntersectionObserver = IntersectionObserver
@@ -33,6 +33,7 @@ function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidec
     const body = JSON.parse(init.body)
     posts.push([url.pathname, body])
     tabs.push(url.searchParams.get('tab'))
+    if (url.pathname === '/send-draft' && draftResponse) return { ok: true, json: () => draftResponse(body) }
     return { ok: url.pathname !== '/models', status: body.automatic ? automaticStatus : 204, json: async () => ({ estimate: 42, confirmation: 'current' }) }
   }
   // The launch named `tab`, as the server writes it into the page.
@@ -1294,7 +1295,7 @@ test('a window reopened from B shows every tab and selects B', () => {
 test('writes name the selected tab, and an Ask or Investigate started in one tab finishes there after a switch, leaving the other tab\'s draft alone', async () => {
   const w = openSpaces({ tab: 't1' })
   w.$('#input').value = 'question in t1'
-  w.$('#send').click()
+  w.$('#ask-action').click()
   w.row('main #2').click()
   w.$('#input').value = 'draft in t2'
   await new Promise(r => setTimeout(r, 0))
@@ -1543,7 +1544,7 @@ test('an ended tab stays readable but takes no actions, and Dismiss removes it a
   w.emit('block', { key: 'k', kind: 'reply', text: 'the last reply', seq: 1 }, 't2')
   assert.match(w.$('#log').textContent, /the last reply/, 'its timeline is readable')
   w.more('main #2').click()
-  for (const id of ['#input', '#send', '#investigate', '#new-chat', '#style', '#language', '#ask-engine']) assert.equal(w.$(id).disabled, true, id)
+  for (const id of ['#input', '#ask-action', '#investigate', '#new-chat', '#style', '#language', '#ask-engine']) assert.equal(w.$(id).disabled, true, id)
   assert.ok(w.$('#m-k [data-copy]'), 'Copy still works')
   assert.equal(w.$('#dismiss').disabled, false)
   const before = w.posts.length
@@ -1695,7 +1696,7 @@ test('the final shutdown event keeps the displayed timeline readable but read-on
   assert.equal(source.closed, true, 'no reconnecting to a stopped daemon')
   assert.match(w.$('#log').textContent, /the last reply/, 'the timeline stays')
   assert.match(w.$('#banner').textContent, /stopped/i)
-  for (const id of ['#input', '#send', '#investigate', '#dismiss', '#style']) assert.equal(w.$(id).disabled, true, id)
+  for (const id of ['#input', '#ask-action', '#investigate', '#dismiss', '#style']) assert.equal(w.$(id).disabled, true, id)
   w.row('main #2').click()
   assert.deepEqual(w.shown(), ['asked in t2'], 'other tabs stay readable')
   assert.equal(w.$('#input').disabled, true)
@@ -1719,13 +1720,13 @@ test('a tab that ends drops its question marker, on the tab and its space, while
 
 test('a settings event whose pack changes a key relabels the window, load-time labels included', () => {
   const w = openSpaces({ tabs: [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'reconnecting')] })
-  assert.equal(w.$('#send').textContent, 'Ask')
+  assert.equal(w.$('#ask-action').textContent, 'Ask')
   assert.equal(w.$('#language option[value=""]').textContent, 'Other…')
   assert.match(w.$('[data-tab="t2"]').textContent, /Reconnecting/)
   w.emit('block', { key: 'p', kind: 'prompt', text: 'hi', seq: 5 }, 't1')
   assert.match(w.$('#m-p .who').textContent, /^MIRROR · You → Claude$/)
-  relabel(w, { send: 'Frage', otherLanguage: 'Andere', reconnecting: 'Verbindung', youToClaude: 'Du → Claude', language: 'Sprache' })
-  assert.equal(w.$('#send').textContent, 'Frage')
+  relabel(w, { askAction: 'Frage', otherLanguage: 'Andere', reconnecting: 'Verbindung', youToClaude: 'Du → Claude', language: 'Sprache' })
+  assert.equal(w.$('#ask-action').textContent, 'Frage')
   assert.equal(w.$('#language').getAttribute('aria-label'), 'Sprache')
   assert.equal(w.$('#language option[value=""]').textContent, 'Andere')
   assert.match(w.$('[data-tab="t2"]').textContent, /Verbindung/)
@@ -1755,7 +1756,7 @@ test('picking Arabic and then Japanese relabels the open window and updates its 
     ui.change('#language', language)
     assert.deepEqual(ui.posts.at(-1), ['/settings', { language }])
     ui.emit('settings', { settings: { language }, target: targetOf(language), pack: windowPack(language) })
-    assert.equal(ui.$('#send').textContent, send, language)
+    assert.equal(ui.$('#ask-action').textContent, send, language)
     assert.equal(ui.$('#settings-button').getAttribute('aria-label'), settingsLabel, language)
     assert.equal(ui.document.documentElement.lang, language)
     assert.equal(ui.document.documentElement.dir, dir)
@@ -1764,7 +1765,7 @@ test('picking Arabic and then Japanese relabels the open window and updates its 
 
 test('the visible window follows its settings pack live, falling back to English per key and per language', () => {
   const ui = openUi()
-  const send = ui.$('#send')
+  const send = ui.$('#ask-action')
   ui.$('#input').value = 'draft'
   ui.emit('block', { key: 'b', kind: 'reply', text: 'Hello' })
   const { copy, ...partial } = hebrewPack.strings
@@ -1772,7 +1773,7 @@ test('the visible window follows its settings pack live, falling back to English
     ui.emit('settings', { ...hePreferences, pack: { ...hebrewPack, strings: partial } })
     assert.equal(ui.document.documentElement.lang, 'he')
     assert.equal(ui.document.documentElement.dir, 'rtl')
-    assert.equal(send.textContent, 'שליחה')
+    assert.equal(send.textContent, 'לשאול')
     assert.equal(ui.$('#settings-button').getAttribute('aria-label'), 'הגדרות')
     assert.equal(ui.$('#profile-title').textContent, 'פרופילי מנועים')
     assert.equal(ui.$('#language option[value=""]').textContent, 'שפה אחרת…')
@@ -1857,8 +1858,8 @@ test('a replacement pack for the same language starts from English and relabels 
   const ui = openUi(hePreferences)
   ui.emit('msg', { id: 'a', kind: 'answer', text: '...', done: false })
   assert.equal(ui.$('#m-a .cancel').textContent, 'ביטול')
-  ui.emit('settings', { ...hePreferences, pack: { lang: 'he', dir: 'rtl', strings: { send: 'שאלו' } } })
-  assert.equal(ui.$('#send').textContent, 'שאלו')
+  ui.emit('settings', { ...hePreferences, pack: { lang: 'he', dir: 'rtl', strings: { askAction: 'שאלו' } } })
+  assert.equal(ui.$('#ask-action').textContent, 'שאלו')
   assert.equal(ui.$('#m-a .cancel').textContent, 'Cancel')
   assert.equal(ui.$('#profile-title').textContent, 'Engine profiles')
 })
@@ -1938,3 +1939,187 @@ test('direction isolation preserves a protected URL ending in an escaped charact
   ui.emit('msg', { id: 'a', kind: 'answer', done: true, text: url, dir: 'rtl', lang: 'he' })
   assert.equal(ui.$('#m-a .body').textContent, url)
 })
+
+test('Send reviews and edits English in its own composer and restores Ask on approval', async () => {
+  const original = 'בדוק את הקוד'
+  const draft = { id: 'id1', original, lang: 'he', dir: 'rtl', english: 'Check the code.', receipt: 'review' }
+  const ui = openUi({ target: { code: 'he', dir: 'rtl' } }, { draftResponse: () => draft })
+  const input = (id, value) => { ui.$(id).value = value; ui.$(id).dispatchEvent(new ui.window.Event('input')) }
+  assert.equal(ui.$('#mode-ask')?.getAttribute('aria-pressed'), 'true')
+  input('#input', 'my side question')
+  ui.$('#mode-send').click()
+  assert.equal(ui.$('#mode-send').textContent, 'Send to session')
+  for (const sel of ['[data-chip]', '#investigate', '#ask-action']) assert.ok(ui.$(sel).closest('[hidden]'))
+  input('#send-original', original)
+  assert.equal(ui.$('#send-original').dir, 'rtl')
+  assert.equal(ui.posts.filter(([p]) => p.startsWith('/send-')).length, 0)
+  assert.equal(ui.$('#translate-send').textContent, 'Translate to English')
+  await ui.$('#translate-send').onclick()
+  assert.equal(ui.$('#send-english').value, draft.english)
+  assert.equal(ui.$('#send-english').dir, 'ltr')
+  input('#send-english', ' ')
+  assert.ok(ui.$('#approve-send').disabled)
+  input('#send-english', 'Review the code.')
+  assert.equal(ui.$('#send-edited').hidden, false)
+  input('#send-english', draft.english)
+  assert.equal(ui.$('#send-edited').hidden, true)
+  input('#send-english', 'Review the code.')
+  ui.$('#mode-ask').click()
+  ui.$('[data-tab="t2"]').click()
+  ui.$('#mode-send').click()
+  assert.equal(ui.$('#send-original').value, '')
+  ui.$('[data-tab="t1"]').click()
+  ui.$('#mode-send').click()
+  assert.equal(ui.$('#send-original').value, original)
+  assert.equal(ui.$('#send-english').value, 'Review the code.')
+  await ui.$('#approve-send').onclick()
+  assert.deepEqual(ui.posts.at(-1), ['/send-approve', { draft, english: 'Review the code.' }])
+  assert.equal(ui.tabs.at(-1), 't1')
+  assert.equal(ui.$('#mode-ask').getAttribute('aria-pressed'), 'true')
+  assert.equal(ui.$('#input').value, 'my side question')
+})
+
+test('a failed Send translation keeps the original for Retry and cannot be approved', async () => {
+  const original = 'corrige src/app.js'
+  const replies = [{ error: 'Service unavailable' }, { error: { key: 'changedProtectedText' } },
+    { id: 'ok', original, english: 'Fix src/app.js', dir: 'ltr', lang: 'es' }]
+  const ui = openUi(undefined, { draftResponse: () => replies.shift() })
+  ui.$('#mode-send').click()
+  const field = ui.$('#send-original')
+  field.value = original
+  field.dispatchEvent(new ui.window.Event('input'))
+  for (const error of ['Service unavailable', 'The translation changed code or a path.']) {
+    await ui.$('#translate-send').onclick()
+    assert.equal(ui.$('#send-status').textContent, error)
+    assert.equal(ui.$('#translate-send').textContent, 'Retry')
+    assert.ok(ui.$('#approve-send').disabled)
+    assert.equal(field.value, original)
+  }
+  await ui.$('#translate-send').onclick()
+  for (const state of ['reconnecting', 'ended', 'live']) {
+    ui.emit('tabs', [{ tab: 't1', state, title: 'app' }])
+    assert.equal(ui.$('#mode-send').disabled, state !== 'live')
+    assert.equal(ui.$('#approve-send').disabled, state !== 'live')
+  }
+  ui.$('#discard-send').click()
+  assert.equal(ui.$('#send-review').hidden, true)
+  assert.ok(!ui.posts.some(([path]) => path === '/send-approve'))
+})
+
+test('a Send card in the Mirror timeline takes its badge from snapshots and events for that tab', () => {
+  const send = { id: 's1', seq: 3, original: 'בדוק', english: 'Check only the diff.', edited: true, lang: 'he', dir: 'rtl', state: 'sending' }
+  const ui = openUi({ sends: [send] })
+  const card = () => ui.$('#log .send-card')
+  assert.equal(card()?.querySelector('.badge')?.textContent, 'Sending')
+  assert.equal(card().querySelector('[dir="rtl"]').textContent, send.original)
+  assert.equal(card().querySelector('[lang="en"]')?.textContent, send.english)
+  assert.match(card().textContent, /Edited/)
+  ui.emit('send', { ...send, state: 'failed', reason: 'error' }, 't2')
+  assert.equal(card().querySelector('.badge').textContent, 'Sending')
+  ui.emit('send', { ...send, state: 'accepted', uuid: 'row' })
+  const turn = ui.$('#log .mirror-row.prompt')
+  assert.equal(turn?.querySelector('.body')?.textContent, send.original)
+  assert.equal(turn.querySelector('.body').dir, 'rtl')
+  assert.equal(turn.querySelector('.body').lang, 'he')
+  assert.equal(turn.querySelector('.badge'), null)
+  assert.match(turn.textContent, /Edited before sending/)
+  const disclosure = turn.querySelector('details')
+  assert.equal(disclosure?.querySelector('summary')?.textContent, 'English sent')
+  assert.equal(disclosure.open, false)
+  disclosure.querySelector('summary').click()
+  assert.equal(disclosure.open, true)
+  assert.equal(disclosure.querySelector('[lang="en"][dir="ltr"]').textContent, send.english)
+  ui.$('[data-tab="t2"]').click()
+  assert.equal(card().querySelector('.badge').textContent, 'Failed')
+  assert.match(card().textContent, /Error/)
+})
+
+test('Queued Sends stay at the end of the timeline and offer Cancel until dispatched', () => {
+  const send = { id: 's1', seq: 1, original: 'First', english: 'First', state: 'queued' }
+  const ui = openUi({ sends: [send] })
+  ui.emit('block', block('reply', { text: 'Still working', seq: 2 }))
+  const card = () => ui.$('#log .send-card')
+  assert.equal(card().querySelector('.badge').textContent, 'Queued')
+  assert.equal(ui.$('#log').lastElementChild.id, card().id)
+  const cancel = card().querySelector('button')
+  assert.equal(cancel?.textContent, 'Cancel')
+  cancel.click()
+  assert.deepEqual([ui.posts.at(-1), ui.tabs.at(-1)], [['/send-cancel', { id: 's1' }], 't1'])
+  ui.emit('send', { id: 's1', state: 'cancelled' })
+  assert.equal(card(), null)
+  ui.emit('send', { ...send, id: 's2', state: 'sending' })
+  assert.equal(card().querySelector('button'), null)
+})
+
+test('a Failed card stays at the end with both texts and its reason until Resend or Discard is clicked', () => {
+  const failed = { id: 'failed-id', state: 'failed', reason: 'session-ended', seq: 1,
+    original: 'בדוק', lang: 'he', dir: 'rtl', english: 'Review only the diff.', edited: true }
+  const ui = openUi({ sends: [failed], sessionEpoch: 2 })
+  const card = () => ui.$('#log .send-card')
+  const button = label => [...card().querySelectorAll('button')].find(b => b.textContent === label)
+  const requests = () => ui.posts.filter(([path]) => path.startsWith('/send-'))
+  ui.emit('block', block('reply', { text: 'New session', seq: 2 }))
+  assert.equal(card().id, ui.$('#log').lastElementChild.id)
+  assert.equal(card().querySelector('.badge').textContent, 'Failed')
+  assert.equal(card().querySelector('[dir="rtl"]').textContent, failed.original)
+  assert.equal(card().querySelector('[lang="en"]').textContent, failed.english)
+  assert.match(card().textContent, /Session ended/)
+  for (const state of ['reconnecting', 'ended', 'live']) {
+    ui.emit('tabs', [{ tab: 't1', title: 'app', state }])
+    assert.equal(button('Resend')?.disabled, state !== 'live')
+    assert.equal(button('Discard')?.disabled, false)
+  }
+  assert.deepEqual(requests(), [])
+  button('Resend').click()
+  assert.deepEqual([requests(), ui.tabs.at(-1)], [[['/send-resend', { id: failed.id, sessionEpoch: 2 }]], 't1'])
+  ui.emit('send', { id: failed.id, state: 'discarded' })
+  assert.equal(card(), null)
+  ui.emit('send', { ...failed, id: 'second' })
+  button('Discard').click()
+  assert.deepEqual(requests().at(-1), ['/send-discard', { id: 'second' }])
+  ui.emit('send', { id: 'second', state: 'discarded' })
+  assert.equal(card(), null)
+})
+
+test('Dismiss counts the Queued Sends that its tab will lose, including changes while the dialog is open', () => {
+  const ui = openUi()
+  const item = { original: 'Check', english: 'Check', state: 'queued' }
+  ui.emit('send', { ...item, id: 'other' }, 't2')
+  ui.emit('send', { ...item, id: 'one' })
+  ui.emit('send', { ...item, id: 'two' })
+  ui.$('#dismiss').click()
+  assert.match(ui.$('#dismiss-pending').textContent, /2 queued Sends/i)
+  ui.emit('send', { ...item, id: 'one', state: 'sending' })
+  assert.match(ui.$('#dismiss-pending').textContent, /1 queued Send\b/i)
+  ui.emit('send', { id: 'two', state: 'cancelled' })
+  assert.match(ui.$('#dismiss-pending').textContent, /no pending work/i)
+})
+
+for (const first of ['block', 'result']) {
+  test(`the Send card becomes one Mirror prompt in turn order with the ${first} first`, () => {
+    const send = { id: 's1', seq: 1, original: 'בדוק', english: 'Check.', edited: false, lang: 'he', dir: 'rtl', state: 'sending' }
+    const ui = openUi({ sends: [send] })
+    ui.emit('block', { key: 'typed', uuid: 'terminal', kind: 'prompt', text: send.english, seq: 2 })
+    const block = () => ui.emit('block', { key: 'sent', uuid: 'row', kind: 'prompt', text: send.english, sendId: send.id, seq: 3 })
+    const accept = () => ui.emit('send', { ...send, uuid: 'row', state: 'accepted' })
+    const arrivals = first === 'block' ? [block, accept] : [accept, block]
+    for (const arrive of arrivals) {
+      arrive()
+      assert.equal(ui.$('#log').children.length, 2, 'one terminal prompt and one Send')
+      assert.equal(ui.$('#log details summary')?.textContent, 'English sent')
+    }
+    const [typed, sent] = ui.$('#log').children
+    assert.equal(typed.querySelector('.body').textContent, send.english)
+    assert.equal(typed.querySelector('details'), null)
+    assert.ok(typed.querySelector('[data-translate]'))
+    assert.equal(sent.querySelector('.body').textContent, send.original)
+    assert.doesNotMatch(sent.textContent, /Edited before sending|Accepted/)
+    assert.equal(sent.querySelector('[data-translate]'), null)
+    assert.ok(sent.querySelector('[data-copy]'))
+    sent.querySelector('summary').click()
+    ui.emit('block', { key: 'reply', uuid: 'reply-row', kind: 'reply', text: 'Done.', seq: 4 })
+    assert.equal(sent.querySelector('details').open, true, 'the reply leaves the English disclosure open')
+    sent.querySelector('[data-translate]')?.click()
+    assert.deepEqual(ui.posts.at(-1)?.[1]?.keys, ['reply'], 'turn Translate still covers the reply')
+  })
+}

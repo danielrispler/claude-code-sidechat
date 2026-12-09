@@ -3,9 +3,10 @@
 // It streams every tab to the window over one SSE stream, calls
 // OpenAI-compatible APIs directly (a plain model call: no tools, no files),
 // and hands each attachment's Claude calls to that terminal's bridge, which
-// long-polls for them. Each session's data and work live in its attachment
-// (attachment.mjs); what the OS user shares lives in the user scope
-// (user-scope.mjs).
+// long-polls for them. Through the same bridge it delivers an approved Send,
+// the one write to the main session (ADR 0001). Each session's data and work
+// live in its attachment (attachment.mjs); what the OS user shares lives in
+// the user scope (user-scope.mjs).
 //
 // Credentials: the browser holds a cookie got through a single-use launch
 // code; each attachment holds its own token (the `x-sidechat-token` header),
@@ -45,9 +46,11 @@ const readJson = req =>
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 
-const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/boundary', '/model-result', '/reset', '/commands'])
-const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/new-chat', '/dismiss'])
+const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/turn', '/boundary', '/send-result', '/model-result', '/reset', '/commands'])
+const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/send-draft', '/send-approve', '/send-cancel', '/send-resend', '/send-discard', '/new-chat', '/dismiss'])
 const userPosts = new Set(['/profiles', '/models', '/view'])
+// Tab posts a Reconnecting tab refuses: they start a Send it could not deliver.
+const livePosts = new Set(['/send-draft', '/send-approve', '/send-resend'])
 
 // Resolves { url, attach, setLive, detach, close } once it listens. `startHelper`
 // spawns a child the daemon owns; `onEnd(tab, why)` is told when a terminal
@@ -143,10 +146,11 @@ export async function startApp({ startHelper, onEnd }) {
     const entry = { tab: randomBytes(16).toString('hex'), token: randomBytes(32).toString('hex'), outbox: [], seq: 0, poll: undefined, isLive: true, isWatched: false }
     entry.attachment = createAttachment({
       // The saved defaults as they are now: each join snapshots them.
-      user, session, cwd, env, defaults: store.settings(), dir,
+      user, session, cwd, env, token: entry.token, defaults: store.settings(), dir,
       send: (event, data) => broadcast(frame(event, { tab: entry.tab, data })),
       // A Reconnecting attachment starts no automatic work.
       isWatched: () => isWatched(entry),
+      isLive: () => entry.isLive && !entry.isEnded,
       deliver: command => {
         entry.outbox.push({ seq: ++entry.seq, command })
         if (entry.isLive) answerPoll(entry)
@@ -169,13 +173,18 @@ export async function startApp({ startHelper, onEnd }) {
   }
 
   // Reconnecting (not live) or back: the window shows it, and held commands go out.
-  function setLive(tab, isLive) {
+  function setLive(tab, isLive, { resumed = false } = {}) {
     const entry = tabs.get(tab)
-    if (!entry || entry.isLive === isLive) return
-    entry.isLive = isLive
-    rewatch()
-    broadcast(frame('tabs', tabList()))
-    if (isLive && entry.outbox.length) answerPoll(entry)
+    if (!entry || (entry.isLive === isLive && !resumed)) return
+    if (entry.isLive !== isLive) {
+      entry.isLive = isLive
+      rewatch()
+      broadcast(frame('tabs', tabList()))
+    }
+    if (isLive) {
+      entry.attachment.reconnected()
+      if (entry.outbox.length) answerPoll(entry)
+    }
   }
 
   // Ends one attachment: its credential stops working at once, then its work
@@ -298,7 +307,8 @@ export async function startApp({ startHelper, onEnd }) {
       if (tabPosts.has(url.pathname)) {
         entry = tabs.get(url.searchParams.get('tab'))
         if (!entry) { res.writeHead(404).end(); return }
-        if (entry.isEnded && url.pathname !== '/dismiss') { res.writeHead(410).end(); return }
+        if (entry.isEnded && !['/dismiss', '/send-discard'].includes(url.pathname)) { res.writeHead(410).end(); return }
+        if (!entry.isLive && livePosts.has(url.pathname)) { res.writeHead(409).end(); return }
       }
     } else { res.writeHead(404).end(); return }
 
@@ -348,8 +358,14 @@ export async function startApp({ startHelper, onEnd }) {
       case '/transcript': result = attachment.receiveTranscript(body); break
       case '/mirror': result = attachment.receiveMirror(body); break
       case '/session': result = attachment.observe(body); break
+      case '/turn': result = attachment.reportTurn(body); break
       case '/boundary': result = attachment.boundary(body); break
       case '/translate': result = attachment.translate(body); break
+      case '/send-draft': result = await attachment.reviewSend(body); break
+      case '/send-cancel': result = attachment.cancelSend(body); break
+      case '/send-resend': result = attachment.resend(body); break
+      case '/send-discard': result = attachment.discardSend(body); break
+      case '/send-approve': result = attachment.approveSend(body); break
       case '/investigate': result = attachment.investigate(body); break
       case '/ask': result = attachment.ask(body); break
       case '/cancel': result = attachment.cancel(body); break
@@ -357,6 +373,7 @@ export async function startApp({ startHelper, onEnd }) {
       case '/new-chat':
       case '/reset': result = attachment.newThread(); break
       // Only the attachment that issued a call takes its result, and only once.
+      case '/send-result': result = attachment.receiveSendResult(body); break
       case '/model-result': result = attachment.receiveModelResult(body) ? undefined : 409; break
       case '/launch-code':
         res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(launchUrl(base, entry.tab))

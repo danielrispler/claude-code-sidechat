@@ -3,8 +3,7 @@ import type { ApiContentBlock, EngineInterface, Register, SessionAppendDoor, Ses
 // The first bare /sidechat joins this terminal to the user's one local daemon
 // through a bridge (server/bridge.mjs); the mod then feeds the daemon this
 // session after each main turn, and runs the Claude-side model calls it asks
-// of this terminal. Every command answer is display-only, so nothing
-// here reaches the main session's requests.
+// of this terminal. An approved Send is the only write to the main session.
 //
 // It also keeps the mirror's buffer: the main conversation's append events
 // from session start, filtered to what the mirror shows, whether or not a
@@ -17,12 +16,14 @@ import type { ApiContentBlock, EngineInterface, Register, SessionAppendDoor, Ses
 
 const TOOL_TEXT_CAP = 3000
 const READY_TIMEOUT_MS = 10_000
+const SEND_TIMEOUT_MS = 120_000
 
 type Msg = { role: 'user' | 'assistant'; text: string; isPrompt: boolean; tools: string[] }
 type Server = { url: string; token: string }
 // The wire type of POST /mirror's blocks (server/attachment.mjs reads the same), less `n`.
 type Block =
-  | { kind: 'prompt' | 'reply'; uuid: string; index: number; text: string }
+  | { kind: 'prompt'; uuid: string; index: number; text: string; sendId?: string }
+  | { kind: 'reply'; uuid: string; index: number; text: string }
   | { kind: 'tool'; uuid: string; index: number; toolUseId: string; tool: string; input: string }
   | { kind: 'ask'; uuid: string; index: number; toolUseId: string; input: unknown }
   | { kind: 'tool-result'; uuid: string; index: number; toolUseId: string; text: string; isError: boolean }
@@ -32,7 +33,7 @@ type HistoryBlock = { kind: 'prompt' | 'reply' | 'tool'; text: string }
 type Numbered = Block & { n: number }
 // `selected`: the space and tab label of this session in the window, once known.
 type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string; selected?: { space: string; label: string } }
-type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string; session?: string }
+type Line = { type?: string; url?: string; token?: string; id?: string; text?: string; prompt?: string; system?: string; session?: string }
 
 const clip = (s: string) =>
   s.length > TOOL_TEXT_CAP ? `${s.slice(0, TOOL_TEXT_CAP)}\n…[cut ${s.length - TOOL_TEXT_CAP} chars]` : s
@@ -65,6 +66,27 @@ async function post($: EngineInterface, path: string, body: unknown, to = server
   })
 }
 
+type TurnReport = { session: string; cwd: string; turnId: string; state: 'started' | 'completed'; sendId?: string }
+// The daemon waits for this Send's result and completion independently.
+// Keep its completion through a bridge interruption until the daemon takes it.
+let pendingCompletion: TurnReport | undefined
+
+async function postTurn($: EngineInterface, report: TurnReport, to: Server) {
+  try {
+    const response = await post($, '/turn', report, to)
+    if (response?.ok && pendingCompletion === report) pendingCompletion = undefined
+  } catch (err) { $.ui.log(`sidechat: turn report failed: ${err}`, { to: 'debug' }) }
+}
+
+async function reportTurn($: EngineInterface, turnId: string, state: 'started' | 'completed', sendId?: string) {
+  const to = server
+  if (!to) return
+  const [session, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+  const report = { session, cwd, turnId, state, sendId }
+  if (sendId && to === server && !endedSessions.has(session)) pendingCompletion = report
+  await postTurn($, report, to)
+}
+
 // A row the person typed: user text, not a tool result.
 const isPrompt = (m: SessionMessage) => m.role === 'user' && m.text.trim() !== '' && !m.toolResults?.length
 
@@ -88,10 +110,10 @@ const textOf = (blocks: ApiContentBlock[]) =>
   blocks.filter(b => b.type === 'text').map(b => String(b.text ?? '')).join('\n\n')
 
 // What the mirror keeps of one appended row; [] for a row it drops.
-function toBlocks(door: SessionAppendDoor, message: SessionAppendMessage, uuid: string): Block[] {
+function toBlocks(door: SessionAppendDoor, message: SessionAppendMessage, uuid: string, sendId?: string): Block[] {
   if (door === 'prompt') {
     const text = textOf(message.content)
-    return message.isMeta || !text.trim() ? [] : [{ kind: 'prompt', uuid, index: 0, text }]
+    return message.isMeta || !text.trim() ? [] : [{ kind: 'prompt', uuid, index: 0, text, sendId }]
   }
   if (door === 'response') {
     return message.content.flatMap((b, index): Block[] => {
@@ -212,6 +234,72 @@ async function runClaude($: EngineInterface, m: Line) {
   }
 }
 
+type PendingSend = { session: string; to: Server }
+const pendingSends = new Map<string, PendingSend>()
+// The result POST can reach the daemon after the turn report. Name the Send
+// on its completion so a racing terminal turn cannot release the queue.
+let acceptedThisTurn: string | undefined
+// A successful submit can return before its prompt row is appended. The text
+// goes in only once the destination is verified, so only then can a row match.
+const awaitingPrompt = new Map<string, string>() // Send id -> exact submitted text, in order
+
+type SendResult = { state: 'accepted'; uuid?: string } | { state: 'failed'; reason: 'dropped' | 'timeout' | 'stale-session' | 'session-ended' | 'error' }
+type StoredResult = { result: SendResult; to: Server; acknowledged: boolean }
+const sendResults = new Map<string, StoredResult>()
+
+function postSendResult($: EngineInterface, id: string, stored: StoredResult) {
+  void post($, '/send-result', { id, ...stored.result }, stored.to).then(response => {
+    // A late acknowledgement belongs to this result, even if a timeout
+    // has since been replaced with the uuid of the accepted prompt.
+    if (response?.ok) stored.acknowledged = true
+  }).catch(() => undefined)
+}
+
+function settleSend($: EngineInterface, id: string, result: SendResult) {
+  const pending = pendingSends.get(id)
+  if (!pending) return
+  const previous = sendResults.get(id)?.result
+  // After a timeout keep matching the prompt by text: only its actual row
+  // corrects the failure, and a later drop or error is reported. After an
+  // acceptance from the submit's return, only the row's uuid is still to come.
+  if (previous && (result.state === 'accepted' ? !result.uuid : previous.state !== 'failed')) {
+    if (result.state === 'failed') pendingSends.delete(id)
+    return
+  }
+  // The first acceptance names the turn, a timeout's correction too: the
+  // daemon holds the next Send until that turn completes.
+  if (result.state === 'accepted' && previous?.state !== 'accepted' && pending.to === server) acceptedThisTurn = id
+  // A timeout, or an acceptance from the submit's return, still awaits its row's uuid.
+  const awaitsRow = awaitingPrompt.has(id) && (result.state === 'accepted' ? !result.uuid : result.reason === 'timeout')
+  if (!awaitsRow) pendingSends.delete(id)
+  const stored = { result, to: pending.to, acknowledged: false }
+  sendResults.set(id, stored)
+  postSendResult($, id, stored)
+}
+
+async function submitSend($: EngineInterface, { id, text, session }: Line) {
+  if (!server || !id || !session || !text?.trim()) return
+  const stored = sendResults.get(id)
+  if (stored) return postSendResult($, id, stored)
+  if (pendingSends.has(id)) return
+  const pending: PendingSend = { session, to: server }
+  pendingSends.set(id, pending)
+  try {
+    void $.clock.sleep(SEND_TIMEOUT_MS).then(() => settleSend($, id, { state: 'failed', reason: 'timeout' }))
+    if (endedSessions.has(session) || session !== await $.session.id()) {
+      return settleSend($, id, { state: 'failed', reason: 'stale-session' })
+    }
+    if (!pendingSends.has(id)) return // Timed out or ended during the lookup.
+    awaitingPrompt.set(id, text)
+    const result = await $.prompt.submit({ text, asUser: true })
+    if ('drop' in result) awaitingPrompt.delete(id)
+    settleSend($, id, 'drop' in result ? { state: 'failed', reason: 'dropped' } : { state: 'accepted' })
+  } catch {
+    awaitingPrompt.delete(id)
+    settleSend($, id, { state: 'failed', reason: 'error' })
+  }
+}
+
 // This terminal's bridge to the user's one daemon (server/bridge.mjs). It
 // attaches, prints the window's address and this attachment's own credential,
 // then prints each Claude call the daemon asks of this terminal. Started once,
@@ -241,13 +329,21 @@ function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
             if (m.type === 'attached' && m.url && m.token) server = lastServer = { url: m.url, token: m.token }
             if (m.type === 'attached' || m.type === 'failed') resolve(m)
             if (m.type === 'daemon-lost') observed.push('the daemon went away')
-            if (m.type === 'reconnected') replayMissed($)
+            if (m.type === 'reconnected') {
+              replayMissed($)
+              if (pendingCompletion && server) void postTurn($, pendingCompletion, server)
+              for (const [id, stored] of sendResults) {
+                if (!stored.acknowledged && stored.to === server) postSendResult($, id, stored)
+              }
+            }
+            if (m.type === 'send') void submitSend($, m)
             if (m.type === 'fork' || m.type === 'haiku') void runClaude($, m)
           }
         }
       } catch (err) {
         $.ui.log(`sidechat: bridge stream failed: ${err}`, { to: 'debug' })
       } finally {
+        pendingCompletion = undefined
         server = undefined
         bridge = undefined
         isMirrorLoaded = false
@@ -293,14 +389,39 @@ export const register: Register = on => {
   })
 
   on('session.append', async ($, e, next) => {
+    // A slow append can finish after /clear and a new Send with the same text.
+    const isSendPrompt = e.agentId === undefined && e.door === 'prompt' && e.origin.kind === 'plugin'
+      && 'name' in e.origin && e.origin.name === $.plugin.name
+    const candidates = isSendPrompt ? [...awaitingPrompt] : []
     const stored = await next(e)
-    if (e.agentId === undefined && stored.deny === undefined) record($, stored.uuid, toBlocks(e.door, stored.message, stored.uuid))
+    if (e.agentId === undefined && stored.deny === undefined) {
+      let sendId: string | undefined
+      if (candidates.length) {
+        const text = textOf(stored.message.content)
+        for (const [id, submittedText] of candidates) {
+          if (submittedText !== text || awaitingPrompt.get(id) !== text) continue
+          sendId = id
+          awaitingPrompt.delete(id)
+          settleSend($, id, { state: 'accepted', uuid: stored.uuid })
+          break
+        }
+      }
+      record($, stored.uuid, toBlocks(e.door, stored.message, stored.uuid, sendId))
+    }
     return stored
+  })
+
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) await reportTurn($, e.turnId, 'started')
+    return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId === undefined) {
+      const sendId = acceptedThisTurn
+      acceptedThisTurn = undefined
+      await reportTurn($, e.turnId, 'completed', sendId)
       await pushTranscript($).catch(err => $.ui.log(`sidechat: transcript push failed: ${err}`, { to: 'debug' }))
     }
     return done
@@ -340,6 +461,15 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    pendingCompletion = undefined
+    acceptedThisTurn = undefined
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      endedSessions.add(e.sessionId)
+      for (const [id, pending] of pendingSends) {
+        if (pending.session === e.sessionId) settleSend($, id, { state: 'failed', reason: 'session-ended' })
+      }
+    }
+    awaitingPrompt.clear()
     await observe($, `session.end ${e.reason}: ending ${e.sessionId}`)
     // Any end but a /clear or an in-place resume ends this terminal's attachment at once.
     if (e.reason !== 'clear' && e.reason !== 'resume') {
@@ -352,7 +482,6 @@ export const register: Register = on => {
     // id and directory read once the engine's end step is done. Whether that
     // read is already the new session is up to the engine: if not, the daemon
     // ignores it and waits for the next push (a turn, or /sidechat).
-    endedSessions.add(e.sessionId)
     const boundary = { session: e.sessionId, reason: e.reason }
     mirrorQueue = mirrorQueue.then(() => post($, '/boundary', boundary)).then(() => undefined)
       .catch(err => $.ui.log(`sidechat: boundary push failed: ${err}`, { to: 'debug' }))

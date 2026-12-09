@@ -245,6 +245,418 @@ const SESSION = [
   { role: 'assistant', text: 'NEWEST-PART done', isPrompt: false, tools: [] },
 ]
 
+const reportTurn = (s, turnId, state, session = 'test-session') =>
+  modPost(s, '/turn', { session, turnId, state })
+
+async function approveEnglish(s, original) {
+  const draft = await (await post(s, '/send-draft', { original })).json()
+  assert.equal((await post(s, '/send-approve', { draft, english: draft.english })).status, 204)
+  return draft
+}
+
+test('busy sessions queue Sends in approval order and give each its own turn', async () => {
+  const s = await start()
+  try {
+    assert.equal((await reportTurn(s, 'terminal', 'started')).status, 204)
+    const first = await approveEnglish(s, 'First')
+    const second = await approveEnglish(s, 'Second')
+    const states = async () => (await snapshotOf(s)).sends.map(x => x.state)
+    assert.deepEqual(await states(), ['queued', 'queued'])
+    await reportTurn(s, 'other', 'completed')
+    assert.deepEqual(await states(), ['queued', 'queued'])
+    await reportTurn(s, 'terminal', 'completed')
+    assert.deepEqual(await states(), ['sending', 'queued'])
+    // The engine appends the prompt before reporting its turn start.
+    await modPost(s, '/send-result', { id: first.id, state: 'accepted', uuid: 'row-1' })
+    assert.deepEqual(await states(), ['accepted', 'queued'])
+    await reportTurn(s, 'first', 'started')
+    await reportTurn(s, 'first', 'completed')
+    assert.deepEqual(await states(), ['accepted', 'sending'])
+    const commands = () => s.lines.filter(m => m.type === 'send')
+    assert.ok(await waitFor(() => commands().length === 2))
+    assert.deepEqual(commands().map(m => m.id), [first.id, second.id])
+  } finally { s.parent.kill() }
+})
+
+test('a Queued Send can be withdrawn, even if its approval repeats, and a dispatched Send cannot', async () => {
+  const s = await start()
+  try {
+    await reportTurn(s, 'work', 'started')
+    const dropped = await approveEnglish(s, 'Withdraw me')
+    const kept = await approveEnglish(s, 'Keep me')
+    assert.equal((await post(s, '/send-cancel', { id: dropped.id })).status, 204)
+    await post(s, '/send-approve', { draft: dropped, english: dropped.english })
+    assert.deepEqual((await snapshotOf(s)).sends.map(x => x.id), [kept.id])
+    await reportTurn(s, 'work', 'completed')
+    assert.equal((await post(s, '/send-cancel', { id: kept.id })).status, 409)
+    assert.ok(await waitFor(() => s.lines.some(m => m.type === 'send')))
+    assert.deepEqual(s.lines.filter(m => m.type === 'send').map(m => m.id), [kept.id])
+  } finally { s.parent.kill() }
+})
+
+test('a new session after clear or resume dispatches its first Send without an old completion', async () => {
+  const s = await start()
+  try {
+    let session = 'test-session'
+    for (const reason of ['clear', 'resume']) {
+      await reportTurn(s, 'busy', 'started', session)
+      const old = await approveEnglish(s, 'For the old session')
+      await modPost(s, '/boundary', { session, reason })
+      const failed = (await snapshotOf(s)).sends.find(item => item.id === old.id)
+      assert.deepEqual([failed.state, failed.reason], ['failed', 'session-ended'])
+      const next = 'after-' + reason
+      await modPost(s, '/session', { session: next, cwd: s.tmp })
+      assert.equal((await reportTurn(s, 'late', 'started', session)).status, 409)
+      const fresh = await approveEnglish(s, 'For ' + next)
+      assert.equal((await snapshotOf(s)).sends.at(-1).state, 'sending')
+      assert.ok(await waitFor(() => s.lines.some(m => m.id === fresh.id && m.session === next)))
+      assert.deepEqual(s.lines.filter(m => m.type === 'send' && m.session === next).map(m => m.id), [fresh.id])
+      session = next
+    }
+  } finally { s.parent.kill() }
+})
+
+test('a session boundary drops the old session\'s Accepted Sends with its Mirror, and keeps its Failed ones', async () => {
+  const s = await start()
+  try {
+    const accepted = await approveEnglish(s, 'Already ran')
+    assert.ok(await waitFor(() => s.lines.some(m => m.id === accepted.id)))
+    assert.equal((await modPost(s, '/send-result', { id: accepted.id, state: 'accepted', uuid: 'row-1' })).status, 204)
+    await reportTurn(s, 'busy', 'started')
+    const queued = await approveEnglish(s, 'Still waiting')
+    await modPost(s, '/boundary', { session: 'test-session', reason: 'clear' })
+    const sends = (await snapshotOf(s)).sends
+    assert.deepEqual(sends.map(x => [x.id, x.state]), [[queued.id, 'failed']])
+  } finally { s.parent.kill() }
+})
+
+test('a terminal turn racing dispatch cannot release the next Send ahead of the dispatched turn', async () => {
+  const s = await start()
+  try {
+    const first = await approveEnglish(s, 'First')
+    const second = await approveEnglish(s, 'Second')
+    await reportTurn(s, 'typed', 'started')
+    await reportTurn(s, 'typed', 'completed')
+    await modPost(s, '/send-result', { id: first.id, state: 'accepted', uuid: 'first-row' })
+    assert.equal((await snapshotOf(s)).sends.at(-1).state, 'queued')
+    await reportTurn(s, 'first', 'started')
+    await reportTurn(s, 'first', 'completed')
+    assert.ok(await waitFor(() => s.lines.some(m => m.id === second.id)))
+  } finally { s.parent.kill() }
+})
+
+test('completion of a dispatched Send waits for its result, even if the result arrives late', async () => {
+  const s = await start()
+  try {
+    const first = await approveEnglish(s, 'First')
+    const second = await approveEnglish(s, 'Second')
+    await reportTurn(s, 'first', 'started')
+    await modPost(s, '/turn', { session: 'test-session', turnId: 'first', state: 'completed', sendId: first.id })
+    assert.equal((await snapshotOf(s)).sends.at(-1).state, 'queued')
+    await modPost(s, '/send-result', { id: first.id, state: 'accepted' })
+    assert.equal((await snapshotOf(s)).sends.at(-1).state, 'sending')
+    assert.ok(await waitFor(() => s.lines.some(m => m.id === second.id)))
+  } finally { s.parent.kill() }
+})
+
+test('every final mod failure settles the dispatched Send and releases the next', async () => {
+  const s = await start()
+  try {
+    const reasons = ['dropped', 'stale-session', 'session-ended', 'error']
+    const drafts = []
+    for (const reason of reasons) drafts.push(await approveEnglish(s, `Fails with ${reason}`))
+    const last = await approveEnglish(s, 'Last')
+    const commands = () => s.lines.filter(m => m.type === 'send').map(m => m.id)
+    for (const [i, reason] of reasons.entries()) {
+      assert.ok(await waitFor(() => commands().length === i + 1))
+      await modPost(s, '/send-result', { id: drafts[i].id, state: 'failed', reason })
+    }
+    assert.ok(await waitFor(() => commands().length === reasons.length + 1))
+    const sends = (await snapshotOf(s)).sends
+    assert.deepEqual(sends.map(x => [x.state, x.reason]), [...reasons.map(r => ['failed', r]), ['sending', undefined]])
+    assert.deepEqual(commands(), [...drafts, last].map(d => d.id))
+  } finally { s.parent.kill() }
+})
+
+// A timed-out Send can still be in the engine's queue (#103: a submit during a
+// permission prompt waits for the turn to end), so the next one waits for its outcome.
+test('a timed-out Send holds the next until its late turn completes, a later failure or a boundary', async () => {
+  const s = await start()
+  try {
+    const commands = () => s.lines.filter(m => m.type === 'send').map(m => m.id)
+    const states = async () => (await snapshotOf(s)).sends.map(x => x.state)
+    const settle = () => new Promise(resolve => setTimeout(resolve, 200))
+    const late = await approveEnglish(s, 'Late')
+    const next = await approveEnglish(s, 'Next')
+    assert.ok(await waitFor(() => commands().length === 1))
+    await modPost(s, '/send-result', { id: late.id, state: 'failed', reason: 'timeout' })
+    await reportTurn(s, 'prompting', 'started')
+    await reportTurn(s, 'prompting', 'completed')
+    assert.deepEqual(await states(), ['failed', 'queued'])
+    await modPost(s, '/send-result', { id: late.id, state: 'accepted', uuid: 'late-row' })
+    await reportTurn(s, 'late', 'started')
+    assert.deepEqual(await states(), ['accepted', 'queued'])
+    await modPost(s, '/turn', { session: 'test-session', turnId: 'late', state: 'completed', sendId: late.id })
+    assert.deepEqual(await states(), ['accepted', 'sending'])
+
+    // A later failure of the timed-out Send releases the next.
+    const third = await approveEnglish(s, 'Third')
+    await modPost(s, '/send-result', { id: next.id, state: 'failed', reason: 'timeout' })
+    await reportTurn(s, 'other', 'started')
+    await reportTurn(s, 'other', 'completed')
+    await settle()
+    assert.deepEqual(commands(), [late.id, next.id])
+    await modPost(s, '/send-result', { id: next.id, state: 'failed', reason: 'dropped' })
+    assert.ok(await waitFor(() => commands().length === 3))
+    assert.equal(commands()[2], third.id)
+
+    // A boundary releases it: the new session dispatches its first Send.
+    await modPost(s, '/send-result', { id: third.id, state: 'failed', reason: 'timeout' })
+    await modPost(s, '/boundary', { session: 'test-session', reason: 'clear' })
+    await modPost(s, '/session', { session: 'fresh', cwd: s.tmp })
+    const fresh = await approveEnglish(s, 'Fresh')
+    assert.ok(await waitFor(() => commands().includes(fresh.id)))
+  } finally { s.parent.kill() }
+})
+
+test('the first main turn in a resumed session can start before its Mirror push', async () => {
+  const s = await start()
+  try {
+    await modPost(s, '/boundary', { session: 'test-session', reason: 'resume' })
+    const context = { session: 'resumed', cwd: s.tmp }
+    assert.equal((await modPost(s, '/turn', { ...context, turnId: 'first', state: 'started' })).status, 204)
+    await modPost(s, '/session', context)
+    await approveEnglish(s, 'After the resumed turn')
+    assert.equal((await snapshotOf(s)).sends.at(-1).state, 'queued')
+    await reportTurn(s, 'first', 'completed', 'resumed')
+    assert.equal((await snapshotOf(s)).sends.at(-1).state, 'sending')
+  } finally { s.parent.kill() }
+})
+
+test('an English Send is reviewed privately, then approved once in its own tab', async () => {
+  const s = await start()
+  try {
+    await post(s, '/settings', { language: 'en', style: 'explain-simply' })
+    const original = '  Review the patch.\n'
+    const review = await post(s, '/send-draft', { original })
+    assert.equal(review.status, 200)
+    const draft = await review.json()
+    assert.equal(draft.english, original)
+    assert.ok(draft.id)
+    assert.deepEqual((await snapshotOf(s)).sends, [])
+    assert.ok(!s.lines.some(m => ['send', 'haiku', 'fork'].includes(m.type)))
+    const approval = { draft, english: 'Review only the tests.', edited: true }
+    assert.equal((await post(s, '/send-approve', { ...approval, english: '  ' })).status, 400)
+    assert.equal((await post(s, '/send-approve', approval)).status, 204)
+    assert.equal((await post(s, '/send-approve', { ...approval, english: 'Different' })).status, 204)
+    assert.ok(await waitFor(() => s.lines.some(m => m.type === 'send')))
+    assert.deepEqual(s.lines.filter(m => m.type === 'send'), [
+      { type: 'send', id: draft.id, session: 'test-session', text: approval.english },
+    ])
+    const { sends, chat } = await snapshotOf(s)
+    assert.deepEqual(chat, [])
+    assert.equal(sends.length, 1)
+    assert.deepEqual([sends[0].original, sends[0].english, sends[0].edited, sends[0].state],
+      [original, approval.english, true, 'sending'])
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('a Send is marked edited only when the approved English differs from the reviewed English', async () => {
+  const s = await start()
+  try {
+    await post(s, '/settings', { language: 'en' })
+    const edited = async (english, flag) => {
+      const draft = await (await post(s, '/send-draft', { original: 'Review the patch.' })).json()
+      assert.equal((await post(s, '/send-approve', { draft, english: english ?? draft.english, edited: flag })).status, 204)
+      return (await snapshotOf(s)).sends.find(x => x.id === draft.id).edited
+    }
+    assert.equal(await edited(undefined, true), false)
+    assert.equal(await edited('Review only the tests.', false), true)
+  } finally { s.parent.kill() }
+})
+
+test('Send uses Smart on demand and refuses a draft that loses Protected text twice', async () => {
+  const s = await start({ settings: {} })
+  try {
+    await post(s, '/settings', { language: 'he', style: 'explain-simply', mirrorMode: 'fast', autoTranslate: false })
+    const original = 'תקן את `fooBar` ב-src/app.js'
+    const engine = { id: 'claude-haiku', revision: (await snapshotOf(s)).engines.find(e => e.id === 'claude-haiku').revision }
+    const failure = await (await post(s, '/send-draft', { original, engine })).json()
+    const calls = s.lines.filter(m => m.type === 'haiku')
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].prompt, original)
+    assert.match(calls[0].system, /English/)
+    assert.match(calls[1].prompt, /⟦0⟧/)
+    assert.deepEqual(failure, { error: { key: 'changedProtectedText' } })
+    assert.equal((await post(s, '/send-approve', { draft: failure, english: 'Do it.' })).status, 409)
+    await post(s, '/settings', { smartEngine: 'test' })
+    const profile = (await snapshotOf(s)).engines.find(e => e.id === 'test')
+    const retried = await (await post(s, '/send-draft', { original, engine: profile })).json()
+    assert.ok(retried.english, JSON.stringify(retried))
+    assert.match(retried.english, /fooBar/)
+    assert.match(retried.english, /src\/app.js/)
+    assert.equal(api.requests.at(-1).body.model, 'test-model')
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('only the owning mod settles its Send and its tab receives the result', async () => {
+  const a = await start()
+  const b = await start({ runtime: a.runtime })
+  const window = await openWindow(a)
+  try {
+    // A timeout holds the next Send (it may still run), so it goes last.
+    const failures = ['error', 'dropped', 'session-ended', 'stale-session', 'timeout']
+    for (const result of [{ state: 'accepted', uuid: 'row-17' }, ...failures.map(reason => ({ state: 'failed', reason }))]) {
+      const draft = await (await post(a, '/send-draft', { original: 'Write tests' })).json()
+      const approval = { draft, english: draft.english }
+      assert.equal((await post(b, '/send-approve', approval)).status, 409)
+      await post(a, '/send-approve', approval)
+      await reportTurn(a, draft.id, 'started')
+      const body = { id: draft.id, ...result }
+      assert.equal((await post(a, '/send-result', body)).status, 403)
+      assert.equal((await modPost(b, '/send-result', body)).status, 409)
+      assert.equal((await modPost(a, '/send-result', body)).status, 204)
+      assert.ok(await waitFor(() => window.frames().some(f => f.event === 'send' && f.data.id === draft.id && f.data.state === result.state)))
+      await reportTurn(a, draft.id, 'completed')
+      const send = (await snapshotOf(a)).sends.at(-1)
+      for (const [key, value] of Object.entries(body)) assert.equal(send[key], value)
+    }
+    assert.deepEqual((await snapshotOf(b)).sends, [])
+    assert.ok(!b.lines.some(m => m.type === 'send'))
+  } finally { await window.close(); a.parent.kill(); b.parent.kill() }
+})
+
+test('a Failed Send stays failed until Resend queues the approved wording exactly once under a fresh id', async () => {
+  const s = await start()
+  try {
+    const draft = await (await post(s, '/send-draft', { original: 'Check the code' })).json()
+    const english = 'Only check the diff.'
+    const approval = { draft, english }
+    await post(s, '/send-approve', approval)
+    await modPost(s, '/send-result', { id: draft.id, state: 'failed', reason: 'dropped' })
+    await post(s, '/send-approve', approval)
+    await reportTurn(s, 'terminal', 'started')
+    await reportTurn(s, 'terminal', 'completed')
+    const sends = async () => (await snapshotOf(s)).sends
+    assert.deepEqual((await sends()).map(x => [x.id, x.state]), [[draft.id, 'failed']])
+    await reportTurn(s, 'work', 'started')
+    const click = { id: draft.id, sessionEpoch: (await snapshotOf(s)).sessionEpoch }
+    assert.equal((await post(s, '/send-resend', click)).status, 204)
+    await post(s, '/send-resend', click)
+    const queued = await sends()
+    const [retry] = queued
+    assert.notEqual(retry.id, draft.id)
+    assert.deepEqual(queued.map(x => [x.original, x.english, x.edited, x.lang, x.dir, x.state]),
+      [[draft.original, english, true, draft.lang, draft.dir, 'queued']])
+    await reportTurn(s, 'work', 'completed')
+    const commands = () => s.lines.filter(m => m.type === 'send')
+    assert.ok(await waitFor(() => commands().some(m => m.id === retry.id)))
+    assert.deepEqual(commands().map(m => [m.id, m.text]), [[draft.id, english], [retry.id, english]])
+  } finally { s.parent.kill() }
+})
+
+test('a Resend click made before a session boundary cannot deliver into the next session', async () => {
+  const s = await start()
+  try {
+    const draft = await approveEnglish(s, 'For this session')
+    await modPost(s, '/send-result', { id: draft.id, state: 'failed', reason: 'dropped' })
+    const click = { id: draft.id, sessionEpoch: (await snapshotOf(s)).sessionEpoch }
+    await modPost(s, '/boundary', { session: 'test-session', reason: 'clear' })
+    await modPost(s, '/session', { session: 'new-session', cwd: s.tmp })
+    assert.equal((await post(s, '/send-resend', click)).status, 409)
+    const current = await snapshotOf(s)
+    assert.deepEqual(current.sends.map(x => x.state), ['failed'])
+    assert.equal((await post(s, '/send-resend', { id: draft.id, sessionEpoch: current.sessionEpoch })).status, 204)
+    assert.ok(await waitFor(() => s.lines.some(m => m.type === 'send' && m.session === 'new-session')))
+  } finally { s.parent.kill() }
+})
+
+test('discarding a timeout removes its card, but a later confirmed Mirror turn keeps the original wording', async () => {
+  const s = await start()
+  try {
+    const draft = await (await post(s, '/send-draft', { original: 'Original' })).json()
+    const approval = { draft, english: 'Approved edit' }
+    await post(s, '/send-approve', approval)
+    assert.ok(await waitFor(() => s.lines.some(m => m.type === 'send' && m.id === draft.id)))
+    await modPost(s, '/send-result', { id: draft.id, state: 'failed', reason: 'timeout' })
+    assert.equal((await post(s, '/send-discard', { id: draft.id })).status, 204)
+    await post(s, '/send-approve', approval)
+    assert.deepEqual((await snapshotOf(s)).sends, [])
+    await modPost(s, '/send-result', { id: draft.id, state: 'accepted', uuid: 'late-row' })
+    const sends = (await snapshotOf(s)).sends
+    assert.deepEqual(sends.map(x => [x.id, x.state, x.uuid, x.original, x.english]),
+      [[draft.id, 'accepted', 'late-row', 'Original', 'Approved edit']])
+    assert.deepEqual(s.lines.filter(m => m.type === 'send').map(m => m.id), [draft.id])
+  } finally { s.parent.kill() }
+})
+
+test('an Accepted Send takes the row uuid from a follow-up result without changing state again', async () => {
+  const s = await start()
+  const window = await openWindow(s)
+  try {
+    const first = await approveEnglish(s, 'First')
+    const second = await approveEnglish(s, 'Second')
+    await modPost(s, '/send-result', { id: first.id, state: 'accepted' })
+    assert.equal((await modPost(s, '/send-result', { id: first.id, state: 'accepted', uuid: 'row-1' })).status, 204)
+    await modPost(s, '/send-result', { id: first.id, state: 'accepted', uuid: 'other-row' })
+    const sends = (await snapshotOf(s)).sends
+    assert.deepEqual(sends.map(x => [x.state, x.uuid]), [['accepted', 'row-1'], ['queued', undefined]])
+    assert.ok(await waitFor(() => window.frames().some(f => f.event === 'send' && f.data.id === first.id && f.data.uuid === 'row-1')))
+    await reportTurn(s, 'first', 'started')
+    await reportTurn(s, 'first', 'completed')
+    assert.ok(await waitFor(() => s.lines.some(m => m.type === 'send' && m.id === second.id)))
+  } finally { await window.close(); s.parent.kill() }
+})
+
+test('a late prompt row corrects a Send timeout, even if the timeout report arrives again', async () => {
+  const s = await start()
+  try {
+    const draft = await (await post(s, '/send-draft', { original: 'Review the patch.' })).json()
+    await post(s, '/send-approve', { draft, english: draft.english })
+    const timeout = { id: draft.id, state: 'failed', reason: 'timeout' }
+    const accepted = { id: draft.id, state: 'accepted', uuid: 'late-row' }
+    for (const report of [timeout, accepted, timeout]) {
+      assert.equal((await modPost(s, '/send-result', report)).status, 204)
+    }
+    const [item] = (await snapshotOf(s)).sends
+    assert.equal(item.state, 'accepted')
+    assert.equal(item.uuid, 'late-row')
+    assert.equal(item.reason, undefined)
+  } finally { s.parent.kill() }
+})
+
+test('Send protects a bare code identifier even when the tab explains simply', async () => {
+  const s = await start({ settings: { language: 'es', style: 'explain-simply', smartEngine: 'test' } })
+  try {
+    const original = 'Revisa parseConfig y MAX_RETRIES'
+    const { id, revision } = (await snapshotOf(s)).engines.find(e => e.id === 'test')
+    const draft = await (await post(s, '/send-draft', { original, engine: { id, revision } })).json()
+    assert.ok(draft.english?.includes('parseConfig') && draft.english.includes('MAX_RETRIES'), JSON.stringify(draft))
+    assert.match(api.requests.at(-1).body.messages.at(-1).content, /⟦0⟧.*⟦1⟧/)
+  } finally { s.parent.kill() }
+})
+
+test('a Send translation that extends a protected path cannot be approved', async () => {
+  const s = await start({ settings: { language: 'de', smartEngine: 'rename', profiles: {
+    rename: { type: 'openai-compatible', baseUrl: api.url, model: 'rename-path' },
+  } } })
+  try {
+    const engine = (await snapshotOf(s)).engines.find(e => e.id === 'rename')
+    const result = await (await post(s, '/send-draft', { original: 'Repariere src/app.js', engine })).json()
+    assert.deepEqual(result, { error: { key: 'changedProtectedText' } })
+  } finally { s.parent.kill() }
+})
+
+test('a Send translation that drops the backticks of inline code is refused after its retry', async () => {
+  const s = await start({ settings: { language: 'es' } })
+  try {
+    // The stand-in Haiku replies "claude haiku answer".
+    const draft = await (await post(s, '/send-draft', { original: 'Traduce `haiku`', engine: { id: 'claude-haiku' } })).json()
+    assert.deepEqual(draft, { error: { key: 'changedProtectedText' } })
+    assert.equal(s.lines.filter(m => m.type === 'haiku').length, 2)
+  } finally { s.parent.kill() }
+})
+
 test('asks an OpenAI-compatible engine: streamed, Hebrew intact across chunks, reasoning dropped, zero Claude quota', async () => {
   const s = await start({ settings: { askEngine: 'test' } })
   const w = await watch(s)
@@ -1319,6 +1731,36 @@ async function fastBlock(s, win, text, uuid = 'r1', ms = 6000) {
   let block
   await waitFor(() => (block = win.frames().filter(f => f.event === 'block' && f.data.uuid === uuid && !f.data.isTranslating && (f.data.translation !== undefined || f.data.error)).at(-1)?.data), ms)
   return block
+}
+
+for (const first of ['block', 'result']) {
+  test(`a Send prompt bypasses automatic and requested translation with the ${first} first`, async () => {
+    const { log, env } = appleEnv()
+    const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
+    const win = await openWindow(s)
+    try {
+      assert.equal((await settledFast(win)).state, 'ready')
+      const { revision } = win.snapshot().engines.find(e => e.id === 'test')
+      const draft = await (await post(s, '/send-draft', { original: 'בדוק', engine: { id: 'test', revision } })).json()
+      const english = 'Check this.'
+      assert.equal((await post(s, '/send-approve', { draft, english })).status, 204)
+      const before = api.requests.length
+      const accept = () => modPost(s, '/send-result', { id: draft.id, state: 'accepted', uuid: 'sent' })
+      if (first === 'result') await accept()
+      await modPost(s, '/mirror', { session: 'test-session', blocks: [{ ...prompt('sent', english), sendId: draft.id }] })
+      const block = (await snapshotOf(s)).mirror.blocks[0]
+      assert.equal(block.sendId, draft.id)
+      await post(s, '/translate', { keys: [block.key] })
+      if (first === 'block') await accept()
+      await post(s, '/translate', { keys: [block.key], retry: true })
+      // This ordinary terminal prompt drains earlier translation work and proves Fast was active.
+      await modPost(s, '/mirror', { session: 'test-session', blocks: [prompt('typed', english)] })
+      assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'typed' && f.data.translation === 'CHECK THIS.')))
+      assert.deepEqual(stubLog(log).filter(line => line.startsWith('translate ')), ['translate en>he'])
+      assert.equal(api.requests.length, before)
+      assert.ok(!win.frames().some(f => f.data.uuid === 'sent' && f.data.isTranslating))
+    } finally { await win.close(); s.parent.kill('SIGKILL') }
+  })
 }
 const REPLY = 'Fixed in `server.mjs` and src/apple.mjs, see https://example.com/a and ~/notes.\n\n```js\nconst x = 1\n```'
 

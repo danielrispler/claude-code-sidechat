@@ -1,6 +1,6 @@
 # sidechat glossary
 
-**Main session**: the Claude Code session the developer is working in. sidechat only reads it and never adds to its context.
+**Main session**: the Claude Code session the developer is working in. sidechat reads it and adds to its context only when the developer explicitly sends a prompt; Mirror, Ask and Investigate never add to it.
 
 **Mirror**: the window's running view of the main session, rendered in the target language and style.
 
@@ -9,6 +9,14 @@
 **Catch-up**: with Fast and Auto-mirror on, the window's automatic translation of turns untranslated for the target language: the last 3 when the window opens or the target changes, older ones as they scroll into view. It never spends: on a paid route the server ignores it, and Smart translates Earlier turns only on a click.
 
 **Ask**: a side question about the main session, answered in the target language. Neither the question nor its answer enters the main session.
+
+**Send**: a prompt the developer writes in the target language for the main session. Sidechat translates it to English and shows the English draft to review and edit. It reaches the main session, as the developer's own words, only when the developer approves it. Mirror shows the developer's original wording for that turn, marked when the English was edited before sending. A Send is not part of the Ask thread.
+
+**Queued / Sending / Accepted / Failed / Cancelled**: the states of an approved Send. Queued: waiting for the main session to finish its current turn; Cancel withdraws it. Sending: dispatched and awaiting the session; it can no longer be cancelled. Accepted: the main session has taken it as a turn. Failed: it did not reach the main session, with its failure reason; it is sent again only when the developer asks. Cancelled: withdrawn while Queued; its card goes and it never reaches the session.
+
+**Resend / Discard**: the actions on a Failed Send. Resend queues the same approved English again as a new Send. Discard removes its card.
+
+**Failure reason**: why a Send Failed, shown on its card. *Dropped*: Esc in the terminal dropped it. *Timed out*: the session had not taken it in time; it may still run, and then becomes Accepted, so the next Send waits for it. *Session ended*: a /clear, a resume or the terminal's exit came first. *Session changed*: it named a session that had already ended. *Error*: submitting it to the session failed with an error.
 
 **Investigate**: an Ask whose answer may read the repository's files, without changing anything. It belongs to the Ask thread like any other Ask.
 
