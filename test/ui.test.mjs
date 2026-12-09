@@ -415,7 +415,7 @@ test('Earlier turns from before Sidechat joined show Translate, Show Original an
   const p = earlier('prompt', 4, { text: 'old ask' })
   const r = earlier('reply', 3, { text: 'old answer' })
   const t = earlier('tool', 2, { tool: 'Bash', input: '{"command":"ls"}' })
-  const done = earlier('reply', 1, { text: 'old done', translation: 'ישן', via: 'smart', ...HE })
+  const done = earlier('reply', 1, { text: 'old done', translation: 'ישן', via: 'smart', translationLanguage: 'he', ...HE })
   w.emit('snapshot', snapshot({ blocks: [prompt('in the buffer'), p, r, t, done] }))
   assert.deepEqual(w.rows(), ['prompt', 'reply', 'tools', 'reply', 'prompt'], 'Earlier turns come first')
   assert.equal(w.log.firstElementChild.querySelector('.body').textContent.trim(), 'old ask')
