@@ -120,6 +120,8 @@
   "sendToSession": "إرسال إلى الجلسة",
   "sendPlaceholder": "اكتب طلبًا للجلسة الرئيسية…",
   "translateSend": "ترجمة إلى الإنجليزية",
+  "englishSent": "النص الإنجليزي المُرسَل",
+  "editedBeforeSending": "عُدِّل قبل الإرسال",
   "englishDraft": "النص الإنجليزي الذي سيتلقاه Claude",
   "edited": "معدّل",
   "discardDraft": "تجاهل المسودة",

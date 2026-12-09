@@ -120,6 +120,8 @@
   "sendToSession": "セッションに送信",
   "sendPlaceholder": "メインセッションへの指示を入力…",
   "translateSend": "英語に翻訳",
+  "englishSent": "送信した英文",
+  "editedBeforeSending": "送信前に編集済み",
   "englishDraft": "Claude に送る英文",
   "edited": "編集済み",
   "discardDraft": "下書きを破棄",

@@ -590,6 +590,7 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
 
   // A retry always uses Smart: "Retry with Smart" after Fast, "Retry" after Smart.
   function translate(block, { id = settings.smartEngine, forceSmart = false, automatic = false } = {}) {
+    if (block.sendId) return // Mirror uses the developer's original, even before the Accepted result arrives.
     if (block.isTranslating) return // queued or running: one call per click
     const { language, style } = settings
     const target = targetOf(language)
@@ -893,8 +894,10 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
     receiveSendResult({ id, state, reason, uuid }) {
       const item = sends.get(id)
       if (!item) return 409
-      if (state !== 'accepted' && !(state === 'failed' && reason === 'error')) return 400
-      if (item.state !== 'sending') return
+      if (state !== 'accepted' && !(state === 'failed' && ['error', 'dropped', 'timeout', 'session-ended', 'stale-session'].includes(reason))) return 400
+      const lateRow = item.state === 'failed' && item.reason === 'timeout' && state === 'accepted' && typeof uuid === 'string' && uuid.length > 0
+      if (item.state !== 'sending' && !lateRow) return
+      if (lateRow) delete item.reason
       item.state = state
       if (state === 'accepted' && typeof uuid === 'string') item.uuid = uuid
       if (state === 'failed') item.reason = reason

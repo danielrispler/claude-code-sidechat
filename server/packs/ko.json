@@ -120,6 +120,8 @@
   "sendToSession": "세션으로 보내기",
   "sendPlaceholder": "메인 세션에 보낼 지시를 입력하세요…",
   "translateSend": "영어로 번역",
+  "englishSent": "전송한 영어 내용",
+  "editedBeforeSending": "전송 전에 수정됨",
   "englishDraft": "Claude가 받을 영문 텍스트",
   "edited": "수정됨",
   "discardDraft": "초안 버리기",

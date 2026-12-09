@@ -8,29 +8,43 @@ declare const setTimeout: (run: () => void, ms: number) => unknown
 // Stands in for the engine and the sidechat bridge: its attached line
 // comes over the spawned child's stdout, and every POST the mod makes is kept.
 // `fails(body)` makes that /mirror post fail; `later` is a bridge line printed after attaching.
-function fakeServer(on: On, opts: { session?: () => string; rows?: () => unknown[]; fails?: (body: any) => boolean; later?: Promise<string> } = {}) {
+function fakeServer(on: On, opts: {
+  session?: () => string | Promise<string>
+  rows?: () => unknown[]
+  fails?: (body: any) => boolean
+  sendResultStatus?: (body: any) => number | Promise<number>
+  later?: Promise<string>
+  lines?: Promise<string>[]
+  sleep?: () => Promise<void>
+} = {}) {
   const posts: { path: string; body: any }[] = []
   let release = () => {}
   const held = new Promise<void>(r => { release = r })
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('env.get', () => ({ value: undefined })) // no daemon probe
-  on('session.id', () => ({ value: opts.session?.() ?? 's1' }))
+  on('session.id', async () => ({ value: await opts.session?.() ?? 's1' }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.messages', () => ({ value: (opts.rows?.() ?? []) as never }))
-  on('clock.sleep', () => new Promise(() => {}))
+  on('clock.sleep', async () => {
+    await (opts.sleep?.() ?? new Promise(() => {}))
+    return { value: undefined }
+  })
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } as never }))
   on('process.spawn', async function* () {
     yield { stream: 'stdout' as const, text: '{"type":"attached","role":"started","pid":1,"generation":"g1","url":"http://127.0.0.1:1","tab":"t1","token":"t"}\n' }
     if (opts.later) yield { stream: 'stdout' as const, text: await opts.later }
+    for (const line of opts.lines ?? []) yield { stream: 'stdout' as const, text: await line }
     await held
     return { value: { code: 0, signal: null } }
   })
-  on('http.fetch', (_, e) => {
+  on('http.fetch', async (_, e) => {
     const path = new URL(e.url).pathname
     const body = JSON.parse(String(e.init?.body ?? '{}'))
     posts.push({ path, body })
-    if (path === '/mirror' && opts.fails?.(body)) return { value: { status: 503, ok: false, headers: {}, text: '' } }
-    return { value: { status: 204, ok: true, headers: {}, text: '' } }
+    let status = 204
+    if (path === '/mirror' && opts.fails?.(body)) status = 503
+    if (path === '/send-result' && opts.sendResultStatus) status = await opts.sendResultStatus(body)
+    return { value: { status, ok: status === 204, headers: {}, text: '' } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
@@ -307,6 +321,9 @@ test('a repeated Send submits once as the user and takes its uuid from the match
   resolveSubmit()
   await new Promise<void>(r => setTimeout(r, 50))
   expect(submitted).toEqual([[text, origin]])
+  expect(fake.mirror().flatMap(p => p.body.blocks).map(b => [b.uuid, b.sendId])).toEqual([
+    ['foreign', undefined], ['different', undefined], ['row-17', 'send-1'],
+  ])
   expect(fake.posts.filter(p => p.path === '/send-result').map(p => p.body)).toEqual([
     { id: 'send-1', state: 'accepted', uuid: 'row-17' },
   ])
@@ -334,7 +351,215 @@ test('without an append, the submit result reports acceptance or failure', async
   const results = () => fake.posts.filter(p => p.path === '/send-result').map(p => p.body)
   for (let i = 0; i < 20 && results().length < 2; i++) await new Promise<void>(r => setTimeout(r, 5))
   expect(results().find(x => x.id === 'ok')).toEqual({ id: 'ok', state: 'accepted' })
-  expect(results().find(x => x.id === 'refused')).toEqual({ id: 'refused', state: 'failed', reason: 'error' })
+  expect(results().find(x => x.id === 'refused')).toEqual({ id: 'refused', state: 'failed', reason: 'dropped' })
+  await $.session.append({ uuid: 'late-row', door: 'prompt', origin: { kind: 'plugin', name: 'sidechat', asUser: true },
+    message: { type: 'user', content: [{ type: 'text', text: 'ok' }] } } as never)
+  await open($)
+  expect(fake.mirror().at(-1)?.body.blocks.find((b: Pushed) => b.uuid === 'late-row')?.sendId).toBe('ok')
+  fake.release()
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(r => { resolve = r })
+  return { promise, resolve }
+}
+
+const sendLine = (id: string, text = 'Review the diff.', session = 's1') =>
+  JSON.stringify({ type: 'send', id, text, session }) + '\n'
+
+async function waitFor(check: () => boolean) {
+  for (let i = 0; i < 100 && !check(); i++) await new Promise<void>(r => setTimeout(r, 5))
+  expect(check()).toBe(true)
+}
+
+const sendResults = (fake: ReturnType<typeof fakeServer>) =>
+  fake.posts.filter(p => p.path === '/send-result').map(p => p.body)
+
+test('redelivery after settlement posts the stored result without a second submit', async ($, on) => {
+  const first = deferred<string>()
+  const repeat = deferred<string>()
+  const line = sendLine('repeat')
+  const fake = fakeServer(on, { lines: [first.promise, repeat.promise] })
+  const submits: string[] = []
+  on('prompt.submit', (_, e) => { submits.push(e.text); return { drop: 'Esc' } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  first.resolve(line)
+  await waitFor(() => sendResults(fake).length === 1)
+  repeat.resolve(line)
+  await waitFor(() => sendResults(fake).length === 2)
+  const dropped = { id: 'repeat', state: 'failed', reason: 'dropped' }
+  expect(submits).toEqual(['Review the diff.'])
+  expect(sendResults(fake)).toEqual([dropped, dropped])
+  fake.release()
+})
+
+test('a Send for an ended session fails even while the engine still returns its old id', async ($, on) => {
+  const line = deferred<string>()
+  const fake = fakeServer(on, { later: line.promise })
+  const submits: string[] = []
+  on('prompt.submit', (_, e) => { submits.push(e.text); return { text: e.text } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  await $.session.end({ reason: 'clear', sessionId: 's1' } as never)
+  line.resolve(sendLine('stale'))
+  await waitFor(() => sendResults(fake).length > 0)
+  expect(sendResults(fake)).toEqual([{ id: 'stale', state: 'failed', reason: 'stale-session' }])
+  expect(submits).toEqual([])
+  fake.release()
+})
+
+for (const reason of ['clear', 'resume'] as const) {
+  test(`a ${reason} settles pending Sends without waiting for the engine to return`, async ($, on) => {
+    const line = deferred<string>()
+    const fake = fakeServer(on, { later: line.promise })
+    const submits: string[] = []
+    const finish = deferred<void>()
+    on('prompt.submit', async (_, e) => {
+      submits.push(e.text)
+      await finish.promise
+      return { text: e.text }
+    })
+    await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+    await open($)
+    line.resolve(sendLine('one', 'First') + sendLine('two', 'Second'))
+    await waitFor(() => submits.length === 2)
+    const ended = $.session.end({ reason, sessionId: 's1' } as never)
+    expect(await Promise.race([ended.then(() => true), new Promise(r => setTimeout(() => r(false), 500))])).toBe(true)
+    await waitFor(() => sendResults(fake).length >= 2)
+    finish.resolve()
+    expect(sendResults(fake)).toEqual([
+      { id: 'one', state: 'failed', reason: 'session-ended' },
+      { id: 'two', state: 'failed', reason: 'session-ended' },
+    ])
+    fake.release()
+  })
+}
+
+test('a timed-out Send is corrected only when its matching prompt row arrives', async ($, on) => {
+  const line = deferred<string>()
+  const deadline = deferred<void>()
+  const fake = fakeServer(on, { later: line.promise, sleep: () => deadline.promise })
+  const finish = deferred<void>()
+  const submits: string[] = []
+  on('prompt.submit', async (_, e) => { submits.push(e.text); await finish.promise; return { text: e.text } })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  line.resolve(sendLine('slow'))
+  await waitFor(() => submits.length > 0)
+  deadline.resolve()
+  await waitFor(() => sendResults(fake).length > 0)
+  const timeout = { id: 'slow', state: 'failed', reason: 'timeout' }
+  expect(sendResults(fake)).toEqual([timeout])
+  finish.resolve()
+  await $.session.append({ uuid: 'late-row', door: 'prompt', origin: { kind: 'plugin', name: 'sidechat', asUser: true },
+    message: { type: 'user', content: [{ type: 'text', text: 'Review the diff.' }] } } as never)
+  await waitFor(() => sendResults(fake).length >= 2)
+  expect(sendResults(fake)).toEqual([timeout, { id: 'slow', state: 'accepted', uuid: 'late-row' }])
+  const lateBlock = () => fake.mirror().flatMap(p => p.body.blocks).find((b: Pushed) => b.uuid === 'late-row')
+  await waitFor(() => lateBlock() !== undefined)
+  expect(lateBlock()?.sendId).toBe('slow')
+  expect(submits).toEqual(['Review the diff.'])
+  // The daemon stopped awaiting this Send at the timeout, so its turn names no Send.
+  await $.turn.start({ turnId: 'late', text: 'Review the diff.' } as never)
+  await $.turn.complete({ turnId: 'late', answer: 'Done' } as never)
+  expect(fake.posts.filter(p => p.path === '/turn' && p.body.state === 'completed').map(p => p.body.sendId)).toEqual([undefined])
+  fake.release()
+})
+
+test('reconnecting posts only unacknowledged Send results and never submits again', async ($, on) => {
+  const first = deferred<string>()
+  const reconnect = deferred<string>()
+  let online = false
+  const fake = fakeServer(on, { lines: [first.promise, reconnect.promise],
+    sendResultStatus: body => body.id === 'missed' && !online ? 503 : 204 })
+  const submits: string[] = []
+  on('prompt.submit', (_, e) => { submits.push(e.text); return { text: e.text } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  first.resolve(sendLine('taken', 'One') + sendLine('missed', 'Two'))
+  await waitFor(() => sendResults(fake).length === 2)
+  online = true
+  reconnect.resolve('{"type":"reconnected"}\n')
+  await waitFor(() => sendResults(fake).length >= 3)
+  expect(sendResults(fake)).toEqual([
+    { id: 'taken', state: 'accepted' }, { id: 'missed', state: 'accepted' }, { id: 'missed', state: 'accepted' },
+  ])
+  expect(submits).toEqual(['One', 'Two'])
+  fake.release()
+})
+
+test('an unrelated prompt cannot accept a Send still checking its destination session', async ($, on) => {
+  const line = deferred<string>()
+  const lookup = deferred<string>()
+  let checking = false
+  let holdLookup = false
+  const fake = fakeServer(on, { later: line.promise, session: () => {
+    if (!holdLookup) return 's1'
+    checking = true
+    return lookup.promise
+  } })
+  const submits: string[] = []
+  on('prompt.submit', (_, e) => { submits.push(e.text); return { text: e.text } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  holdLookup = true
+  line.resolve(sendLine('wrong', 'Same words', 'other-session'))
+  await waitFor(() => checking)
+  await $.session.append({ uuid: 'other-row', door: 'prompt', origin: { kind: 'plugin', name: 'sidechat', asUser: true },
+    message: { type: 'user', content: [{ type: 'text', text: 'Same words' }] } } as never)
+  lookup.resolve('s1')
+  await waitFor(() => sendResults(fake).length > 0)
+  expect(sendResults(fake)).toEqual([{ id: 'wrong', state: 'failed', reason: 'stale-session' }])
+  expect(submits).toEqual([])
+  fake.release()
+})
+
+test('an append completing across a session boundary cannot accept a new Send with the same words', async ($, on) => {
+  let session = 's1'
+  const old = deferred<string>()
+  const fresh = deferred<string>()
+  const fake = fakeServer(on, { session: () => session, lines: [old.promise, fresh.promise] })
+  const submits: string[] = []
+  on('prompt.submit', (_, e) => {
+    submits.push(e.text)
+    return new Promise<never>(() => {})
+  })
+  const finishAppend = deferred<void>()
+  let appending = false
+  on('session.append', async (_, e, next) => {
+    if (e.uuid === 'old-row') {
+      appending = true
+      await finishAppend.promise
+    }
+    return next(e)
+  })
+  const row = (uuid: string) => $.session.append({ uuid, door: 'prompt', origin: { kind: 'plugin', name: 'sidechat', asUser: true },
+    message: { type: 'user', content: [{ type: 'text', text: 'Same words' }] } } as never)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  old.resolve(sendLine('old', 'Same words'))
+  await waitFor(() => submits.length === 1)
+  const appendingOldRow = row('old-row')
+  await waitFor(() => appending)
+  session = 's2'
+  await $.session.end({ reason: 'resume', sessionId: 's1' } as never)
+  fresh.resolve(sendLine('fresh', 'Same words', 's2'))
+  await waitFor(() => submits.length === 2)
+  finishAppend.resolve()
+  await appendingOldRow
+  await row('new-row')
+  await waitFor(() => sendResults(fake).length === 2)
+  expect(sendResults(fake)).toEqual([
+    { id: 'old', state: 'failed', reason: 'session-ended' },
+    { id: 'fresh', state: 'accepted', uuid: 'new-row' },
+  ])
+  const prompts = () => fake.mirror().flatMap(p => p.body.blocks).filter((b: any) => b.kind === 'prompt')
+  await waitFor(() => prompts().length === 2)
+  expect(prompts().map((b: any) => [b.uuid, b.sendId])).toEqual([['old-row', undefined], ['new-row', 'fresh']])
   fake.release()
 })
 

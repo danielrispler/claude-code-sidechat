@@ -120,6 +120,8 @@
   "sendToSession": "傳送至工作階段",
   "sendPlaceholder": "輸入要傳送至主要工作階段的指令…",
   "translateSend": "翻譯成英文",
+  "englishSent": "已傳送的英文內容",
+  "editedBeforeSending": "傳送前已編輯",
   "englishDraft": "Claude 將收到的英文內容",
   "edited": "已編輯",
   "discardDraft": "捨棄草稿",

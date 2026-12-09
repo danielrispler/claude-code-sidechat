@@ -263,6 +263,8 @@
   .send-card { border: 1px solid var(--send-accent); background: var(--send-surface); }
   .send-card .body { white-space: pre-wrap; }
   .send-card .badge { border-radius: var(--r1); background: var(--send-accent); color: var(--send-ink); padding: 2px 6px; }
+  .send-edited { color: var(--send-accent); font-weight: 700; }
+  .send-card summary { cursor: pointer; }
   .composer-modes { justify-self: start; flex-wrap: wrap; }
   .composer-modes button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
   #mode-send[aria-pressed="true"], #approve-send, #translate-send { background: var(--send-accent); color: var(--send-ink); font-weight: 600; }
@@ -518,6 +520,7 @@ const STR = {
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
   question: 'Question', placeholder: 'Ask about the session…', askAction: 'Ask', askSettings: 'Ask',
   sending: 'Sending', accepted: 'Accepted', failed: 'Failed',
+  englishSent: 'English sent', editedBeforeSending: 'Edited before sending',
   askSidechat: 'Ask Sidechat', sendToSession: 'Send to session', sendPlaceholder: 'Write a prompt for the main session…',
   translateSend: 'Translate to English', englishDraft: 'English Claude will receive', edited: 'Edited', discardDraft: 'Discard draft',
   composerHint: 'Enter to send · Shift+Enter for a new line',
@@ -640,7 +643,7 @@ const newView = () => ({
   chat: new Map(), // id -> Ask item
   blocks: new Map(), // key -> mirror block
   turns: new Map(), // key of a turn's first translatable block (its prompt, when buffered) -> the turn's blocks, for Translate
-  open: new Set(), // tool groups the reader opened
+  open: new Set(), // timeline disclosures the reader opened
   original: new Set(), // translated rows showing their English
 })
 let view = newView()
@@ -690,7 +693,7 @@ const who = label => `<div class="who">${esc(str('mirrorWho', { label }))}</div>
 // target language (one in an old language keeps showing until replaced) and not already on their way.
 // SSE replaces the block object when the attachment queues or finishes it.
 const pendingTranslation = new WeakMap() // block -> language posted before that echo
-const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind)
+const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind) && !x.sendId
   && (x.translation === undefined || x.translationLanguage !== settings.language) && !x.isTranslating
   && pendingTranslation.get(x) !== settings.language)
 
@@ -811,6 +814,14 @@ const askHtml = m => {
 // A language the server doesn't know: the input follows what was last written in it.
 const followDirection = (it, text) => { if (!it.lang && !it.error && text && !target.dir) setInputDirection(it.dir) }
 
+function sentPromptHtml(item, block) {
+  return who(str('youToClaude'))
+    + (item.edited ? `<strong class="send-edited">${esc(str('editedBeforeSending'))}</strong>` : '')
+    + `<div class="body" dir="${dirOf(item)}"${langAttr(item)}>${esc(item.original)}</div>`
+    + `<details data-group="${esc(item.id)}"${view.open.has(item.id) ? ' open' : ''}><summary>${esc(str('englishSent'))}</summary><div class="body" dir="ltr" lang="en">${esc(item.english)}</div></details>`
+    + `<div class="actions"><button type="button" data-copy>${str('copy')}</button>${block && !isReadOnly(tab) ? turnAction(block) : ''}</div>`
+}
+
 function sendHtml(item) {
   const edited = item.edited ? ` · ${esc(str('edited'))}` : ''
   const reason = item.reason ? ` · ${esc(str(item.reason))}` : ''
@@ -843,11 +854,17 @@ function rows() {
     if (!turn && TRANSLATABLE.has(b.kind)) view.turns.set(b.key, turn = [])
     turn?.push(b)
   }
-  const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values(), ...view.sends.values()].sort((a, b) =>
+  // Once a Send has a prompt block, that block supplies its position in the timeline.
+  const mirroredSends = new Set(blocks.filter(b => b.sendId).map(b => b.sendId))
+  const cards = [...view.sends.values()].filter(item => !mirroredSends.has(item.id))
+  const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values(), ...cards].sort((a, b) =>
     Number(a.state === 'queued') - Number(b.state === 'queued') || (a.seq ?? 0) - (b.seq ?? 0))
   for (const x of items) {
-    if (view.sends.has(x.id)) {
-      add({ id: x.id, kind: 'send', cls: 'mirror-row send-card', html: () => sendHtml(x) })
+    const item = view.sends.get(x.sendId ?? x.id)
+    if (item) {
+      if (x.sendId || item.state === 'accepted') {
+        add({ id: x.key ?? item.id, kind: 'prompt', cls: 'mirror-row send-card prompt', html: () => sentPromptHtml(item, x.sendId ? x : undefined) })
+      } else add({ id: item.id, kind: 'send', cls: 'mirror-row send-card', html: () => sendHtml(item) })
       continue
     }
     if (x.key === undefined) {

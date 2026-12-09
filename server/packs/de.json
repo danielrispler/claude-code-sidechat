@@ -120,6 +120,8 @@
   "sendToSession": "An Sitzung senden",
   "sendPlaceholder": "Anweisung für die Hauptsitzung schreiben…",
   "translateSend": "Ins Englische übersetzen",
+  "englishSent": "Gesendeter englischer Text",
+  "editedBeforeSending": "Vor dem Senden bearbeitet",
   "englishDraft": "Englischer Text für Claude",
   "edited": "Bearbeitet",
   "discardDraft": "Entwurf verwerfen",

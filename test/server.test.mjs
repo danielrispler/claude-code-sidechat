@@ -343,6 +343,28 @@ test('completion of a dispatched Send waits for its result, even if the result a
   } finally { s.parent.kill() }
 })
 
+test('every mod failure settles the dispatched Send and releases the next, and a late correction dispatches nothing', async () => {
+  const s = await start()
+  try {
+    const reasons = ['dropped', 'timeout', 'stale-session', 'session-ended', 'error']
+    const drafts = []
+    for (const reason of reasons) drafts.push(await approveEnglish(s, `Fails with ${reason}`))
+    const last = await approveEnglish(s, 'Last')
+    const commands = () => s.lines.filter(m => m.type === 'send').map(m => m.id)
+    for (const [i, reason] of reasons.entries()) {
+      assert.ok(await waitFor(() => commands().length === i + 1))
+      await modPost(s, '/send-result', { id: drafts[i].id, state: 'failed', reason })
+    }
+    assert.ok(await waitFor(() => commands().length === reasons.length + 1))
+    await approveEnglish(s, 'Waits for Last')
+    await modPost(s, '/send-result', { id: drafts[1].id, state: 'accepted', uuid: 'late-row' })
+    const sends = (await snapshotOf(s)).sends
+    assert.deepEqual(sends.map(x => x.state), ['failed', 'accepted', 'failed', 'failed', 'failed', 'sending', 'queued'])
+    await new Promise(resolve => setTimeout(resolve, 200))
+    assert.deepEqual(commands(), [...drafts, last].map(d => d.id))
+  } finally { s.parent.kill() }
+})
+
 test('the first main turn in a resumed session can start before its Mirror push', async () => {
   const s = await start()
   try {
@@ -414,7 +436,8 @@ test('only the owning mod settles its Send and its tab receives the result', asy
   const b = await start({ runtime: a.runtime })
   const window = await openWindow(a)
   try {
-    for (const result of [{ state: 'accepted', uuid: 'row-17' }, { state: 'failed', reason: 'error' }]) {
+    const failures = ['error', 'dropped', 'timeout', 'session-ended', 'stale-session']
+    for (const result of [{ state: 'accepted', uuid: 'row-17' }, ...failures.map(reason => ({ state: 'failed', reason }))]) {
       const draft = await (await post(a, '/send-draft', { original: 'Write tests' })).json()
       const approval = { draft, english: draft.english }
       assert.equal((await post(b, '/send-approve', approval)).status, 409)
@@ -432,6 +455,23 @@ test('only the owning mod settles its Send and its tab receives the result', asy
     assert.deepEqual((await snapshotOf(b)).sends, [])
     assert.ok(!b.lines.some(m => m.type === 'send'))
   } finally { await window.close(); a.parent.kill(); b.parent.kill() }
+})
+
+test('a late prompt row corrects a Send timeout, even if the timeout report arrives again', async () => {
+  const s = await start()
+  try {
+    const draft = await (await post(s, '/send-draft', { original: 'Review the patch.' })).json()
+    await post(s, '/send-approve', { draft, english: draft.english })
+    const timeout = { id: draft.id, state: 'failed', reason: 'timeout' }
+    const accepted = { id: draft.id, state: 'accepted', uuid: 'late-row' }
+    for (const report of [timeout, accepted, timeout]) {
+      assert.equal((await modPost(s, '/send-result', report)).status, 204)
+    }
+    const [item] = (await snapshotOf(s)).sends
+    assert.equal(item.state, 'accepted')
+    assert.equal(item.uuid, 'late-row')
+    assert.equal(item.reason, undefined)
+  } finally { s.parent.kill() }
 })
 
 test('Send protects a bare code identifier even when the tab explains simply', async () => {
@@ -1540,6 +1580,36 @@ async function fastBlock(s, win, text, uuid = 'r1', ms = 6000) {
   let block
   await waitFor(() => (block = win.frames().filter(f => f.event === 'block' && f.data.uuid === uuid && !f.data.isTranslating && (f.data.translation !== undefined || f.data.error)).at(-1)?.data), ms)
   return block
+}
+
+for (const first of ['block', 'result']) {
+  test(`a Send prompt bypasses automatic and requested translation with the ${first} first`, async () => {
+    const { log, env } = appleEnv()
+    const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
+    const win = await openWindow(s)
+    try {
+      assert.equal((await settledFast(win)).state, 'ready')
+      const { revision } = win.snapshot().engines.find(e => e.id === 'test')
+      const draft = await (await post(s, '/send-draft', { original: 'בדוק', engine: { id: 'test', revision } })).json()
+      const english = 'Check this.'
+      assert.equal((await post(s, '/send-approve', { draft, english })).status, 204)
+      const before = api.requests.length
+      const accept = () => modPost(s, '/send-result', { id: draft.id, state: 'accepted', uuid: 'sent' })
+      if (first === 'result') await accept()
+      await modPost(s, '/mirror', { session: 'test-session', blocks: [{ ...prompt('sent', english), sendId: draft.id }] })
+      const block = (await snapshotOf(s)).mirror.blocks[0]
+      assert.equal(block.sendId, draft.id)
+      await post(s, '/translate', { keys: [block.key] })
+      if (first === 'block') await accept()
+      await post(s, '/translate', { keys: [block.key], retry: true })
+      // This ordinary terminal prompt drains earlier translation work and proves Fast was active.
+      await modPost(s, '/mirror', { session: 'test-session', blocks: [prompt('typed', english)] })
+      assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'typed' && f.data.translation === 'CHECK THIS.')))
+      assert.deepEqual(stubLog(log).filter(line => line.startsWith('translate ')), ['translate en>he'])
+      assert.equal(api.requests.length, before)
+      assert.ok(!win.frames().some(f => f.data.uuid === 'sent' && f.data.isTranslating))
+    } finally { await win.close(); s.parent.kill('SIGKILL') }
+  })
 }
 const REPLY = 'Fixed in `server.mjs` and src/apple.mjs, see https://example.com/a and ~/notes.\n\n```js\nconst x = 1\n```'
 

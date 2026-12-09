@@ -120,6 +120,8 @@
   "sendToSession": "Enviar a la sesión",
   "sendPlaceholder": "Escribe una instrucción para la sesión principal…",
   "translateSend": "Traducir al inglés",
+  "englishSent": "Texto enviado en inglés",
+  "editedBeforeSending": "Editado antes del envío",
   "englishDraft": "Texto en inglés que recibirá Claude",
   "edited": "Editado",
   "discardDraft": "Descartar borrador",
