@@ -527,7 +527,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   // translation or translates twice. Blocks of the opening load, blocks the mod
   // replays after a gap (numbered up to `replayThrough`), and blocks that land
   // while no window is open or the attachment is Reconnecting, stay untranslated
-  // earlier originals: translatable by hand, never automatically.
+  // earlier originals until a window requests them.
   function receiveMirror({ session: next, cwd: nextCwd, blocks, history, isOpening, replayThrough }) {
     if (!observe(next, nextCwd)) return 409
     receiveEarlier(list(history))
@@ -556,7 +556,6 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   // from the end is stable: with its content, that keys it, and the same history
   // sent again adds nothing. Its `seq` is that place, negative, so it sorts ahead
   // of every block and Ask item. A tool entry ("<tool> <input>") is a tool step.
-  // Nothing translates an Earlier turn on its own.
   function receiveEarlier(history) {
     history.forEach((h, i) => {
       if (!['prompt', 'reply', 'tool'].includes(h?.kind) || typeof h.text !== 'string') return
@@ -573,14 +572,13 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   }
 
   // Translate and Retry from the window: blocks of this session only, and a
-  // translated one again only on Retry. Nothing else spends on the window's behalf.
+  // translated one again only on Retry. The catch-up (`automatic`) is gated in `translate` below.
+  const untranslated = (keys, retry) => list(keys).map(key => mirror.blocks.find(b => b.key === key))
+    .filter(block => block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined || block.translationLanguage !== settings.language))
   function translateKeys({ keys, retry, engine }) {
     if (keys?.length && (!VALID.smartEngine(engine?.id) || !matchesEngine(engine, engine.id))) return 409
-    for (const key of list(keys)) {
-      const block = mirror.blocks.find(b => b.key === key)
-      if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined || block.translationLanguage !== settings.language)) {
-        translate(block, { id: engine.id, forceSmart: retry === true || engine.id !== settings.smartEngine })
-      }
+    for (const block of untranslated(keys, retry)) {
+      translate(block, { id: engine.id, forceSmart: retry === true || engine.id !== settings.smartEngine })
     }
   }
 
@@ -831,7 +829,15 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       if (isWaiting) retired.add(old)
       else if (old === sessionId) startOver(old)
     },
-    translate: translateKeys,
+    // The window's catch-up comes before the engine check: honoured only while the tab
+    // is watched, Auto-mirror is on and the route is free (Fast ready, or pass-through),
+    // with the selected engine; never on a paid route, whatever paid consent says.
+    translate(body) {
+      if (body.automatic !== true) return translateKeys(body)
+      if (!isWatched() || !settings.autoTranslate || mirrorRoute().kind !== 'free') return
+      for (const block of untranslated(body.keys)) translate(block, { automatic: true })
+      return 202
+    },
     investigate(body) {
       const question = typeof body.question === 'string' && body.question.trim()
       if (!question) return 400
