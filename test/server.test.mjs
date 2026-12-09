@@ -1362,7 +1362,29 @@ test('a masked span lost by Fast shows the block in English with Retry with Smar
   } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
 
-const helperPids = log => stubLog(log).filter(l => l.startsWith('start')).map(l => Number(l.split(' ')[1]))
+test('Fast leaves kept terms in English, and a kept term the translator drops costs one more pass, not the block', async () => {
+  const { log, env } = appleEnv({ STUB_APPLE_MODE: 'drop-mask' })
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(win)
+    const block = await fastBlock(s, win, 'The hook runs twice.')
+    assert.equal(block.translation, 'THE HOOK RUNS TWICE.', 'translated again without kept terms')
+    assert.equal(stubLog(log).filter(l => l === 'translate en>he').length, 2)
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+test('Fast keeps a kept term exactly as written', async () => {
+  const { env } = appleEnv()
+  const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
+  const win = await openWindow(s)
+  try {
+    await settledFast(win)
+    assert.equal((await fastBlock(s, win, 'The hooks call a webhook.')).translation, 'THE hooks CALL A webhook.')
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
+const helperPids = log =>stubLog(log).filter(l => l.startsWith('start')).map(l => Number(l.split(' ')[1]))
 
 test('the Apple helper restarts after a crash, stops when idle and dies with the server', async () => {
   const { log, env } = appleEnv({ STUB_APPLE_MODE: 'crash-first', SIDECHAT_APPLE_IDLE_MS: '1500' })

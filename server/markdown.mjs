@@ -79,7 +79,8 @@ const keepsMask = (out, kept) => {
 
 // `segments` go to the translator; `rebuild(translated)` returns the Markdown, or
 // null when a translated segment lost, doubled or invented a masked span.
-export function splitMarkdown(text) {
+// `keep`, a global RegExp, masks more prose words (the kept terms) the same way.
+export function splitMarkdown(text, { keep } = {}) {
   const segments = []
   // Each output line is a list of literal strings and segment references
   const lines = []
@@ -87,10 +88,13 @@ export function splitMarkdown(text) {
   // Adds a piece of prose as a segment, its protected spans swapped for placeholders
   const prose = s => {
     const kept = []
-    const masked = s.replace(PROTECTED, m => {
+    const mask = m => {
       kept.push(m)
       return placeholder(kept.length - 1)
-    })
+    }
+    // A placeholder has no letters, so the kept terms can't match inside one.
+    let masked = s.replace(PROTECTED, mask)
+    if (keep) masked = masked.replace(keep, mask)
     if (!HAS_LETTER.test(masked.replace(PLACEHOLDER, ''))) return { literal: s }
     // Keep the surrounding spaces outside the segment; translators trim them
     const [, lead, body, trail] = masked.match(/^(\s*)([\s\S]*?)(\s*)$/)
