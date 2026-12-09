@@ -1,6 +1,8 @@
 // The OpenAI-compatible chat client: one streaming POST to <baseUrl>/chat/completions.
 // A preset fills in the base URL; the model id is always the profile's own, typed by hand.
 
+import { windowError } from './window-error.mjs'
+
 export const PRESETS = {
   openai: 'https://api.openai.com/v1',
   gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/',
@@ -15,9 +17,9 @@ export const validApiKey = key => key === undefined || (typeof key === 'string' 
 // ends the request at once. Resolves { text, tokens? }; tokens stay undefined
 // when the provider reports no usage.
 export async function chatCompletion({ baseUrl, model, key, system, messages, onChunk, signal, timeoutMs }) {
-  if (!baseUrl) throw new Error('the profile has no base URL')
-  if (!model) throw new Error('the profile has no model id')
-  if (!validApiKey(key)) throw new Error('Invalid API key')
+  if (!baseUrl) throw windowError('missingBaseUrl')
+  if (!model) throw windowError('missingModel')
+  if (!validApiKey(key)) throw windowError('invalidApiKey')
   const body = {
     model,
     stream: true,

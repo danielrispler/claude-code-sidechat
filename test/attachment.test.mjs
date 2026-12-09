@@ -175,7 +175,7 @@ test('closing one attachment kills its own helpers and interrupts its work, whil
   try {
     await a.attachment.close()
     const ended = await answer(a)
-    assert.match(ended.error, /^Interrupted: .*Ask again/, 'an uncertain answer asks for a deliberate retry')
+    assert.equal(ended.error.key, 'askInterrupted', 'an uncertain answer asks for a deliberate retry')
     assert.equal(ended.meta.isCancelled, undefined)
     await waitFor(() => !isAlive(ca.pid), 'A’s helper to die')
     assert.ok(isAlive(cb.pid), 'B’s helper lives')
@@ -193,7 +193,7 @@ test('a call its mod refused for an ended session settles as a session change, a
   a.attachment.boundary({ session: 'session-a', reason: 'clear' })
   assert.ok(a.attachment.receiveModelResult({ id: command.id, ok: false, reason: 'stale-session' }))
   const refused = await answer(a)
-  assert.match(refused.error, /session changed.*ask again/i)
+  assert.equal(refused.error.key, 'askSessionChanged')
   assert.equal(a.attachment.snapshot().usage.claudeQuota, 0)
   await a.attachment.close()
 })
@@ -209,7 +209,7 @@ test('Asks queued behind a /clear settle as Interrupted when the attachment clos
     const all = a.attachment.snapshot().chat.filter(m => m.kind === 'answer')
     return all.length === 2 && all.every(m => m.done) && all
   }, 'both Asks to settle')
-  for (const m of answers) assert.match(m.error, /^Interrupted: /)
+  for (const m of answers) assert.equal(m.error.key, 'askInterrupted')
 })
 
 test('Mirror translations still queued when the attachment closes are never sent', async () => {
@@ -226,4 +226,20 @@ test('Mirror translations still queued when the attachment closes are never sent
   await a.attachment.close()
   await waitFor(() => a.attachment.snapshot().mirror.blocks.every(b => !b.isTranslating), 'the queue to drain')
   assert.equal(api.requests.length - before, 1, 'only the call already in flight went out')
+})
+
+test('settings events and snapshots deliver the pack for the saved target language', () => {
+  const { attachment, events } = attach(userScope(), 'pack-test')
+  for (const language of ['he', 'th', 'he', 'Klingon']) {
+    attachment.updateSettings({ language })
+    const snapshot = attachment.snapshot()
+    const event = events.findLast(e => e.event === 'settings').data
+    for (const { pack } of [snapshot, event]) {
+      if (language === 'he') {
+        assert.equal(pack?.strings.settings, 'הגדרות')
+        assert.equal(pack.lang, 'he')
+        assert.equal(pack.dir, 'rtl')
+      } else assert.equal(pack, null)
+    }
+  }
 })

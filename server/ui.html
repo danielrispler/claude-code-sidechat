@@ -186,7 +186,6 @@
   .mirror-row .who { color: var(--accent); font-size: 12px; font-weight: 650; margin-block-end: 2px; }
   .card .who { display: flex; flex-wrap: wrap; gap: 4px 8px; }
   .mirror-row.prompt .body { font-weight: 600; }
-  .actions, .tools, .card header { direction: ltr; text-align: start; }
   .actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-block-start: 6px; font-size: 12px; }
   .actions button { font-size: 12px; padding: 2px 8px; background: transparent; color: var(--dim); }
   .actions button:hover, .actions button:focus-visible { color: var(--text); }
@@ -213,7 +212,7 @@
   pre { direction: ltr; text-align: start; background: var(--bg-0); padding: 8px 10px;
     border-radius: var(--r1); overflow-x: auto; margin-block: 6px; }
   pre code { padding: 0; background: none; }
-  .foot { margin-block-start: 8px; font-size: 11.5px; color: var(--dim); direction: ltr; text-align: start; }
+  .foot { margin-block-start: 8px; font-size: 11.5px; color: var(--dim); text-align: start; }
   .badge { display: inline-block; padding-inline: 7px; border-radius: 999px; margin-inline-end: 6px; }
   .badge.zero { background: #1e3a28; color: var(--ok); }
   .badge.cost { background: var(--warn-bg); color: var(--warn); }
@@ -329,11 +328,11 @@
       <option value="as-written" data-str="asWritten"></option>
       <option value="explain-simply" data-str="explainSimply"></option>
     </select></label>
-    <label><span data-str="smartEngine"></span> <select id="smart-engine"></select></label>
+    <label><span data-str="smartEngine"></span> <select id="smart-engine" dir="ltr"></select></label>
   </fieldset>
   <fieldset>
     <legend data-str="askSettings"></legend>
-    <label><span data-str="askEngine"></span> <select id="ask-engine"></select></label>
+    <label><span data-str="askEngine"></span> <select id="ask-engine" dir="ltr"></select></label>
     <div id="scope" role="group" aria-labelledby="scope-label">
       <span id="scope-label" data-str="scope"></span>
       <span class="seg">
@@ -370,12 +369,12 @@
   <form id="profile-form">
     <label><span data-str="profile"></span> <select id="profile-choice" name="profile" autofocus></select></label>
     <label><span data-str="preset"></span> <select id="profile-preset" name="preset"></select></label>
-    <label><span data-str="profileName"></span> <input id="profile-name" name="label" required></label>
-    <label><span data-str="baseUrl"></span> <input id="profile-url" name="baseUrl" type="url" required></label>
+    <label><span data-str="profileName"></span> <input id="profile-name" dir="ltr" name="label" required></label>
+    <label><span data-str="baseUrl"></span> <input id="profile-url" dir="ltr" name="baseUrl" type="url" required></label>
     <p id="gemini-warning" data-str="geminiWarning" hidden></p>
-    <label><span data-str="key"></span> <input id="profile-key" name="key" type="password" autocomplete="off" aria-describedby="key-state"></label>
+    <label><span data-str="key"></span> <input id="profile-key" dir="ltr" name="key" type="password" autocomplete="off" aria-describedby="key-state"></label>
     <span id="key-state"></span>
-    <label><span data-str="model"></span> <input id="profile-model" name="model" list="model-options" required></label>
+    <label><span data-str="model"></span> <input id="profile-model" dir="ltr" name="model" list="model-options" required></label>
     <datalist id="model-options"></datalist>
     <button id="list-models" type="button" data-str="listModels"></button>
     <div class="row">
@@ -393,7 +392,7 @@
 </dialog>
 <dialog id="dismiss-dialog" aria-labelledby="dismiss-title" aria-describedby="dismiss-loss dismiss-pending">
   <h1 id="dismiss-title"></h1>
-  <p id="dismiss-loss"></p>
+  <p id="dismiss-loss" data-str="dismissLoss"></p>
   <p id="dismiss-pending"></p>
   <form method="dialog"><button autofocus data-str="keepTab"></button>
     <button type="button" id="confirm-dismiss" data-str="dismiss"></button></form>
@@ -410,9 +409,9 @@ const post = (path, body, to = tab) => fetch(path === '/profiles' || path === '/
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 })
 
-// ---- every string the window shows (SPEC: Window; English only in v1)
+// ---- English is the fallback for every window pack.
 const STR = {
-  sessions: 'Sessions', moreActions: 'More actions: {name}', sessionActions: 'Session actions', unread: 'new', question1: '{n} question', questions: '{n} questions',
+  session: 'session', numberedSession: 'session #{n}', sessions: 'Sessions', moreActions: 'More actions: {name}', sessionActions: 'Session actions', unread: 'new', question1: '{n} question', questions: '{n} questions',
   reconnecting: 'Reconnecting', ended: 'Ended', dismiss: 'Dismiss tab', keepTab: 'Keep tab', dismissTitle: 'Dismiss {tab}?',
   dismissLoss: 'Its Sidechat history (the Mirror and the Ask thread) is discarded. Claude Code itself is not stopped: its terminal keeps running, and /sidechat there joins it again.',
   pendingWork: 'Pending work is cancelled: {items}.', noPendingWork: 'It has no pending work.',
@@ -425,6 +424,29 @@ const STR = {
   listModels: 'List models', saveProfile: 'Save profile', saved: 'Profile saved.', modelFallback: 'Type a model ID manually.',
   modelsReady: 'Choose or type a model ID.', failedSave: 'Could not save the profile. Try again.',
   staleProfile: 'This profile changed. Select it again to load its latest values.',
+  cliNotice: "A CLI engine runs the command from your config file with that CLI's own permissions, and only for questions you type here. The session transcript it receives is untrusted text: anything in it could try to steer the CLI.",
+  fastNeedsMac: "Fast needs macOS {minimum} or later, and this computer isn't a Mac. Use Smart for the mirror instead.",
+  fastUpdateMac: "Fast needs macOS {minimum} or later. This Mac runs {version}. Update macOS or use Smart for the mirror instead.",
+  fastNeedsTools: "Fast needs the Xcode Command Line Tools to build its on-device translator. Run `xcode-select --install`, then reopen Sidechat.",
+  fastStartFailed: "Fast's on-device translator didn't start: {message}. Use Smart for the mirror instead.",
+  fastNeedsDownload: "The {from} → {to} language pack isn't downloaded. Download it in System Settings → General → Language & Region → Translation Languages.",
+  fastUnsupported: "Apple on-device translation doesn't support {from} → {to}. Use Smart for the mirror instead.",
+  fastUnlisted: "Fast needs a language from the list. Choose a listed language instead of \"{language}\", or use Smart for the mirror.",
+  changedProtectedText: 'The translation changed code or a path.',
+  maskedSpanLost: 'A masked span (code, a URL or a path) did not come back from translation.',
+  appleTranslationFailed: 'Apple translation failed: {message}',
+  askSessionChanged: "Not sent: the session changed (/clear or resume) before this question went out. Ask again to ask the new session.",
+  askInterrupted: "Interrupted: the terminal went away before the answer came back. Ask again to retry.",
+  callTimeout: "The call timed out.",
+  cliTimeout: "{engine} timed out after {seconds}s.",
+  cliExit: "{engine} exited with code {code}: {message}",
+  cliShim: "The CLI command is a {ext} shim. To keep transcript text out of the shell, set \"command\" to the real .exe or to node.exe with the CLI script as its first argument.",
+  cliPromptTooLong: "The prompt is too long to pass to this CLI as a command-line argument. Switch the scope to the latest turn, or change the profile in the config file to \"promptVia\": \"stdin\" or a {promptFile} argument.",
+  missingBaseUrl: "The profile has no base URL.",
+  missingModel: "The profile has no model ID.",
+  invalidApiKey: "Invalid API key",
+  tokens_in: 'in {n}', tokens_out: 'out {n}', tokens_cached: 'cached {n}', tokens_written: 'written {n}', tokens_thinking: 'thinking {n}',
+  autoConsent: 'Auto-mirror is off. Turn it on to use Claude quota or your API key.',
   resizeSidebar: 'Resize sidebar', showSessions: 'Show sessions',
   language: 'Language', otherLanguage: 'Other…', languageOther: 'Language name or code', settings: 'Settings',
   style: 'Style', asWritten: 'As written', explainSimply: 'Explain simply',
@@ -461,8 +483,16 @@ const STR = {
   lost: 'Lost the connection to Sidechat; trying again. What is shown stays readable.',
   stopped: 'Sidechat stopped: every session ended. What is shown stays readable until you close or reload this window.',
 }
+let table = { ...STR }
+let currentPack
+let packSignature
 // The one lookup: `{name}` placeholders take the values given; a missing key shows itself.
-const str = (key, values = {}) => (STR[key] ?? key).replace(/\{(\w+)\}/g, (whole, name) => (name in values ? values[name] : whole))
+const str = (key, values = {}) => (Object.hasOwn(table, key) ? table[key] : key).replace(/\{(\w+)\}/g, (whole, name) => (name in values ? values[name] : whole))
+function setLabel(id, key) {
+  const el = $(id)
+  el.dataset.str = key
+  el.textContent = str(key)
+}
 function labelStatic() {
   for (const el of document.querySelectorAll('[data-str]')) el.textContent = str(el.dataset.str)
   for (const el of document.querySelectorAll('[data-str-title]')) el.title = str(el.dataset.strTitle)
@@ -474,13 +504,20 @@ labelStatic()
 // ---- tiny markdown: fences, inline code, bold, italics, links, headings, lists
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 // Code spans are set aside first, so bold/italic/link rules never touch their text.
+// Skip generated tags (including hrefs); isolate technical text in the visible prose.
+const technicalText = /<[^>]+>|https?:\/\/[^\s<)\]]+|(?<![\w/.~-])(?:(?:~|\.{1,2})?\/[\w.@-]+(?:\/[\w.@-]+)*|[\w@-][\w.@-]*(?:\/[\w.@-]+)*\/[\w@-]+\.[A-Za-z]\w*)/g
 function inline(s) {
   const spans = []
   const out = esc(s).replace(/(?<!`)(`+)(?!`)([^`]+)\1(?!`)/g, (_, delimiter, c) => `\u0000${spans.push(c) - 1}\u0000`)
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
     .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-  return out.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code dir="ltr">${spans[i]}</code>`)
+  const isolated = out.replace(technicalText, text => {
+    if (text.startsWith('<')) return text
+    const value = text.replace(/[.,:!?]+$/, '')
+    return `<bdi dir="ltr">${value}</bdi>${text.slice(value.length)}`
+  })
+  return isolated.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code dir="ltr">${spans[i]}</code>`)
 }
 const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim())
 function md(src) {
@@ -490,10 +527,13 @@ function md(src) {
   const closeList = () => { if (list) { out.push(`</${list}>`); list = null } }
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    if (/^\s*`{3,}[^`]*$/.test(line)) {
+    const fence = line.match(/^\s*(`{3,}(?=[^`]*$)|~{3,})/)
+    if (fence) {
       closeList()
       const body = []
-      while (++i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i])
+      const delimiter = fence[1]
+      const end = new RegExp('^\\s*' + delimiter[0] + '{' + delimiter.length + ',}\\s*$')
+      while (++i < lines.length && !end.test(lines[i])) body.push(lines[i])
       out.push(`<pre dir="ltr"><code dir="ltr">${esc(body.join('\n'))}</code></pre>`)
       continue
     }
@@ -528,9 +568,11 @@ function foot(meta) {
   if (!meta) return ''
   const free = meta.claudeQuota === 0
   const badge = `<span class="badge ${free ? 'zero' : 'cost'}">${esc(str('claudeTokens', { n: meta.claudeQuota ?? '?' }))}</span>`
-  const t = meta.tokens ? Object.entries(meta.tokens).filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`).join(' · ') : ''
-  const details = `${meta.engine} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + t : ''}`
-  return `<div class="foot" dir="ltr">${badge}${esc(meta.isCancelled ? str('footCancelled', { details }) : details)}</div>`
+  const engine = `<bdi dir="ltr">${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s</bdi>`
+  const tokens = Object.entries(meta.tokens ?? {}).filter(([, n]) => n != null)
+    .map(([kind, n]) => esc(str('tokens_' + kind, { n })))
+  const details = [engine, ...tokens].join(' · ')
+  return `<div class="foot">${badge}${meta.isCancelled ? str('footCancelled', { details }) : details}</div>`
 }
 
 // ---- the timeline: mirror rows and Ask items in one order (the server's `seq`)
@@ -556,19 +598,19 @@ const retry = b => (isTranslated(b) || b.error) && !b.isTranslating ? button('da
 const translating = b => b.isTranslating ? `<span class="working">${str('translating')}</span>` : ''
 function failed(item) {
   if (!item.error) return ''
-  let message = esc(Object.hasOwn(STR, item.error) ? str(item.error) : item.error)
-  if (item.error === 'claudeBudgetDenied') {
+  let message = esc(item.error.key ? str(item.error.key, item.error.values) : item.error)
+  if (item.error.key === 'claudeBudgetDenied') {
     const setting = item.kind === 'answer' ? 'askEngine' : 'smartEngine'
     const alternate = engines.find(e => e.isConfigured && !e.usesClaudeQuota && (!e.isAskOnly || setting === 'askEngine'))
     message = esc(str('budgetDenied'))
     if (engines.find(e => e.id === settings[setting])?.usesClaudeQuota) {
       const action = alternate
-        ? button('data-' + (setting === 'askEngine' ? 'switch-ask' : 'switch-smart'), alternate.id, str('switchTo', { engine: alternate.label }))
+        ? `<button type="button" data-switch-${setting === 'askEngine' ? 'ask' : 'smart'}="${esc(alternate.id)}">${str('switchTo', { engine: `<bdi dir="ltr">${esc(alternate.label)}</bdi>` })}</button>`
         : button('data-setup', '', str('setupEngine'))
       message = str('budgetDeniedAction', { denied: message, action })
     }
   }
-  return `<div class="error" dir="ltr">${str('errorLine', { message })}</div>`
+  return `<div class="error">${str('errorLine', { message })}</div>`
 }
 
 // Every mirror message has Copy; a translated one ({ html, lang, dir }) also has Show Original, which needs no call.
@@ -578,9 +620,9 @@ function message(id, englishHtml, translated, extra = '') {
     : `<button type="button" data-original="${esc(id)}" aria-pressed="${!isShown}">${isShown ? str('showOriginal') : str('showTranslation')}</button>`
   const body = isShown ? `<div class="body" dir="${dirOf(translated)}"${langAttr(translated)}>${translated.html}</div>`
     : `<div class="body" dir="ltr" lang="en">${englishHtml}</div>`
-  return `${body}<div class="actions" dir="ltr">${toggle}<button type="button" data-copy>${str('copy')}</button>${extra}</div>`
+  return `${body}<div class="actions">${toggle}<button type="button" data-copy>${str('copy')}</button>${extra}</div>`
 }
-const who = label => `<div class="who" dir="ltr">${esc(str('mirrorWho', { label }))}</div>`
+const who = label => `<div class="who">${esc(str('mirrorWho', { label }))}</div>`
 
 // The blocks a turn's Translate would send: translatable, untranslated and not already on their way.
 const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind) && x.translation === undefined && !x.isTranslating)
@@ -600,25 +642,26 @@ function cardHtml(b, isAnswered) {
   }).join('')
   const state = isAnswered ? `<span class="tag answered">${str('answered')}</span>` : `<span class="tag waiting">${str('waiting')}</span>`
   const translated = isTranslated(b) ? { html: draw(b.translation), lang: b.lang, dir: b.dir } : undefined
-  return `<header class="who" dir="ltr"><span>${esc(str('mirrorWho', { label: 'AskUserQuestion' }))}</span> ${state}</header>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
+  return `<header class="who"><span>${esc(str('mirrorWho', { label: 'AskUserQuestion' }))}</span> ${state}</header>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
 }
 function toolsHtml(group) {
   const last = group.steps.at(-1).text
   const n = group.steps.length
-  return `<details class="tools" dir="ltr" data-group="${esc(group.id)}"${view.open.has(group.id) ? ' open' : ''}><summary>${esc(str(n > 1 ? 'toolSteps' : 'toolStep', { n, last }))}</summary>
-    <ul>${group.steps.map(s => `<li><code>${esc(s.text)}</code>${s.isError ? ` <span class="warn">${str('error')}</span>` : ''}</li>`).join('')}</ul></details>`
+  return `<details class="tools" data-group="${esc(group.id)}"${view.open.has(group.id) ? ' open' : ''}><summary>${str(n > 1 ? 'toolSteps' : 'toolStep', { n, last: `<bdi dir="ltr">${esc(last)}</bdi>` })}</summary>
+    <ul>${group.steps.map(s => `<li><code dir="ltr">${esc(s.text)}</code>${s.isError ? ` <span class="warn">${str('error')}</span>` : ''}</li>`).join('')}</ul></details>`
 }
-// Direction and language go on the content only; labels, errors and footers stay LTR.
+// User and engine content keeps its original language as the window changes.
 const askHtml = m => {
   if (m.kind === 'divider') return `<div class="tag">${m.text === 'new thread' ? str('newChat') : str('divider')}</div>`
+  if (m.notice) return `<div class="tag">${str('notice')}</div><div class="body">${esc(str(m.notice.key, m.notice.values))}</div>`
   if (m.queued) return `<div class="tag">${str('answerQueued')}</div>`
   // Until the first text arrives, a running answer says it is thinking.
   const body = !m.done && !m.text
-    ? `<div class="body" dir="ltr"><span class="thinking">${str('thinking')}</span></div>`
+    ? `<div class="body"><span class="thinking">${str('thinking')}</span></div>`
     : `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
-  const files = m.files?.map(path => `<div dir="ltr"><code>${esc(path)}</code></div>`).join('') ?? ''
-  const activity = m.activity ? `<div dir="ltr">${str('activity', { activity: `<code>${esc(m.activity)}</code>` })}</div>` : ''
-  const saved = m.files && m.done ? `<div class="foot" dir="ltr">${str('savedTurn')}</div>` : ''
+  const files = m.files?.map(path => `<div dir="ltr"><code dir="ltr">${esc(path)}</code></div>`).join('') ?? ''
+  const activity = m.activity ? `<div>${str('activity', { activity: `<code dir="ltr">${esc(m.activity)}</code>` })}</div>` : ''
+  const saved = m.files && m.done ? `<div class="foot">${str('savedTurn')}</div>` : ''
   return `<div class="tag">${m.files ? str('investigate') : str(m.kind)}</div>${files}${activity}${body}${saved}${failed(m)}${m.done ? foot(m.meta) : ''}`
 }
 // A language the server doesn't know: the input follows what was last written in it.
@@ -690,9 +733,13 @@ function paint() {
       const cancel = el.querySelector('.cancel')
       el.innerHTML = html
       drawn.set(id, html)
-      if (r.cancel) el.append(cancel ?? Object.assign(document.createElement('button'), { className: 'cancel', textContent: str('cancel') }))
+      if (r.cancel) el.append(cancel ?? Object.assign(document.createElement('button'), { className: 'cancel' }))
     }
-    if (r.cancel) el.querySelector('.cancel').dataset.cancel = r.cancel
+    if (r.cancel) {
+      const cancel = el.querySelector('.cancel')
+      cancel.dataset.cancel = r.cancel
+      cancel.textContent = str('cancel')
+    }
     const at = prev ? prev.nextSibling : log.firstChild
     if (at !== el) log.insertBefore(el, at)
     prev = el
@@ -781,7 +828,7 @@ function showPreferences(s) {
   $('auto').disabled = displayedRoute?.kind === 'checking'
   const paid = displayedRoute?.kind === 'paid'
   $('auto-label').textContent = paid ? str('autoPaid') : str('auto')
-  banner(s.mirrorNotice)
+  banner(s.mirrorNotice && str(s.mirrorNotice.key, s.mirrorNotice.values))
   target = s.target
   const isNewLanguage = settings.language !== shownLanguage
   if (isNewLanguage) {
@@ -801,13 +848,23 @@ function showPreferences(s) {
 // Explain simply always uses Smart. Otherwise Fast is offered once the on-device
 // translator is ready for the target, and its reason and fix show while it isn't.
 let fast = { state: 'checking' }
+function fastNotice(notice) {
+  if (!notice) return ''
+  const values = { ...notice.values }
+  if (values.from && values.to) {
+    const names = new Intl.DisplayNames([document.documentElement.lang], { type: 'language' })
+    values.from = names.of(values.from)
+    values.to = names.of(values.to)
+  }
+  return str(notice.key, values)
+}
 function showStyle() {
   $('style').value = settings.style
   const isSimply = settings.style === 'explain-simply'
   const isReady = fast.state === 'ready' && fast.target === target.code
   const isFast = settings.mirrorMode === 'fast' && !isSimply && (isReady || fast.state === 'checking')
   $('fast').disabled = isSimply || !isReady
-  $('fast').title = isSimply ? str('requiresSmart') : isReady ? '' : fast.state === 'disabled' && fast.target === target.code ? `${fast.reason} ${fast.fix}` : str('checkingFast')
+  $('fast').title = isSimply ? str('requiresSmart') : isReady ? '' : fast.state === 'disabled' && fast.target === target.code ? fastNotice(fast.notice) : str('checkingFast')
   $('fast').setAttribute('aria-pressed', isFast)
   $('smart').setAttribute('aria-pressed', !isFast)
   $('smart').disabled = !isFast
@@ -823,7 +880,7 @@ function openProfileEditor() {
   if (!profileEditor.open) profileEditor.showModal()
 }
 $('close-profile').onclick = () => profileEditor.close()
-const options = pairs => pairs.map(([value, text]) => `<option value="${esc(value)}">${esc(text)}</option>`).join('')
+const options = pairs => pairs.map(([value, text]) => `<option dir="${value ? 'ltr' : document.documentElement.dir}" value="${esc(value)}">${esc(text)}</option>`).join('')
 function fillProfiles() {
   const selected = $('profile-choice').value
   $('profile-choice').innerHTML = options([['', str('newProfile')], ...engines.filter(e => e.revision).map(e => [e.id, e.label])])
@@ -834,10 +891,10 @@ function showEndpoint() {
   const preset = Object.keys(presets).find(id => presets[id] === url) || ''
   $('profile-preset').value = preset
   $('gemini-warning').hidden = preset !== 'gemini'
-  $('key-state').textContent = editing?.hasKey && editing.baseUrl === url ? str('storedKey') : ''
+  setLabel('key-state', editing?.hasKey && editing.baseUrl === url ? 'storedKey' : '')
   $('model-options').replaceChildren()
   $('profile-key').value = ''
-  $('profile-status').textContent = ''
+  setLabel('profile-status', '')
 }
 function selectProfile() {
   editing = engines.find(e => e.revision && e.id === $('profile-choice').value)
@@ -860,8 +917,8 @@ $('list-models').onclick = async () => {
     const ids = await res.json()
     if (request.baseUrl !== draft().baseUrl || request.id !== editing?.id) return
     $('model-options').innerHTML = options(ids.map(id => [id, id]))
-    $('profile-status').textContent = ids.length ? str('modelsReady') : str('modelFallback')
-  } catch { $('profile-status').textContent = str('modelFallback') }
+    setLabel('profile-status', ids.length ? 'modelsReady' : 'modelFallback')
+  } catch { setLabel('profile-status', 'modelFallback') }
 }
 $('profile-form').onsubmit = async event => {
   event.preventDefault()
@@ -869,11 +926,11 @@ $('profile-form').onsubmit = async event => {
   body.id ??= crypto.randomUUID()
   try {
     const res = await post('/profiles', body)
-    if (!res.ok) { $('profile-status').textContent = res.status === 409 ? str('staleProfile') : str('failedSave'); return }
+    if (!res.ok) { setLabel('profile-status', res.status === 409 ? 'staleProfile' : 'failedSave'); return }
     $('profile-choice').value = ''
     selectProfile()
-    $('profile-status').textContent = str('saved')
-  } catch { $('profile-status').textContent = str('failedSave') }
+    setLabel('profile-status', 'saved')
+  } catch { setLabel('profile-status', 'failedSave') }
 }
 function fillEngines() {
   for (const [sel, key] of [[$('ask-engine'), 'askEngine'], [$('smart-engine'), 'smartEngine']]) {
@@ -883,8 +940,8 @@ function fillEngines() {
       ;(groups[e.usesClaudeQuota ? str('claudeGroup') : e.isAskOnly ? str('cliGroup') : str('apiGroup')] ??= []).push(e)
     }
     sel.innerHTML = Object.entries(groups).map(([g, es]) =>
-      `<optgroup label="${esc(g)}">${es.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
-      + `<option data-add-engine>${str('addEngine')}</option>`
+      `<optgroup dir="${document.documentElement.dir}" label="${esc(g)}">${es.map(e => `<option dir="ltr" value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
+      + `<option dir="${document.documentElement.dir}" data-add-engine>${str('addEngine')}</option>`
     sel.value = settings[key]
   }
   showScope()
@@ -985,18 +1042,21 @@ function newThread(tabId) {
 const dismissDialog = $('dismiss-dialog')
 const counted = (n, one, many) => str(n === 1 ? one : many, { n })
 const listOf = items => new Intl.ListFormat(document.documentElement.lang || 'en', { type: 'unit', style: 'long' }).format(items)
-function dismissTab(tabId) {
-  const m = models.get(tabId)
-  if (!m || isStopped) return
-  const send = () => post('/dismiss', {}, tabId).catch(() => banner(str('down')))
-  if (isReadOnly(tabId)) { send(); return }
+function labelDismissal(m) {
   const asks = [...m.view.chat.values()].filter(x => x.kind === 'answer' && !x.done).length
   const translations = [...m.view.blocks.values()].filter(b => b.isTranslating).length
   const pending = [asks && counted(asks, 'ask1', 'asks'), translations && counted(translations, 'translation1', 'translations')].filter(Boolean)
   const e = m.entry
   $('dismiss-title').textContent = str('dismissTitle', { tab: `${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}` })
-  $('dismiss-loss').textContent = str('dismissLoss')
   $('dismiss-pending').textContent = pending.length ? str('pendingWork', { items: listOf(pending) }) : str('noPendingWork')
+}
+function dismissTab(tabId) {
+  const m = models.get(tabId)
+  if (!m || isStopped) return
+  const send = () => post('/dismiss', {}, tabId).catch(() => banner(str('down')))
+  if (isReadOnly(tabId)) { send(); return }
+  dismissDialog.dataset.tab = tabId
+  labelDismissal(m)
   $('confirm-dismiss').onclick = () => {
     dismissDialog.close()
     if (!isStopped) send()
@@ -1018,6 +1078,10 @@ async function engineAction(path, setting, body) {
 }
 const ask = (q, isEnglish) => q.trim() && engineAction('/ask', 'askEngine', { question: q.trim(), scope, isEnglish })
 const investigateDialog = $('investigate-dialog')
+function labelEstimate() {
+  const count = Number(investigateDialog.dataset.estimate).toLocaleString(document.documentElement.lang)
+  $('investigate-estimate').textContent = str('estimate', { count })
+}
 // A question finishes in the tab it was asked in; a draft is cleared there only if it is still the question.
 function clearDraft(origin, question, sameAs = text => text === question) {
   if (origin === shown) {
@@ -1035,7 +1099,8 @@ $('investigate').onclick = async () => {
     const response = await post('/investigate', { question }, origin)
     if (!response.ok) { banner(response.status === 409 ? str('staleInvestigate') : str('down')); return }
     const { estimate, confirmation } = await response.json()
-    $('investigate-estimate').textContent = str('estimate', { count: estimate.toLocaleString() })
+    investigateDialog.dataset.estimate = estimate
+    labelEstimate()
     $('confirm-investigate').onclick = async () => {
       investigateDialog.close()
       try {
@@ -1063,7 +1128,7 @@ $('log').addEventListener('click', e => {
   const b = e.target.closest('[data-cancel]')
   if (b) { b.disabled = true; post('/cancel', { id: b.dataset.cancel }) }
 })
-document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(str(b.dataset.chip), true) })
+document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(str(b.dataset.chip), !currentPack) })
 
 // ---- status
 let isStopped = false // the daemon said it stopped (its final `shutdown` event): every tab is read-only
@@ -1094,7 +1159,28 @@ function showUsage(usage) {
   const warning = usage?.estimatedBudgetTokens >= 1_600_000 ? str('budgetWarning') : ''
   if ($('budget').textContent !== warning) $('budget').textContent = warning
 }
+// Settings can be resent for the same language, including a revised or partial pack.
+function applyPack(pack) {
+  const signature = JSON.stringify(pack ?? null)
+  if (signature === packSignature) return false
+  packSignature = signature
+  currentPack = pack
+  table = { ...STR, ...pack?.strings }
+  document.documentElement.lang = pack?.lang ?? 'en'
+  document.documentElement.dir = pack?.dir ?? 'ltr'
+  labelStatic()
+  if (investigateDialog.open) labelEstimate()
+  const subject = models.get(dismissDialog.dataset.tab)
+  if (dismissDialog.open && subject) labelDismissal(subject)
+  renderNav()
+  showTitle()
+  return true
+}
 function showSnapshot(s) {
+  applyPack(s.pack)
+  showControls(s)
+}
+function showControls(s) {
   showUsage(s.usage)
   languages = s.languages
   shownLanguage = undefined
@@ -1105,7 +1191,9 @@ function showSnapshot(s) {
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
   engines = s.engines
   presets = s.presets ?? {}
+  const preset = $('profile-preset').value
   $('profile-preset').innerHTML = options([['', str('custom')], ...Object.keys(presets).map(id => [id, id])])
+  $('profile-preset').value = preset
   fillProfiles()
   fillEngines()
 }
@@ -1125,7 +1213,7 @@ function relabel() {
   paint()
   log.scrollTop = top
 }
-document.defaultView.sidechatStrings = { table: STR, relabel }
+document.defaultView.sidechatStrings = { get table() { return table }, relabel }
 
 // ---- spaces and session tabs
 // Every joined tab's state is kept, shown or not, so switching back finds it
@@ -1139,7 +1227,7 @@ const picked = new Map() // space key -> the tab last selected in it
 let shown // the tab whose state the window shows
 const spaceKey = e => e.space?.id ?? `tab:${e.tab}` // a tab whose folder is not looked up yet stands alone
 const spaceName = e => e.space?.label ?? e.title
-const tabName = e => e.label ?? e.title
+const tabName = e => e.labelMessage ? str(e.labelMessage.key, e.labelMessage.values) : e.label ?? e.title
 const spaceKeys = list => [...new Set(list.map(spaceKey))]
 const inSpace = (list, key) => list.filter(e => spaceKey(e) === key)
 // The item after `id` in `before` that is still in `now`, else the one before it.
@@ -1152,7 +1240,7 @@ function nearest(before, now, id) {
 function showTitle() {
   const m = models.get(tab)
   const e = m?.entry
-  setTitle(e?.space && e.label ? `sidechat · ${e.space.label} · ${e.label}` : m?.snap?.title ?? e?.title ?? 'sidechat')
+  setTitle(e?.space && e.label ? `sidechat · ${e.space.label} · ${tabName(e)}` : m?.snap?.title ?? e?.title ?? 'sidechat')
 }
 
 // What a tab that is not live says: in its item (`label`) and above its timeline (`note`).
@@ -1179,12 +1267,12 @@ function renderNav(focus) {
     const note = stateText(e.state)?.label ?? ''
     const name = `${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}`
     return `<div class="entry"><button type="button" data-tab="${esc(e.tab)}" data-key="t:${esc(e.tab)}" data-state="${esc(e.state ?? 'live')}"${isSelected ? ' aria-current="true"' : ''} aria-keyshortcuts="Shift+F10 ContextMenu" tabindex="${isSelected ? 0 : -1}">`
-      + `<span class="dot" aria-hidden="true"></span><span class="name">${esc(tabName(e))}</span>${note ? ` <span class="state">(${note})</span>` : ''}<span class="marks"></span></button>`
+      + `<span class="dot" aria-hidden="true"></span><span class="name" dir="${e.labelMessage ? document.documentElement.dir : 'ltr'}">${esc(tabName(e))}</span>${note ? ` <span class="state">(${note})</span>` : ''}<span class="marks"></span></button>`
       + `<button type="button" class="more" data-more="${esc(e.tab)}" data-key="m:${esc(e.tab)}" aria-haspopup="menu" aria-controls="row-menu" aria-expanded="${menuFor === e.tab}" aria-label="${esc(str('moreActions', { name }))}" tabindex="-1">${DOTS}</button></div>`
   }
   list.innerHTML = spaceKeys(order).map(key => {
     const tabs = inSpace(order, key)
-    return `<div><h2><button type="button" data-space="${esc(key)}" data-key="s:${esc(key)}" tabindex="-1"><span class="name">${esc(spaceName(tabs[0]))}</span><span class="marks"></span></button></h2>${tabs.map(row).join('')}</div>`
+    return `<div><h2><button type="button" data-space="${esc(key)}" data-key="s:${esc(key)}" tabindex="-1"><span class="name" dir="ltr">${esc(spaceName(tabs[0]))}</span><span class="marks"></span></button></h2>${tabs.map(row).join('')}</div>`
   }).join('')
   const state = models.get(tab)?.entry.state
   $('tab-state').textContent = stateText(state)?.note ?? ''
@@ -1513,7 +1601,12 @@ function connect() {
     fillEngines()
     paint()
   })
-  on('settings', merge, s => {
+  on('settings', merge, (s, m) => {
+    if (applyPack(s.pack)) {
+      showControls(m.snap)
+      paint()
+      return
+    }
     showPreferences(s)
     $('ask-engine').value = settings.askEngine
     $('smart-engine').value = settings.smartEngine
