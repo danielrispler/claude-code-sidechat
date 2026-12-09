@@ -412,11 +412,11 @@ const post = (path, body, to = tab) => fetch(path === '/profiles' || path === '/
 
 // ---- every string the window shows (SPEC: Window; English only in v1)
 const STR = {
-  sessions: 'Sessions', moreActions: 'More actions', sessionActions: 'Session actions', unread: 'new', oneQuestion: 'question', manyQuestions: 'questions',
-  reconnecting: 'Reconnecting', ended: 'Ended', dismiss: 'Dismiss tab', keepTab: 'Keep tab', dismissTitle: 'Dismiss',
+  sessions: 'Sessions', moreActions: 'More actions: {name}', sessionActions: 'Session actions', unread: 'new', question1: '{n} question', questions: '{n} questions',
+  reconnecting: 'Reconnecting', ended: 'Ended', dismiss: 'Dismiss tab', keepTab: 'Keep tab', dismissTitle: 'Dismiss {tab}?',
   dismissLoss: 'Its Sidechat history (the Mirror and the Ask thread) is discarded. Claude Code itself is not stopped: its terminal keeps running, and /sidechat there joins it again.',
-  pendingWork: 'Pending work is cancelled:', noPendingWork: 'It has no pending work.',
-  ask1: 'Ask', asks: 'Asks', translation1: 'translation', translations: 'translations',
+  pendingWork: 'Pending work is cancelled: {items}.', noPendingWork: 'It has no pending work.',
+  ask1: '{n} Ask', asks: '{n} Asks', translation1: '{n} translation', translations: '{n} translations',
   reconnectingNote: 'Reconnecting to its terminal… Automatic work is paused.',
   endedNote: 'This session ended. Its timeline stays readable until you dismiss it.',
   profiles: 'Engine profiles', profile: 'Profile', newProfile: 'New profile', preset: 'Preset', custom: 'Custom', close: 'Close',
@@ -432,11 +432,11 @@ const STR = {
   scope: 'Context scope', scopeLast: 'Latest turn', scopeFull: 'Whole session',
   scopeLastTitle: "The latest turn and the session's first request", scopeFullTitle: 'The full session transcript',
   investigate: 'Investigate in repo', investigateAction: 'Investigate', decline: 'Don’t run', runAnyway: 'Run anyway',
-  estimate: 'This fork cannot reuse the session cache. Approximate Claude input tokens:',
+  estimate: 'This fork cannot reuse the session cache. Approximate Claude input tokens: {count}',
   investigateTimeout: 'Investigate timed out.', investigateStream: 'Claude returned an invalid event.',
   investigateStepLimit: 'Investigate reached its tool-step limit.', investigateNoAnswer: 'Investigate ended without an answer.',
   investigateExecutable: 'Claude Code could not be found outside the session directory.',
-  activity: 'Checking', staleInvestigate: 'This tab\'s session or folder changed, or the estimate is no longer current. Request a fresh estimate.',
+  activity: 'Checking: {activity}', staleInvestigate: 'This tab\'s session or folder changed, or the estimate is no longer current. Request a fresh estimate.',
   savedTurn: 'Based on the session up to its last saved turn.',
   askEngine: 'Ask engine', smartEngine: 'Smart engine', addEngine: 'Add engine…', auto: 'Auto-mirror', newChat: 'New thread',
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
@@ -445,12 +445,12 @@ const STR = {
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
   user: 'You', answer: 'Answer', thinking: 'Thinking…', queued: 'Queued', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
   budgetDenied: 'Claude declined this call because its budget was reached.',
-  switchTo: 'Switch to', setupEngine: 'Set up an engine',
+  switchTo: 'Switch to {engine}', setupEngine: 'Set up an engine',
   budgetWarning: 'Claude usage has reached 80% of the estimated 2M-token budget for this session.',
   engineChanged: 'The engine changed. Check the selected engine and try again.',
-  error: 'Error', claudeTokens: 'Claude tokens', cancel: 'Cancel', cancelled: 'Cancelled',
-  mirrorTag: 'MIRROR', youToClaude: 'You → Claude', claude: 'Claude', toolStep: 'tool step', toolSteps: 'tool steps',
-  answered: 'answered in terminal', waiting: 'waiting: answer in the terminal',
+  error: 'Error', errorLine: 'Error: {message}', budgetDeniedAction: '{denied} {action}', claudeTokens: 'Claude tokens: {n}', footCancelled: 'Cancelled · {details}', cancel: 'Cancel', cancelled: 'Cancelled',
+  mirrorWho: 'MIRROR · {label}', youToClaude: 'You → Claude', claude: 'Claude', toolStep: '{n} tool step · {last}', toolSteps: '{n} tool steps · {last}', answerQueued: 'Answer · Queued',
+  answered: '✓ answered in terminal', waiting: 'waiting: answer in the terminal',
   translate: 'Translate', translating: 'Translating…', retry: 'Retry', retryWithSmart: 'Retry with Smart',
   showOriginal: 'Show Original', showTranslation: 'Show Translation', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed',
   explainChip: 'Explain simply what happened in the latest turn.',
@@ -461,10 +461,15 @@ const STR = {
   lost: 'Lost the connection to Sidechat; trying again. What is shown stays readable.',
   stopped: 'Sidechat stopped: every session ended. What is shown stays readable until you close or reload this window.',
 }
-for (const el of document.querySelectorAll('[data-str]')) el.textContent = STR[el.dataset.str]
-for (const el of document.querySelectorAll('[data-str-title]')) el.title = STR[el.dataset.strTitle]
-for (const el of document.querySelectorAll('[data-str-label]')) el.setAttribute('aria-label', STR[el.dataset.strLabel])
-for (const el of document.querySelectorAll('[data-str-placeholder]')) el.setAttribute('placeholder', STR[el.dataset.strPlaceholder])
+// The one lookup: `{name}` placeholders take the values given; a missing key shows itself.
+const str = (key, values = {}) => (STR[key] ?? key).replace(/\{(\w+)\}/g, (whole, name) => (name in values ? values[name] : whole))
+function labelStatic() {
+  for (const el of document.querySelectorAll('[data-str]')) el.textContent = str(el.dataset.str)
+  for (const el of document.querySelectorAll('[data-str-title]')) el.title = str(el.dataset.strTitle)
+  for (const el of document.querySelectorAll('[data-str-label]')) el.setAttribute('aria-label', str(el.dataset.strLabel))
+  for (const el of document.querySelectorAll('[data-str-placeholder]')) el.setAttribute('placeholder', str(el.dataset.strPlaceholder))
+}
+labelStatic()
 
 // ---- tiny markdown: fences, inline code, bold, italics, links, headings, lists
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
@@ -522,9 +527,10 @@ function md(src) {
 function foot(meta) {
   if (!meta) return ''
   const free = meta.claudeQuota === 0
-  const badge = `<span class="badge ${free ? 'zero' : 'cost'}">${STR.claudeTokens}: ${meta.claudeQuota ?? '?'}</span>`
+  const badge = `<span class="badge ${free ? 'zero' : 'cost'}">${esc(str('claudeTokens', { n: meta.claudeQuota ?? '?' }))}</span>`
   const t = meta.tokens ? Object.entries(meta.tokens).filter(([, v]) => v != null).map(([k, v]) => `${k} ${v}`).join(' · ') : ''
-  return `<div class="foot" dir="ltr">${badge}${meta.isCancelled ? `${STR.cancelled} · ` : ''}${esc(meta.engine)} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + esc(t) : ''}</div>`
+  const details = `${meta.engine} · ${(meta.latencyMs / 1000).toFixed(1)}s${t ? ' · ' + t : ''}`
+  return `<div class="foot" dir="ltr">${badge}${esc(meta.isCancelled ? str('footCancelled', { details }) : details)}</div>`
 }
 
 // ---- the timeline: mirror rows and Ask items in one order (the server's `seq`)
@@ -546,46 +552,47 @@ const button = (attr, value, label) => `<button type="button" ${attr}="${esc(val
 const isTranslated = b => b.translation !== undefined && b.via !== 'pass-through'
 // Fast output gets a Smart retry; Smart output a plain one. Both spend only when clicked.
 // A Fast block that failed (a lost mask) stays English, and offers Smart too.
-const retry = b => (isTranslated(b) || b.error) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? STR.retryWithSmart : STR.retry) : ''
-const translating = b => b.isTranslating ? `<span class="working">${STR.translating}</span>` : ''
+const retry = b => (isTranslated(b) || b.error) && !b.isTranslating ? button('data-retry', b.key, b.via === 'fast' ? str('retryWithSmart') : str('retry')) : ''
+const translating = b => b.isTranslating ? `<span class="working">${str('translating')}</span>` : ''
 function failed(item) {
   if (!item.error) return ''
-  let message = esc(Object.hasOwn(STR, item.error) ? STR[item.error] : item.error)
+  let message = esc(Object.hasOwn(STR, item.error) ? str(item.error) : item.error)
   if (item.error === 'claudeBudgetDenied') {
     const setting = item.kind === 'answer' ? 'askEngine' : 'smartEngine'
     const alternate = engines.find(e => e.isConfigured && !e.usesClaudeQuota && (!e.isAskOnly || setting === 'askEngine'))
-    message = STR.budgetDenied
+    message = esc(str('budgetDenied'))
     if (engines.find(e => e.id === settings[setting])?.usesClaudeQuota) {
-      message += ' ' + (alternate
-        ? button('data-' + (setting === 'askEngine' ? 'switch-ask' : 'switch-smart'), alternate.id, STR.switchTo + ' ' + alternate.label)
-        : button('data-setup', '', STR.setupEngine))
+      const action = alternate
+        ? button('data-' + (setting === 'askEngine' ? 'switch-ask' : 'switch-smart'), alternate.id, str('switchTo', { engine: alternate.label }))
+        : button('data-setup', '', str('setupEngine'))
+      message = str('budgetDeniedAction', { denied: message, action })
     }
   }
-  return `<div class="error" dir="ltr">${STR.error}: ${message}</div>`
+  return `<div class="error" dir="ltr">${str('errorLine', { message })}</div>`
 }
 
 // Every mirror message has Copy; a translated one ({ html, lang, dir }) also has Show Original, which needs no call.
 function message(id, englishHtml, translated, extra = '') {
   const isShown = translated !== undefined && !view.original.has(id)
   const toggle = translated === undefined ? ''
-    : `<button type="button" data-original="${esc(id)}" aria-pressed="${!isShown}">${isShown ? STR.showOriginal : STR.showTranslation}</button>`
+    : `<button type="button" data-original="${esc(id)}" aria-pressed="${!isShown}">${isShown ? str('showOriginal') : str('showTranslation')}</button>`
   const body = isShown ? `<div class="body" dir="${dirOf(translated)}"${langAttr(translated)}>${translated.html}</div>`
     : `<div class="body" dir="ltr" lang="en">${englishHtml}</div>`
-  return `${body}<div class="actions" dir="ltr">${toggle}<button type="button" data-copy>${STR.copy}</button>${extra}</div>`
+  return `${body}<div class="actions" dir="ltr">${toggle}<button type="button" data-copy>${str('copy')}</button>${extra}</div>`
 }
-const who = label => `<div class="who" dir="ltr">${STR.mirrorTag} · ${label}</div>`
+const who = label => `<div class="who" dir="ltr">${esc(str('mirrorWho', { label }))}</div>`
 
 // The blocks a turn's Translate would send: translatable, untranslated for the
 // target language (one in an old language keeps showing until replaced) and not already on their way.
 const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind)
   && (x.translation === undefined || x.translationLanguage !== settings.language) && !x.isTranslating)
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
-const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, STR.translate) : '')
+const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, str('translate')) : '')
 const actions = b => (isReadOnly(tab) ? '' : retry(b) + turnAction(b)) + translating(b)
 const textOf = b => (isTranslated(b) ? { html: md(b.translation), lang: b.lang, dir: b.dir } : undefined)
 
-const promptHtml = b => `${who(STR.youToClaude)}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}`
-const replyHtml = b => `${who(STR.claude)}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}${isTranslated(b) && !b.isTranslating ? foot(b.meta) : ''}`
+const promptHtml = b => `${who(str('youToClaude'))}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}`
+const replyHtml = b => `${who(str('claude'))}${message(b.key, md(b.text), textOf(b), actions(b))}${failed(b)}${isTranslated(b) && !b.isTranslating ? foot(b.meta) : ''}`
 // Read-only: you answer in the terminal. The prose follows the translation; option labels stay English.
 function cardHtml(b, isAnswered) {
   const draw = tr => b.questions.map((q, i) => {
@@ -593,28 +600,28 @@ function cardHtml(b, isAnswered) {
     return `${q.header ? `<p class="small">${inline(t?.header ?? q.header)}</p>` : ''}<p><strong>${inline(t?.question ?? q.question)}</strong></p>
       <ul>${q.options.map((o, j) => `<li><strong dir="ltr" lang="en">${esc(o.label)}</strong>${o.description ? `<p>${inline(t?.options[j] ?? o.description)}</p>` : ''}</li>`).join('')}</ul>`
   }).join('')
-  const state = isAnswered ? `<span class="tag answered">✓ ${STR.answered}</span>` : `<span class="tag waiting">${STR.waiting}</span>`
+  const state = isAnswered ? `<span class="tag answered">${str('answered')}</span>` : `<span class="tag waiting">${str('waiting')}</span>`
   const translated = isTranslated(b) ? { html: draw(b.translation), lang: b.lang, dir: b.dir } : undefined
-  return `<header class="who" dir="ltr"><span>${STR.mirrorTag} · AskUserQuestion</span> ${state}</header>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
+  return `<header class="who" dir="ltr"><span>${esc(str('mirrorWho', { label: 'AskUserQuestion' }))}</span> ${state}</header>${message(b.key, draw(undefined), translated, actions(b))}${failed(b)}`
 }
 function toolsHtml(group) {
   const last = group.steps.at(-1).text
   const n = group.steps.length
-  return `<details class="tools" dir="ltr" data-group="${esc(group.id)}"${view.open.has(group.id) ? ' open' : ''}><summary>${n} ${n > 1 ? STR.toolSteps : STR.toolStep} · ${esc(last)}</summary>
-    <ul>${group.steps.map(s => `<li><code>${esc(s.text)}</code>${s.isError ? ` <span class="warn">${STR.error}</span>` : ''}</li>`).join('')}</ul></details>`
+  return `<details class="tools" dir="ltr" data-group="${esc(group.id)}"${view.open.has(group.id) ? ' open' : ''}><summary>${esc(str(n > 1 ? 'toolSteps' : 'toolStep', { n, last }))}</summary>
+    <ul>${group.steps.map(s => `<li><code>${esc(s.text)}</code>${s.isError ? ` <span class="warn">${str('error')}</span>` : ''}</li>`).join('')}</ul></details>`
 }
 // Direction and language go on the content only; labels, errors and footers stay LTR.
 const askHtml = m => {
-  if (m.kind === 'divider') return `<div class="tag">${m.text === 'new thread' ? STR.newChat : STR.divider}</div>`
-  if (m.queued) return `<div class="tag">${STR.answer} · ${STR.queued}</div>`
+  if (m.kind === 'divider') return `<div class="tag">${m.text === 'new thread' ? str('newChat') : str('divider')}</div>`
+  if (m.queued) return `<div class="tag">${str('answerQueued')}</div>`
   // Until the first text arrives, a running answer says it is thinking.
   const body = !m.done && !m.text
-    ? `<div class="body" dir="ltr"><span class="thinking">${STR.thinking}</span></div>`
+    ? `<div class="body" dir="ltr"><span class="thinking">${str('thinking')}</span></div>`
     : `<div class="body${m.done ? '' : ' typing'}" dir="${dirOf(m)}"${langAttr(m)}>${md(m.text)}</div>`
   const files = m.files?.map(path => `<div dir="ltr"><code>${esc(path)}</code></div>`).join('') ?? ''
-  const activity = m.activity ? `<div dir="ltr">${STR.activity}: <code>${esc(m.activity)}</code></div>` : ''
-  const saved = m.files && m.done ? `<div class="foot" dir="ltr">${STR.savedTurn}</div>` : ''
-  return `<div class="tag">${m.files ? STR.investigate : STR[m.kind]}</div>${files}${activity}${body}${saved}${failed(m)}${m.done ? foot(m.meta) : ''}`
+  const activity = m.activity ? `<div dir="ltr">${str('activity', { activity: `<code>${esc(m.activity)}</code>` })}</div>` : ''
+  const saved = m.files && m.done ? `<div class="foot" dir="ltr">${str('savedTurn')}</div>` : ''
+  return `<div class="tag">${m.files ? str('investigate') : str(m.kind)}</div>${files}${activity}${body}${saved}${failed(m)}${m.done ? foot(m.meta) : ''}`
 }
 // A language the server doesn't know: the input follows what was last written in it.
 const followDirection = (it, text) => { if (!it.lang && !it.error && text && !target.dir) setInputDirection(it.dir) }
@@ -634,7 +641,7 @@ function rows() {
   }
   view.history.forEach((h, i) => {
     if (h.kind === 'tool') step(`h${i}`, { text: oneLine(h.text) })
-    else add({ id: `h${i}`, kind: h.kind, cls: 'mirror-row old', html: () => `${who(h.kind === 'prompt' ? STR.youToClaude : STR.claude)}${message(`h${i}`, md(String(h.text)))}` })
+    else add({ id: `h${i}`, kind: h.kind, cls: 'mirror-row old', html: () => `${who(h.kind === 'prompt' ? str('youToClaude') : str('claude'))}${message(`h${i}`, md(String(h.text)))}` })
   })
   group = undefined
 
@@ -685,14 +692,14 @@ function paint() {
       const cancel = el.querySelector('.cancel')
       el.innerHTML = html
       drawn.set(id, html)
-      if (r.cancel) el.append(cancel ?? Object.assign(document.createElement('button'), { className: 'cancel', textContent: STR.cancel }))
+      if (r.cancel) el.append(cancel ?? Object.assign(document.createElement('button'), { className: 'cancel', textContent: str('cancel') }))
     }
     if (r.cancel) el.querySelector('.cancel').dataset.cancel = r.cancel
     const at = prev ? prev.nextSibling : log.firstChild
     if (at !== el) log.insertBefore(el, at)
     prev = el
   }
-  if (!list.length) log.innerHTML = `<div class="empty">${STR.empty}</div>`
+  if (!list.length) log.innerHTML = `<div class="empty">${str('empty')}</div>`
   if (atBottom) log.scrollTop = log.scrollHeight
 }
 
@@ -703,7 +710,7 @@ $('log').addEventListener('click', e => {
     openProfileEditor()
   } else if (b.dataset.switchAsk || b.dataset.switchSmart) {
     const patch = b.dataset.switchAsk ? { askEngine: b.dataset.switchAsk } : { smartEngine: b.dataset.switchSmart }
-    post('/settings', patch).then(r => { if (!r.ok) banner(STR.down) }).catch(() => banner(STR.down))
+    post('/settings', patch).then(r => { if (!r.ok) banner(str('down')) }).catch(() => banner(str('down')))
   } else if (b.dataset.translate !== undefined) {
     engineAction('/translate', 'smartEngine', { keys: untranslated(b.dataset.translate).map(x => x.key) })
   } else if (b.dataset.retry !== undefined) engineAction('/translate', 'smartEngine', { keys: [b.dataset.retry], retry: true })
@@ -712,8 +719,8 @@ $('log').addEventListener('click', e => {
     view.original.has(id) ? view.original.delete(id) : view.original.add(id)
     paint()
   } else if (b.dataset.copy !== undefined) {
-    const done = label => { b.textContent = label; setTimeout(() => { b.textContent = STR.copy }, 1500) }
-    navigator.clipboard.writeText(b.closest('[data-kind]').querySelector('.body').textContent).then(() => done(STR.copied), () => done(STR.copyFailed))
+    const done = label => { b.textContent = label; setTimeout(() => { b.textContent = str('copy') }, 1500) }
+    navigator.clipboard.writeText(b.closest('[data-kind]').querySelector('.body').textContent).then(() => done(str('copied')), () => done(str('copyFailed')))
   }
 })
 // `toggle` does not bubble, so it is caught on the way down.
@@ -769,13 +776,13 @@ let shownLanguage // so a change to another setting leaves the picker as the use
 function showPreferences(s) {
   settings = s.settings
   // A narrow top bar may cut the text short; its title keeps the whole wording.
-  $('smart').textContent = $('smart').title = s.smartUsesCredit ? STR.smartPaid : STR.smart
+  $('smart').textContent = $('smart').title = s.smartUsesCredit ? str('smartPaid') : str('smart')
   displayedSmartKey = s.smartRouteKey
   displayedRoute = s.mirrorRoute
   $('auto').checked = !!settings.autoTranslate
   $('auto').disabled = displayedRoute?.kind === 'checking'
   const paid = displayedRoute?.kind === 'paid'
-  $('auto-label').textContent = paid ? STR.autoPaid : STR.auto
+  $('auto-label').textContent = paid ? str('autoPaid') : str('auto')
   banner(s.mirrorNotice)
   target = s.target
   const isNewLanguage = settings.language !== shownLanguage
@@ -802,7 +809,7 @@ function showStyle() {
   const isReady = fast.state === 'ready' && fast.target === target.code
   const isFast = settings.mirrorMode === 'fast' && !isSimply && (isReady || fast.state === 'checking')
   $('fast').disabled = isSimply || !isReady
-  $('fast').title = isSimply ? STR.requiresSmart : isReady ? '' : fast.state === 'disabled' && fast.target === target.code ? `${fast.reason} ${fast.fix}` : STR.checkingFast
+  $('fast').title = isSimply ? str('requiresSmart') : isReady ? '' : fast.state === 'disabled' && fast.target === target.code ? `${fast.reason} ${fast.fix}` : str('checkingFast')
   $('fast').setAttribute('aria-pressed', isFast)
   $('smart').setAttribute('aria-pressed', !isFast)
   $('smart').disabled = !isFast
@@ -821,7 +828,7 @@ $('close-profile').onclick = () => profileEditor.close()
 const options = pairs => pairs.map(([value, text]) => `<option value="${esc(value)}">${esc(text)}</option>`).join('')
 function fillProfiles() {
   const selected = $('profile-choice').value
-  $('profile-choice').innerHTML = options([['', STR.newProfile], ...engines.filter(e => e.revision).map(e => [e.id, e.label])])
+  $('profile-choice').innerHTML = options([['', str('newProfile')], ...engines.filter(e => e.revision).map(e => [e.id, e.label])])
   $('profile-choice').value = selected
 }
 function showEndpoint() {
@@ -829,7 +836,7 @@ function showEndpoint() {
   const preset = Object.keys(presets).find(id => presets[id] === url) || ''
   $('profile-preset').value = preset
   $('gemini-warning').hidden = preset !== 'gemini'
-  $('key-state').textContent = editing?.hasKey && editing.baseUrl === url ? STR.storedKey : ''
+  $('key-state').textContent = editing?.hasKey && editing.baseUrl === url ? str('storedKey') : ''
   $('model-options').replaceChildren()
   $('profile-key').value = ''
   $('profile-status').textContent = ''
@@ -855,8 +862,8 @@ $('list-models').onclick = async () => {
     const ids = await res.json()
     if (request.baseUrl !== draft().baseUrl || request.id !== editing?.id) return
     $('model-options').innerHTML = options(ids.map(id => [id, id]))
-    $('profile-status').textContent = ids.length ? STR.modelsReady : STR.modelFallback
-  } catch { $('profile-status').textContent = STR.modelFallback }
+    $('profile-status').textContent = ids.length ? str('modelsReady') : str('modelFallback')
+  } catch { $('profile-status').textContent = str('modelFallback') }
 }
 $('profile-form').onsubmit = async event => {
   event.preventDefault()
@@ -864,22 +871,22 @@ $('profile-form').onsubmit = async event => {
   body.id ??= crypto.randomUUID()
   try {
     const res = await post('/profiles', body)
-    if (!res.ok) { $('profile-status').textContent = res.status === 409 ? STR.staleProfile : STR.failedSave; return }
+    if (!res.ok) { $('profile-status').textContent = res.status === 409 ? str('staleProfile') : str('failedSave'); return }
     $('profile-choice').value = ''
     selectProfile()
-    $('profile-status').textContent = STR.saved
-  } catch { $('profile-status').textContent = STR.failedSave }
+    $('profile-status').textContent = str('saved')
+  } catch { $('profile-status').textContent = str('failedSave') }
 }
 function fillEngines() {
   for (const [sel, key] of [[$('ask-engine'), 'askEngine'], [$('smart-engine'), 'smartEngine']]) {
     const groups = {}
     for (const e of engines) {
       if (key === 'smartEngine' && (e.id === 'claude-fork' || e.isAskOnly)) continue // the fork and CLI engines never mirror
-      ;(groups[e.usesClaudeQuota ? STR.claudeGroup : e.isAskOnly ? STR.cliGroup : STR.apiGroup] ??= []).push(e)
+      ;(groups[e.usesClaudeQuota ? str('claudeGroup') : e.isAskOnly ? str('cliGroup') : str('apiGroup')] ??= []).push(e)
     }
     sel.innerHTML = Object.entries(groups).map(([g, es]) =>
       `<optgroup label="${esc(g)}">${es.map(e => `<option value="${esc(e.id)}">${esc(e.label)}</option>`).join('')}</optgroup>`).join('')
-      + `<option data-add-engine>${STR.addEngine}</option>`
+      + `<option data-add-engine>${str('addEngine')}</option>`
     sel.value = settings[key]
   }
   showScope()
@@ -978,19 +985,20 @@ function newThread(tabId) {
 // confirms, having read which session it is, what history goes and what
 // pending work is cancelled. The server's next `tabs` list removes it.
 const dismissDialog = $('dismiss-dialog')
-const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`
+const counted = (n, one, many) => str(n === 1 ? one : many, { n })
+const listOf = items => new Intl.ListFormat(document.documentElement.lang || 'en', { type: 'unit', style: 'long' }).format(items)
 function dismissTab(tabId) {
   const m = models.get(tabId)
   if (!m || isStopped) return
-  const send = () => post('/dismiss', {}, tabId).catch(() => banner(STR.down))
+  const send = () => post('/dismiss', {}, tabId).catch(() => banner(str('down')))
   if (isReadOnly(tabId)) { send(); return }
   const asks = [...m.view.chat.values()].filter(x => x.kind === 'answer' && !x.done).length
   const translations = [...m.view.blocks.values()].filter(b => b.isTranslating).length
-  const pending = [asks && counted(asks, STR.ask1, STR.asks), translations && counted(translations, STR.translation1, STR.translations)].filter(Boolean)
+  const pending = [asks && counted(asks, 'ask1', 'asks'), translations && counted(translations, 'translation1', 'translations')].filter(Boolean)
   const e = m.entry
-  $('dismiss-title').textContent = `${STR.dismissTitle} ${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}?`
-  $('dismiss-loss').textContent = STR.dismissLoss
-  $('dismiss-pending').textContent = pending.length ? `${STR.pendingWork} ${pending.join(', ')}.` : STR.noPendingWork
+  $('dismiss-title').textContent = str('dismissTitle', { tab: `${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}` })
+  $('dismiss-loss').textContent = str('dismissLoss')
+  $('dismiss-pending').textContent = pending.length ? str('pendingWork', { items: listOf(pending) }) : str('noPendingWork')
   $('confirm-dismiss').onclick = () => {
     dismissDialog.close()
     if (!isStopped) send()
@@ -1006,9 +1014,9 @@ async function engineAction(path, setting, body) {
   const revision = engines.find(e => e.id === id)?.revision
   try {
     const response = await post(path, { ...body, engine: { id, revision } })
-    if (!response.ok) banner(response.status === 409 ? STR.engineChanged : STR.down)
+    if (!response.ok) banner(response.status === 409 ? str('engineChanged') : str('down'))
     return response.ok
-  } catch { banner(STR.down); return false }
+  } catch { banner(str('down')); return false }
 }
 const ask = (q, isEnglish) => q.trim() && engineAction('/ask', 'askEngine', { question: q.trim(), scope, isEnglish })
 const investigateDialog = $('investigate-dialog')
@@ -1027,20 +1035,20 @@ $('investigate').onclick = async () => {
   $('investigate').disabled = true
   try {
     const response = await post('/investigate', { question }, origin)
-    if (!response.ok) { banner(response.status === 409 ? STR.staleInvestigate : STR.down); return }
+    if (!response.ok) { banner(response.status === 409 ? str('staleInvestigate') : str('down')); return }
     const { estimate, confirmation } = await response.json()
-    $('investigate-estimate').textContent = STR.estimate + ' ' + estimate.toLocaleString()
+    $('investigate-estimate').textContent = str('estimate', { count: estimate.toLocaleString() })
     $('confirm-investigate').onclick = async () => {
       investigateDialog.close()
       try {
         const result = await post('/investigate', { question, confirmation }, origin)
-        if (!result.ok) banner(result.status === 409 ? STR.staleInvestigate : STR.down)
+        if (!result.ok) banner(result.status === 409 ? str('staleInvestigate') : str('down'))
         else clearDraft(origin, question, text => text.trim() === question)
-      } catch { banner(STR.down) }
+      } catch { banner(str('down')) }
     }
     $('investigate').disabled = false
     if (!investigateDialog.open) investigateDialog.showModal()
-  } catch { banner(STR.down) } finally { $('investigate').disabled = false }
+  } catch { banner(str('down')) } finally { $('investigate').disabled = false }
 }
 $('send').onclick = async () => {
   const q = $('input').value
@@ -1057,12 +1065,12 @@ $('log').addEventListener('click', e => {
   const b = e.target.closest('[data-cancel]')
   if (b) { b.disabled = true; post('/cancel', { id: b.dataset.cancel }) }
 })
-document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(STR[b.dataset.chip], true) })
+document.querySelectorAll('[data-chip]').forEach(b => { b.onclick = () => ask(str(b.dataset.chip), true) })
 
 // ---- status
 let isStopped = false // the daemon said it stopped (its final `shutdown` event): every tab is read-only
 function banner(text) {
-  if (isStopped) text = STR.stopped
+  if (isStopped) text = str('stopped')
   $('banner').textContent = text || ''
   $('banner').classList.toggle('show', !!text)
 }
@@ -1085,24 +1093,41 @@ function applyReadOnly() {
 
 // ---- live updates
 function showUsage(usage) {
-  const warning = usage?.estimatedBudgetTokens >= 1_600_000 ? STR.budgetWarning : ''
+  const warning = usage?.estimatedBudgetTokens >= 1_600_000 ? str('budgetWarning') : ''
   if ($('budget').textContent !== warning) $('budget').textContent = warning
 }
 function showSnapshot(s) {
   showUsage(s.usage)
   languages = s.languages
   shownLanguage = undefined
-  $('language').innerHTML = [...languages.map(l => `<option value="${esc(l.code)}" lang="${esc(l.code)}">${esc(l.native)}</option>`), `<option value="">${STR.otherLanguage}</option>`].join('')
+  $('language').innerHTML = [...languages.map(l => `<option value="${esc(l.code)}" lang="${esc(l.code)}">${esc(l.native)}</option>`), `<option value="">${str('otherLanguage')}</option>`].join('')
   fast = s.fast ?? { state: 'checking' }
   showPreferences(s)
   $('auto').checked = !!settings.autoTranslate
   setScope(settings.scope === 'full' ? 'full' : 'last', false)
   engines = s.engines
   presets = s.presets ?? {}
-  $('profile-preset').innerHTML = options([['', STR.custom], ...Object.keys(presets).map(id => [id, id])])
+  $('profile-preset').innerHTML = options([['', str('custom')], ...Object.keys(presets).map(id => [id, id])])
   fillProfiles()
   fillEngines()
 }
+
+// Reads the table again everywhere the window shows a string, so a changed
+// table relabels it without a reload.
+function relabel() {
+  labelStatic()
+  const m = models.get(shown)
+  if (m?.snap?.languages) showSnapshot(m.snap)
+  renderNav()
+  showTitle()
+  const log = $('log')
+  const top = log.scrollTop
+  log.replaceChildren()
+  drawn.clear()
+  paint()
+  log.scrollTop = top
+}
+document.defaultView.sidechatStrings = { table: STR, relabel }
 
 // ---- spaces and session tabs
 // Every joined tab's state is kept, shown or not, so switching back finds it
@@ -1133,10 +1158,10 @@ function showTitle() {
 }
 
 // What a tab that is not live says: in its item (`label`) and above its timeline (`note`).
-const STATE_TEXT = {
-  reconnecting: { label: STR.reconnecting, note: STR.reconnectingNote },
-  ended: { label: STR.ended, note: STR.endedNote },
-}
+const stateText = state => ({
+  reconnecting: { label: str('reconnecting'), note: str('reconnectingNote') },
+  ended: { label: str('ended'), note: str('endedNote') },
+})[state]
 
 // Draws the sidebar: one list of each space's heading followed by its session
 // tabs' rows, each row with its ⋯ button. Headings and rows are buttons with one
@@ -1153,18 +1178,18 @@ function renderNav(focus) {
   // A tab that is not live says so in words: Reconnecting (it may come back) or Ended (it will not).
   const row = e => {
     const isSelected = e.tab === tab
-    const note = STATE_TEXT[e.state]?.label ?? ''
+    const note = stateText(e.state)?.label ?? ''
     const name = `${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}`
     return `<div class="entry"><button type="button" data-tab="${esc(e.tab)}" data-key="t:${esc(e.tab)}" data-state="${esc(e.state ?? 'live')}"${isSelected ? ' aria-current="true"' : ''} aria-keyshortcuts="Shift+F10 ContextMenu" tabindex="${isSelected ? 0 : -1}">`
       + `<span class="dot" aria-hidden="true"></span><span class="name">${esc(tabName(e))}</span>${note ? ` <span class="state">(${note})</span>` : ''}<span class="marks"></span></button>`
-      + `<button type="button" class="more" data-more="${esc(e.tab)}" data-key="m:${esc(e.tab)}" aria-haspopup="menu" aria-controls="row-menu" aria-expanded="${menuFor === e.tab}" aria-label="${esc(`${STR.moreActions}: ${name}`)}" tabindex="-1">${DOTS}</button></div>`
+      + `<button type="button" class="more" data-more="${esc(e.tab)}" data-key="m:${esc(e.tab)}" aria-haspopup="menu" aria-controls="row-menu" aria-expanded="${menuFor === e.tab}" aria-label="${esc(str('moreActions', { name }))}" tabindex="-1">${DOTS}</button></div>`
   }
   list.innerHTML = spaceKeys(order).map(key => {
     const tabs = inSpace(order, key)
     return `<div><h2><button type="button" data-space="${esc(key)}" data-key="s:${esc(key)}" tabindex="-1"><span class="name">${esc(spaceName(tabs[0]))}</span><span class="marks"></span></button></h2>${tabs.map(row).join('')}</div>`
   }).join('')
   const state = models.get(tab)?.entry.state
-  $('tab-state').textContent = STATE_TEXT[state]?.note ?? ''
+  $('tab-state').textContent = stateText(state)?.note ?? ''
   applyReadOnly()
   markNav()
   const selected = list.querySelector('[aria-current="true"]')
@@ -1178,7 +1203,7 @@ function markNav() {
   const marks = list => {
     const unread = list.some(e => models.get(e.tab)?.unread)
     const n = list.reduce((sum, e) => sum + waiting(models.get(e.tab)), 0)
-    return (unread ? ` <span class="mark">${STR.unread}</span>` : '') + (n ? ` <span class="mark question">${n} ${n > 1 ? STR.manyQuestions : STR.oneQuestion}</span>` : '')
+    return (unread ? ` <span class="mark">${str('unread')}</span>` : '') + (n ? ` <span class="mark question">${esc(str(n > 1 ? 'questions' : 'question1', { n }))}</span>` : '')
   }
   const draw = (el, list) => {
     const html = marks(list)
@@ -1474,12 +1499,12 @@ function connect() {
   // what is shown stays, while the browser retries. Only the daemon's final
   // `shutdown` event says it stopped: the window then keeps every tab it
   // holds, read-only, and stops listening.
-  stream.onerror = () => { if (!isStopped) banner(stream.readyState === EventSource.CLOSED ? STR.closed : STR.lost) }
-  stream.onopen = () => { if ([STR.closed, STR.lost].includes($('banner').textContent)) banner('') }
+  stream.onerror = () => { if (!isStopped) banner(stream.readyState === EventSource.CLOSED ? str('closed') : str('lost')) }
+  stream.onopen = () => { if ([str('closed'), str('lost')].includes($('banner').textContent)) banner('') }
   stream.addEventListener('shutdown', () => {
     isStopped = true
     stream.close()
-    banner(STR.stopped)
+    banner(str('stopped'))
     applyReadOnly()
     paint()
   })
