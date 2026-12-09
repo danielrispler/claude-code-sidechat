@@ -4,14 +4,17 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Window } from 'happy-dom'
+import { LANGUAGES, targetOf } from '../server/language.mjs'
+import { windowPack } from '../server/packs.mjs'
 
 const UI = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
 
 // `tab` is the tab the launch named; `tabs` the first `tabs` list; `browserLanguages` the browser's language list;
 // `storage` stands in for the browser's localStorage: a Storage, or a function that throws as a refusing browser does.
-function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }], browserLanguages = ['en-US'], storage } = {}) {
+function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }], browserLanguages = ['en-US'], storage, IntersectionObserver, automaticStatus = 202 } = {}) {
   const window = new Window({ url: 'http://127.0.0.1:1/?code=abc' })
   const { document } = window
+  if (IntersectionObserver) window.IntersectionObserver = IntersectionObserver
   if (storage) Object.defineProperty(window, 'localStorage', { configurable: true, get: typeof storage === 'function' ? storage : () => storage })
   document.write(UI.replace(/<script\b[^>]*>[\s\S]*<\/script>/, ''))
   // Each post's path, and the tab it named (`?tab=`) in `tabs`.
@@ -27,9 +30,10 @@ function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidec
   }
   const fetch = async (path, init) => {
     const url = new URL(path, 'http://127.0.0.1:1')
-    posts.push([url.pathname, JSON.parse(init.body)])
+    const body = JSON.parse(init.body)
+    posts.push([url.pathname, body])
     tabs.push(url.searchParams.get('tab'))
-    return { ok: url.pathname !== '/models', json: async () => ({ estimate: 42, confirmation: 'current' }) }
+    return { ok: url.pathname !== '/models', status: body.automatic ? automaticStatus : 204, json: async () => ({ estimate: 42, confirmation: 'current' }) }
   }
   // The launch named `tab`, as the server writes it into the page.
   const navigator = { languages: browserLanguages }
@@ -38,7 +42,7 @@ function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidec
   const emit = (name, data, to = tab) => sources.at(-1).on[name]?.({ data: JSON.stringify(name === 'tabs' || name === 'select' || name === 'hello' ? data : { tab: to, data }) })
   emit('tabs', list)
   emit('snapshot', {
-    chat: [], mirror: { blocks: [], history: [] }, engines: [],
+    chat: [], mirror: { blocks: [] }, engines: [],
     settings: { language: 'en', style: 'as-written', scope: 'last' },
     target: { code: 'en', name: 'English', dir: 'ltr' },
     languages: [{ code: 'en', native: 'English' }, { code: 'he', native: 'עברית' }, { code: 'es', native: 'Español' }],
@@ -48,6 +52,9 @@ function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidec
   const change = (selector, value) => { const el = $(selector); el.value = value; el.dispatchEvent(new window.Event('change')) }
   return { window, document, emit, posts, tabs, sources, $, change }
 }
+
+// A `settings` event carrying a pack of just these strings, as the server sends a window pack.
+const relabel = (ui, strings) => ui.emit('settings', { pack: { lang: 'de', dir: 'ltr', strings } })
 
 const CODE = 'Run:\n```\nnpm test\n```'
 const SAMPLES = [
@@ -70,7 +77,7 @@ for (const sample of SAMPLES) {
     const code = [...ui.document.querySelectorAll('#log code, #log pre')]
     assert.ok(code.length >= 6)
     for (const el of code) assert.equal(el.getAttribute('dir'), 'ltr', el.outerHTML)
-    assert.equal(ui.$('#m-a .foot').getAttribute('dir'), 'ltr')
+    assert.equal(ui.$('#m-a .foot').closest('[dir]').dir, 'ltr')
     for (const el of ui.document.querySelectorAll('#log .tag')) assert.equal(el.closest('[dir="rtl"]'), null, 'labels are English')
     assert.equal(ui.$('#input').getAttribute('dir'), dir)
     assert.equal(ui.document.documentElement.getAttribute('dir'), 'ltr')
@@ -83,7 +90,7 @@ test('a failed translation shows the English text and the error, left to right',
   const body = ui.$('#m-b .body')
   assert.equal(body.getAttribute('dir'), 'ltr')
   assert.match(body.textContent, /Fixed it\./)
-  assert.equal(ui.$('#m-b .error').getAttribute('dir'), 'ltr')
+  assert.equal(ui.$('#m-b .error').closest('[dir]').dir, 'ltr')
   assert.match(ui.$('#m-b .error').textContent, /rate limited/)
 })
 
@@ -150,7 +157,7 @@ test('on first open, the first non-English browser language becomes the target l
   const ui = openUi({ languageChosen: false }, { browserLanguages: ['en-US', 'zh-CN'] })
   assert.deepEqual(settingsPosts(ui), [['/settings', { language: 'zh' }]])
   assert.equal(ui.tabs.at(-1), 't1', 'for the tab the window opened on')
-  ui.emit('snapshot', { chat: [], mirror: { blocks: [], history: [] }, engines: [], languageChosen: false,
+  ui.emit('snapshot', { chat: [], mirror: { blocks: [] }, engines: [], languageChosen: false,
     settings: { language: 'en', style: 'as-written' }, target: { code: 'en', dir: 'ltr' }, languages: [{ code: 'en', native: 'English' }] })
   assert.equal(settingsPosts(ui).length, 1, 'a later snapshot guesses nothing more')
 })
@@ -286,8 +293,8 @@ function openWindow() {
   }
 }
 
-const snapshot = ({ blocks = [], chat = [], history = [], title = 'sidechat · repo · main' } = {}) => ({
-  chat, mirror: { blocks, history }, engines: [{ id: 'api', label: 'API', revision: 'v1' }], title,
+const snapshot = ({ blocks = [], chat = [], title = 'sidechat · repo · main' } = {}) => ({
+  chat, mirror: { blocks }, engines: [{ id: 'api', label: 'API', revision: 'v1' }], title,
   settings: { language: 'he', style: 'as-written', scope: 'last', smartEngine: 'api' }, target: { code: 'he', dir: 'rtl' },
   languages: [{ code: 'en', native: 'English' }, { code: 'he', native: 'עברית' }],
 })
@@ -303,6 +310,189 @@ const QUESTIONS = [{ header: 'Storage', question: 'Where should the session be k
   { label: 'Per-port cookie', description: 'Servers never overwrite each other.' },
   { label: 'localStorage', description: 'Simpler, readable by page scripts.' },
 ] }]
+
+function catchUpSnapshot(blocks, preferences = {}) {
+  const s = snapshot({ blocks })
+  return { ...s, settings: { ...s.settings, mirrorMode: 'fast', autoTranslate: true, ...preferences },
+    fast: { state: 'ready', target: 'he' }, mirrorRoute: { kind: 'free' } }
+}
+const translationPosts = ui => ui.posts.filter(([path]) => path === '/translate').map(([, body]) => body)
+const watched = async ui => {
+  ui.emit('hello', { stream: 'reader' })
+  await new Promise(resolve => setImmediate(resolve))
+}
+
+test('opening Fast catch-up posts only the last three untranslated turns in one automatic request', async () => {
+  const [old, a, b, c] = ['Old', 'First', 'Second', 'Third'].map(prompt)
+  const r = reply('Answer')
+  const done = block('prompt', { text: 'Already read', translation: 'נקרא', translationLanguage: 'he' })
+  const busy = block('prompt', { text: 'Queued elsewhere', isTranslating: true })
+  const ui = openUi(catchUpSnapshot([old, a, b, c, r, done, busy]))
+  assert.deepEqual(translationPosts(ui), [], 'the daemon has yet to acknowledge the watched tab')
+  await watched(ui)
+  const expected = [{ automatic: true, keys: [a.key, b.key, c.key, r.key] }]
+  assert.deepEqual(translationPosts(ui), expected)
+  ui.emit('block', { ...a, isTranslating: true })
+  ui.emit('block', { ...a, translation: 'א', translationLanguage: 'he' })
+  assert.deepEqual(translationPosts(ui), expected, 'redraws do not request another batch')
+})
+
+// The observer reports each newly watched row once, as a browser does: the ones on screen are requested.
+test('Earlier turns that land after the catch-up started, or after a resume, are requested as they come into view', async () => {
+  const s = catchUpSnapshot([])
+  const io = intersections()
+  const ui = openUi(s, { IntersectionObserver: io.Observer })
+  await watched(ui)
+  const row = b => ui.document.getElementById('m-' + b.key)
+  const earlier = texts => texts.map(text => block('prompt', { text, isEarlier: true }))
+  const first = earlier(['Old', 'One'])
+  for (const b of first) ui.emit('block', b)
+  const live = prompt('Live, translated by the attachment')
+  ui.emit('block', live)
+  io.change(row(first[1]))()
+  io.change(row(live))()
+  ui.emit('snapshot', { ...s, boundary: true })
+  const resumed = earlier(['Resumed old', 'Resumed new'])
+  for (const b of resumed) ui.emit('block', b)
+  io.change(row(resumed[0]), false)()
+  io.change(row(resumed[1]))()
+  assert.deepEqual(translationPosts(ui), [
+    { automatic: true, keys: [first[1].key] },
+    { automatic: true, keys: [resumed[1].key] },
+  ])
+})
+
+test('opening with Smart, paid consent, or Auto-mirror off posts no catch-up', async () => {
+  for (const [mode, route, auto] of [['smart', 'paid', true], ['smart', 'free', true], ['fast', 'paid', true], ['fast', 'free', false]]) {
+    const s = catchUpSnapshot([prompt('Unread')], { mirrorMode: mode, autoTranslate: auto })
+    s.mirrorRoute = { kind: route }
+    const ui = openUi(s)
+    await watched(ui)
+    assert.deepEqual(translationPosts(ui), [], [mode, route, auto].join(' '))
+  }
+})
+
+test('Fast catch-up requests the last three untranslated turns again for each new target language', async () => {
+  const [old, a, b, c] = ['Old', 'First', 'Second', 'Third'].map(prompt)
+  const s = catchUpSnapshot([old, a, b, c])
+  const ui = openUi(s)
+  await watched(ui)
+  ui.emit('block', { ...a, translation: 'ראשון', translationLanguage: 'he' })
+  const target = (language, route) => ui.emit('settings', { settings: { ...s.settings, language, autoTranslate: route === 'free' },
+    target: { code: language }, mirrorRoute: { kind: route }, fast: { state: route === 'free' ? 'ready' : 'checking', target: language } })
+  const batch = { automatic: true, keys: [a.key, b.key, c.key] }
+  target('en', 'free') // pass-through is ready immediately
+  assert.deepEqual(translationPosts(ui), [batch, batch])
+  target('de', 'checking')
+  assert.deepEqual(translationPosts(ui), [batch, batch])
+  target('de', 'free')
+  target('de', 'free')
+  assert.deepEqual(translationPosts(ui), [batch, batch, batch])
+})
+
+// happy-dom has no layout. Deliver the visibility changes a browser would report
+// for these rows, including callbacks already queued when a redraw happens.
+function intersections() {
+  const observers = []
+  class Observer {
+    constructor(callback) { this.callback = callback; this.targets = new Set(); observers.push(this) }
+    observe(el) { this.targets.add(el) }
+    unobserve(el) { this.targets.delete(el) }
+    disconnect() { this.targets.clear() }
+  }
+  return { Observer, change(el, isIntersecting = true) {
+    const listeners = observers.filter(o => o.targets.has(el))
+    return () => listeners.forEach(o => o.callback([{ target: el, isIntersecting }], o))
+  } }
+}
+
+test('an older turn scrolling into view is requested once across redraws, skipping translated and queued blocks', async () => {
+  const older = prompt('Older')
+  const r = reply('Older answer')
+  const done = prompt('Translated while scrolling')
+  const queued = prompt('Queued while scrolling')
+  const recent = ['One', 'Two', 'Three'].map(prompt)
+  const io = intersections()
+  const ui = openUi(catchUpSnapshot([older, r, done, queued, ...recent]), { IntersectionObserver: io.Observer })
+  await watched(ui)
+  const row = b => ui.document.getElementById('m-' + b.key)
+  const enterDone = io.change(row(done))
+  const enterQueued = io.change(row(queued))
+  ui.emit('block', { ...queued, isTranslating: true })
+  ui.emit('block', { ...done, translation: 'סיום', translationLanguage: 'he' })
+  enterDone()
+  enterQueued()
+  io.change(row(older), false)()
+  io.change(row(r))()
+  io.change(row(older))()
+  ui.emit('msg', { kind: 'user', id: 'q', text: 'What changed?', seq: ++n })
+  io.change(row(r))()
+  assert.deepEqual(translationPosts(ui), [
+    { automatic: true, keys: recent.map(b => b.key) },
+    { automatic: true, keys: [older.key, r.key] },
+  ])
+})
+
+test('a queued visibility callback cannot translate in a reconnecting tab', async () => {
+  const blocks = ['Old', 'One', 'Two', 'Three'].map(prompt)
+  const io = intersections()
+  const ui = openUi(catchUpSnapshot(blocks), { IntersectionObserver: io.Observer })
+  await watched(ui)
+  const enter = io.change(ui.document.getElementById('m-' + blocks[0].key))
+  ui.emit('tabs', [{ tab: 't1', title: 'sidechat', state: 'reconnecting' }])
+  enter()
+  assert.equal(translationPosts(ui).length, 1)
+})
+
+test('Translate and Fast catch-up share queued turns before the attachment echoes their blocks', async () => {
+  const [older, a, b, c] = ['Older', 'One', 'Two', 'Three'].map(prompt)
+  const io = intersections()
+  const ui = openUi(catchUpSnapshot([older, a, b, c]), { IntersectionObserver: io.Observer })
+  await watched(ui)
+  const row = block => ui.document.getElementById('m-' + block.key)
+  const enterOlder = io.change(row(older))
+  row(older).querySelector('[data-translate]').click()
+  enterOlder()
+  row(c).querySelector('[data-translate]')?.click()
+  assert.deepEqual(translationPosts(ui), [
+    { automatic: true, keys: [a.key, b.key, c.key] },
+    { engine: { id: 'api', revision: 'v1' }, keys: [older.key] },
+  ])
+})
+
+test('choosing a new target waits for its free route even if blocks redraw during the settings save', async () => {
+  const p = prompt('Unread')
+  const s = catchUpSnapshot([p])
+  const ui = openUi(s)
+  await watched(ui)
+  ui.change('#language', 'en')
+  ui.emit('block', { ...p, translation: 'נקרא', translationLanguage: 'he' })
+  assert.equal(translationPosts(ui).length, 1, 'the displayed free route still belongs to Hebrew')
+  ui.emit('settings', { ...s, settings: { ...s.settings, language: 'en' }, target: { code: 'en' } })
+  assert.equal(translationPosts(ui).length, 2)
+})
+
+test('an explicit Translate queued before the view acknowledgment is skipped by the opening batch', async () => {
+  const [a, b, c, d] = ['One', 'Two', 'Three', 'Four'].map(prompt)
+  const ui = openUi(catchUpSnapshot([a, b, c, d]))
+  ui.document.getElementById('m-' + c.key).querySelector('[data-translate]').click()
+  await watched(ui)
+  assert.deepEqual(translationPosts(ui), [
+    { engine: { id: 'api', revision: 'v1' }, keys: [c.key] },
+    { automatic: true, keys: [a.key, b.key, d.key] },
+  ])
+})
+
+test('a catch-up the attachment ignores leaves manual Translate available', async () => {
+  const p = prompt('Unread')
+  const ui = openUi(catchUpSnapshot([p]), { automaticStatus: 204 })
+  await watched(ui)
+  ui.$('[data-translate]')?.click()
+  assert.deepEqual(translationPosts(ui), [
+    { automatic: true, keys: [p.key] },
+    { engine: { id: 'api', revision: 'v1' }, keys: [p.key] },
+  ])
+})
 
 test('a turn reads in order: divider, reply, collapsed tool steps, a side question where it was asked, then the card', () => {
   const w = openWindow()
@@ -351,8 +541,8 @@ test('Translate and Retry post only when clicked; the retry label follows the mo
   const p = prompt('fix the bug')
   const r = reply('Looking.')
   const c = card('tu1', QUESTIONS)
-  const done = reply('Fixed.', { translation: 'תוקן.', via: 'smart', meta: { engine: 'Claude Haiku', latencyMs: 900, claudeQuota: 12 } })
-  const fast = reply('Tests pass.', { translation: 'הבדיקות עוברות.', via: 'fast' })
+  const done = reply('Fixed.', { translation: 'תוקן.', via: 'smart', translationLanguage: 'he', meta: { engine: 'Claude Haiku', latencyMs: 900, claudeQuota: 12 } })
+  const fast = reply('Tests pass.', { translation: 'הבדיקות עוברות.', via: 'fast', translationLanguage: 'he' })
   w.emit('snapshot', snapshot({ blocks: [p, r, c, done, fast] }))
   assert.equal(w.posts.length, 0, 'drawing spends nothing')
 
@@ -369,12 +559,141 @@ test('Translate and Retry post only when clicked; the retry label follows the mo
   assert.match(w.log.querySelector('[data-kind="prompt"]').textContent, /Translating…/)
 })
 
+test('Smart batches the next ten untranslated turns newest first, including after a target change', () => {
+  const w = openWindow()
+  const turns = Array.from({ length: 14 }, (_, i) => block('prompt', { text: `Earlier turn ${i + 1}`, isEarlier: true }))
+  const s = snapshot({ blocks: [...turns].reverse() })
+  const paid = { kind: 'paid', token: 'smart-route' }
+  const smart = { ...s.settings, mirrorMode: 'smart', autoTranslate: true }
+  w.emit('snapshot', { ...s, settings: smart, mirrorRoute: paid })
+
+  const batch = () => w.$('#translate-batch:not([hidden])')
+  assert.equal(batch()?.textContent, 'Translate next 10 (14 left)')
+  assert.ok(w.log.querySelector('[data-translate]'), 'per-turn Translate stays available')
+  assert.deepEqual(w.posts, [], 'opening on Smart spends nothing')
+  const request = keys => ({ path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys } })
+  const newest = turns.slice(4).reverse()
+  w.click(batch())
+  assert.deepEqual(w.posts, [request(newest.map(b => b.key))])
+
+  const land = b => w.emit('block', { ...b, translation: 'תרגום', via: 'smart', translationLanguage: 'he', ...HE })
+  newest.forEach(land)
+  assert.equal(batch()?.textContent, 'Translate next 4 (4 left)')
+  const oldest = turns.slice(0, 4).reverse()
+  w.click(batch())
+  assert.deepEqual(w.posts, [request(newest.map(b => b.key)), request(oldest.map(b => b.key))])
+  oldest.forEach(land)
+  assert.equal(batch(), null, 'the button disappears when the backlog is empty')
+
+  const changed = { settings: { ...smart, language: 'es', autoTranslate: false }, target: { code: 'es', dir: 'ltr' }, mirrorRoute: paid }
+  w.emit('settings', changed)
+  assert.equal(batch()?.textContent, 'Translate next 10 (14 left)', 'old-language turns count with Auto-mirror off')
+  assert.equal(w.posts.length, 2, 'switching languages spends nothing')
+  w.emit('settings', { ...changed, settings: { ...changed.settings, mirrorMode: 'fast' }, fast: { state: 'ready', target: 'es' }, mirrorRoute: { kind: 'free' } })
+  assert.equal(batch(), null, 'a free route has no batch button')
+})
+
+test('Retry and Retranslate with… send the selected and the one-message engine respectively', () => {
+  const w = openWindow()
+  const r = reply('Try again.', { error: 'Failed', via: 'fast' })
+  const s = snapshot({ blocks: [r] })
+  s.engines.push(
+    { id: 'other', label: 'Other API', revision: 'v2' },
+    { id: 'claude-fork', label: 'Fork', usesClaudeQuota: true },
+    { id: 'claude-haiku', label: 'Haiku', usesClaudeQuota: true },
+    { id: 'cli', label: 'My CLI', isAskOnly: true },
+  )
+  w.emit('snapshot', s)
+  w.$('[data-retry]').click()
+  const caret = w.$('#log button[aria-haspopup="menu"]')
+  assert.equal(caret?.getAttribute('aria-label'), 'Retranslate with…')
+  caret.click()
+  const menu = w.document.getElementById(caret.getAttribute('aria-controls'))
+  assert.equal(menu.getAttribute('role'), 'menu')
+  assert.equal(caret.getAttribute('aria-expanded'), 'true')
+  const groups = [...menu.querySelectorAll('[role="group"]')]
+  assert.deepEqual(groups.map(g => [g.getAttribute('aria-label'), [...g.querySelectorAll('[role="menuitem"]')].map(b => b.textContent)]), [
+    ['Your API (no Claude quota)', ['API', 'Other API']], ['Claude (uses Claude quota)', ['Haiku']],
+  ])
+  groups[0].querySelectorAll('button')[1].click()
+  assert.deepEqual(w.posts, [
+    { path: '/translate', body: { keys: [r.key], retry: true, engine: { id: 'api', revision: 'v1' } } },
+    { path: '/translate', body: { keys: [r.key], retry: true, engine: { id: 'other', revision: 'v2' } } },
+  ])
+  assert.equal(caret.getAttribute('aria-expanded'), 'false')
+  assert.equal(w.$('#smart-engine').value, 'api')
+})
+
+test('the keyboard retry menu keeps the focused engine through a card redraw and returns focus on Escape', () => {
+  const w = openWindow()
+  const key = (el, key) => el.dispatchEvent(new w.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  const c = card('q', QUESTIONS, { translation: [{ question: 'איפה?', options: ['כאן', 'שם'] }], via: 'smart' })
+  const s = snapshot({ blocks: [c] })
+  s.engines.push({ id: 'claude-haiku', label: 'Haiku', usesClaudeQuota: true })
+  w.emit('snapshot', s)
+  const caret = () => w.$('#log button[aria-haspopup="menu"]')
+  const menu = w.document.getElementById(caret().getAttribute('aria-controls'))
+  caret().focus()
+  key(caret(), 'ArrowDown')
+  assert.equal(w.document.activeElement.textContent, 'API')
+  key(w.document.activeElement, 'ArrowDown')
+  assert.equal(w.document.activeElement.textContent, 'Haiku')
+  w.emit('block', result('q'))
+  assert.equal(caret().getAttribute('aria-expanded'), 'true')
+  assert.equal(w.document.activeElement.textContent, 'Haiku')
+  key(w.document.activeElement, 'Escape')
+  assert.ok(menu.hidden)
+  assert.equal(w.document.activeElement, caret())
+  assert.equal(caret().getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(w.posts, [])
+})
+
+test('an open retry menu follows window label changes and keeps the same engine focused', () => {
+  const w = openWindow()
+  const r = reply('Done.', { translation: 'תוקן.', via: 'smart' })
+  w.emit('snapshot', snapshot({ blocks: [r] }))
+  w.$('#log [aria-haspopup="menu"]').click()
+  const menu = w.$('[role="menu"][aria-label="Retranslate with…"]')
+  menu.querySelector('[role="menuitem"]').focus()
+  relabel(w, { retranslateWith: 'Erneut übersetzen mit…', apiGroup: 'Eigene API' })
+  assert.match(menu.textContent, /Erneut übersetzen mit…/)
+  assert.equal(menu.querySelector('[role="group"]').getAttribute('aria-label'), 'Eigene API')
+  assert.equal(w.document.activeElement.textContent, 'API')
+})
+
+test('translated prompts and AskUserQuestion cards identify the engine that produced each translation', () => {
+  const w = openWindow()
+  const p = { ...prompt('Pick one.'), translation: 'בחרו.', via: 'fast', meta: { engine: 'Apple (on device)', latencyMs: 100, claudeQuota: 0 } }
+  const c = card('q', QUESTIONS, { translation: [{ question: 'איפה?', options: ['כאן', 'שם'] }], via: 'smart',
+    meta: { engine: 'Claude Haiku', latencyMs: 500, claudeQuota: 42 } })
+  w.emit('snapshot', snapshot({ blocks: [p, c] }))
+  assert.match(w.$('[data-kind="prompt"] .foot')?.textContent ?? '', /Apple \(on device\) · 0\.1s/)
+  assert.match(w.$('[data-kind="ask"] .foot')?.textContent ?? '', /Claude Haiku · 0\.5s/)
+})
+
+test('after a language switch, a turn translated into the old language shows that translation and a Translate action', () => {
+  const w = openWindow()
+  const p = block('prompt', { text: 'fix the bug', translation: 'תקן את הבאג', via: 'smart', translationLanguage: 'he', ...HE })
+  const r = reply('Fixed.', { translation: 'תוקן.', via: 'smart', translationLanguage: 'he', ...HE })
+  w.emit('snapshot', snapshot({ blocks: [p, r] }))
+  assert.equal(w.log.querySelector('[data-translate]'), null, 'a turn in the current language has nothing to translate')
+
+  w.emit('settings', { settings: { ...snapshot().settings, language: 'ar' }, target: { code: 'ar', dir: 'rtl' } })
+  assert.match(w.log.querySelector('[data-kind="reply"] .body').textContent, /תוקן\./, 'the old translation stays')
+  w.click(w.log.querySelector('[data-kind="reply"] [data-original]'))
+  assert.match(w.log.querySelector('[data-kind="reply"] .body').textContent, /^Fixed\.$/, 'Show Original shows the English')
+  const translate = w.log.querySelector('[data-translate]')
+  assert.ok(translate, 'the turn offers Translate into the new language')
+  w.click(translate)
+  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys: [p.key, r.key] } })
+})
+
 test('a turn the buffer joined mid-way gets its Translate on its first reply', () => {
   const w = openWindow()
   const t = tool('tu1', 'Read', '{}')
   const r = reply('Halfway.', { isEarlier: true })
   const c = card('tu2', QUESTIONS, { isEarlier: true })
-  w.emit('snapshot', snapshot({ history: [{ kind: 'prompt', text: 'old ask' }], blocks: [t, r, c, prompt('next')] }))
+  w.emit('snapshot', snapshot({ blocks: [t, r, c, prompt('next')] }))
   const buttons = [...w.log.querySelectorAll('[data-translate]')]
   assert.equal(buttons.length, 2, 'one per turn')
   assert.equal(buttons[0].closest('[data-kind]').dataset.kind, 'reply')
@@ -387,16 +706,29 @@ test('the card\'s chrome and every action row read left to right', () => {
   w.emit('snapshot', snapshot({ blocks: [prompt('pick'), card('tu1', QUESTIONS), tool('tu2', 'Bash', 'ls')] }))
   const el = w.log.querySelector('[data-kind="ask"]')
   assert.match(el.className, /\bcard\b/)
-  assert.equal(el.querySelector('header').getAttribute('dir'), 'ltr')
-  assert.ok([...w.log.querySelectorAll('.actions, details.tools')].every(x => x.getAttribute('dir') === 'ltr'))
+  assert.equal(el.querySelector('header').closest('[dir]').dir, 'ltr')
+  assert.ok([...w.log.querySelectorAll('.actions, details.tools')].every(x => x.closest('[dir]').dir === 'ltr'))
 })
 
-test('earlier turns are English and read-only', () => {
+test('Earlier turns from before Sidechat joined show Translate, Show Original and Copy; their tool entries are tool steps', () => {
   const w = openWindow()
-  w.emit('snapshot', snapshot({ history: [{ kind: 'prompt', text: 'old ask' }, { kind: 'reply', text: 'old answer' }, { kind: 'tool', text: 'Bash ls' }] }))
-  assert.deepEqual(w.rows(), ['prompt', 'reply', 'tools'])
-  assert.equal(w.log.querySelector('[data-translate], [data-retry]'), null)
-  assert.ok([...w.log.querySelectorAll('[lang="en"]')].every(el => el.getAttribute('dir') === 'ltr'))
+  // As the attachment sends them: keyed blocks with no row uuid, ahead of the buffer.
+  const earlier = (kind, place, fields) => ({ kind, key: `s:earlier:${place}:h`, seq: -place, isEarlier: true, isNew: false, ...fields })
+  const p = earlier('prompt', 4, { text: 'old ask' })
+  const r = earlier('reply', 3, { text: 'old answer' })
+  const t = earlier('tool', 2, { tool: 'Bash', input: '{"command":"ls"}' })
+  const done = earlier('reply', 1, { text: 'old done', translation: 'ישן', via: 'smart', translationLanguage: 'he', ...HE })
+  w.emit('snapshot', snapshot({ blocks: [prompt('in the buffer'), p, r, t, done] }))
+  assert.deepEqual(w.rows(), ['prompt', 'reply', 'tools', 'reply', 'prompt'], 'Earlier turns come first')
+  assert.equal(w.log.firstElementChild.querySelector('.body').textContent.trim(), 'old ask')
+  assert.match(w.log.querySelector('details.tools summary').textContent, /^1 tool step · Bash \{"command":"ls"\}$/)
+  const first = w.log.firstElementChild
+  assert.ok(first.querySelector('[data-copy]'), 'Copy')
+  w.click(first.querySelector('[data-translate]'))
+  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys: [p.key, r.key] } })
+  const translated = w.log.querySelector(`[id="m-${done.key}"]`)
+  assert.ok(translated.querySelector('[data-original]'), 'a translated Earlier turn has Show Original')
+  assert.ok(translated.querySelector('[data-retry]'))
 })
 
 test('a streaming redraw keeps an opened tool group and a shown original', () => {
@@ -436,7 +768,6 @@ test('XSS payloads in replies, prompts, tool summaries and AskUserQuestion cards
       reply('ok', { translation: X, via: 'smart', meta: { engine: X, latencyMs: 1, claudeQuota: 0 } }),
     ],
     chat: [{ id: X, seq: 999, kind: 'answer', text: X, done: true, meta: { engine: X, latencyMs: 1 } }],
-    history: [{ kind: 'tool', text: X }, { kind: 'prompt', text: X }],
   }))
   assert.equal(w.log.querySelectorAll('img, script, iframe, object, a[href^="javascript"]').length, 0)
   for (const el of w.log.querySelectorAll('*')) {
@@ -450,17 +781,19 @@ test('XSS payloads in replies, prompts, tool summaries and AskUserQuestion cards
 test('Fast is disabled with its reason and fix until it is ready for the target, then picks the Fast mirror', () => {
   const he = { code: 'he', dir: 'rtl' }
   const settings = { language: 'he', style: 'as-written', mirrorMode: 'smart' }
-  const ui = openUi({ settings, target: he, fast: { state: 'disabled', target: 'he', reason: 'The English → Hebrew language pack isn\'t downloaded.', fix: 'Download it in System Settings.' } })
+  const ui = openUi({ settings, target: he, fast: { state: 'disabled', target: 'he', notice: { key: 'fastNeedsDownload', values: { from: 'en', to: 'he' } } } })
   assert.equal(ui.$('#fast').disabled, true)
-  assert.match(ui.$('#fast').title, /pack isn't downloaded\. Download it in System Settings/)
-  ui.emit('settings', { settings, target: he, fast: { state: 'ready', target: 'he' },
+  assert.match(ui.$('#fast').title, /English → Hebrew language pack isn't downloaded\. Download it in System Settings/)
+  ui.emit('settings', { ...hePreferences, fast: { state: 'disabled', target: 'he', notice: { key: 'fastNeedsDownload', values: { from: 'en', to: 'he' } } } })
+  assert.match(ui.$('#fast').title, /מאנגלית לעברית/)
+  ui.emit('settings', { settings, target: he, pack: hebrewPack, fast: { state: 'ready', target: 'he' },
     smartUsesCredit: true, smartRouteKey: 'shown-smart-engine', mirrorRoute: { kind: 'paid', token: 'shown-smart-engine' } })
   assert.equal(ui.$('#fast').disabled, false)
   ui.$('#fast').click()
   assert.deepEqual(ui.posts.at(-1), ['/settings', { mirrorMode: 'fast' }])
   assert.equal(ui.$('#fast').getAttribute('aria-pressed'), 'true')
   assert.equal(ui.$('#smart').getAttribute('aria-pressed'), 'false')
-  assert.match(ui.$('#smart').textContent, /quota/)
+  assert.match(ui.$('#smart').textContent, /מכסה/)
   ui.$('#smart').click()
   assert.deepEqual(ui.posts.at(-1), ['/settings', { mirrorMode: 'smart', smartRouteKey: 'shown-smart-engine' }])
   assert.equal(ui.$('#smart').disabled, true)
@@ -587,7 +920,7 @@ test('Set up an engine on a budget-denied answer opens the engine dialog', () =>
   const ui = openUi({ settings: { askEngine: 'claude-fork' }, engines: [
     { id: 'claude-fork', label: 'Fork', usesClaudeQuota: true },
   ] })
-  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: 'claudeBudgetDenied' })
+  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: { key: 'claudeBudgetDenied' } })
   const setup = ui.$('#m-a .error button')
   assert.equal(setup?.textContent, 'Set up an engine')
   assert.equal(ui.$('dialog#profile-editor[open]'), null)
@@ -602,11 +935,11 @@ test('a Claude budget denial switches Ask, while Smart opens setup when only a C
     { id: 'broken', label: 'Incomplete API', isConfigured: false },
     { id: 'cli', label: 'Local CLI', isAskOnly: true, isConfigured: true },
   ] })
-  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: 'claudeBudgetDenied' })
+  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: { key: 'claudeBudgetDenied' } })
   assert.match(ui.$('#m-a .error').textContent, /Claude.*budget.*Local CLI/i)
   ui.$('#m-a .error button').click()
   assert.deepEqual(ui.posts, [['/settings', { askEngine: 'cli' }]])
-  ui.emit('block', { kind: 'reply', key: 'b', text: 'Hello', error: 'claudeBudgetDenied' })
+  ui.emit('block', { kind: 'reply', key: 'b', text: 'Hello', error: { key: 'claudeBudgetDenied' } })
   ui.$('#m-b .error button').click()
   assert.ok(ui.$('#profile-editor').open)
   assert.equal(ui.posts.length, 1)
@@ -693,7 +1026,7 @@ function openSpaces({ tab = 't1', tabs = TABS } = {}) {
   }
 }
 const snapshotOf = tab => ({
-  chat: [{ id: `q-${tab}`, kind: 'user', text: `asked in ${tab}`, done: true }], mirror: { blocks: [], history: [] }, engines: [],
+  chat: [{ id: `q-${tab}`, kind: 'user', text: `asked in ${tab}`, done: true }], mirror: { blocks: [] }, engines: [],
   settings: { language: 'en', style: 'as-written', scope: 'last' }, target: { code: 'en', dir: 'ltr' },
   languages: [{ code: 'en', native: 'English' }], title: 'sidechat · app · main',
 })
@@ -1106,7 +1439,7 @@ test("a reconnected stream's snapshots keep each tab's unread and question marke
   w.emit('hello', { stream: 's2' })
   w.emit('tabs', TABS)
   w.emit('snapshot', snapshotOf('t1'), 't1')
-  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [r, u1], history: [] } }, 't2')
+  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [r, u1] } }, 't2')
   w.emit('snapshot', { ...snapshotOf('t3'), chat: [...snapshotOf('t3').chat, { id: 'a3', kind: 'answer', text: 'Partly, then all', done: true, seq: 50 }] }, 't3')
   assert.deepEqual(w.read('tabs'), ['main #1', 'main #2 new 1 question'], "t2's unread survives a snapshot that brings nothing new")
   assert.deepEqual(w.read('spaces'), ['app (alpha) new 1 question', 'app (beta) new'], "t3's answer came while the stream was down")
@@ -1115,14 +1448,14 @@ test("a reconnected stream's snapshots keep each tab's unread and question marke
   w.row('main #2').click()
   w.row('main #1').click()
   assert.deepEqual(w.read('tabs'), ['main #1', 'main #2 1 question'])
-  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [r, u1, live('reply', { text: 'while away' })], history: [] } }, 't2')
+  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [r, u1, live('reply', { text: 'while away' })] } }, 't2')
   assert.deepEqual(w.read('tabs'), ['main #1', 'main #2 new 1 question'])
 })
 
 test('the opening load, replayed blocks, tool steps and re-sent translations stay quiet, while a replayed card still counts as waiting', () => {
   const w = openSpaces()
   const r = live('reply', { text: 'Looking.' })
-  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [prompt('go'), r], history: [{ kind: 'reply', text: 'old' }] } }, 't2')
+  w.emit('snapshot', { ...snapshotOf('t2'), mirror: { blocks: [prompt('go'), r] } }, 't2')
   // The reply is new to the window: the reader reads it, and nothing below adds to it.
   w.row('main #2').click()
   w.row('main #1').click()
@@ -1380,4 +1713,228 @@ test('a tab that ends drops its question marker, on the tab and its space, while
   assert.deepEqual(w.read('spaces'), ['app (alpha) new'])
   w.row('main #2').click()
   assert.match(w.$('#log').textContent, /AskUserQuestion/, 'the card itself stays readable')
+})
+
+// ---- one string lookup with named placeholders (#99)
+
+test('a settings event whose pack changes a key relabels the window, load-time labels included', () => {
+  const w = openSpaces({ tabs: [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'reconnecting')] })
+  assert.equal(w.$('#send').textContent, 'Ask')
+  assert.equal(w.$('#language option[value=""]').textContent, 'Other…')
+  assert.match(w.$('[data-tab="t2"]').textContent, /Reconnecting/)
+  w.emit('block', { key: 'p', kind: 'prompt', text: 'hi', seq: 5 }, 't1')
+  assert.match(w.$('#m-p .who').textContent, /^MIRROR · You → Claude$/)
+  relabel(w, { send: 'Frage', otherLanguage: 'Andere', reconnecting: 'Verbindung', youToClaude: 'Du → Claude', language: 'Sprache' })
+  assert.equal(w.$('#send').textContent, 'Frage')
+  assert.equal(w.$('#language').getAttribute('aria-label'), 'Sprache')
+  assert.equal(w.$('#language option[value=""]').textContent, 'Andere')
+  assert.match(w.$('[data-tab="t2"]').textContent, /Verbindung/)
+  assert.equal(w.$('#m-p .who').textContent, 'MIRROR · Du → Claude')
+})
+
+test('a string with values is one string with named placeholders, so a pack can reorder its words', () => {
+  const w = openSpaces({ tab: 't1' })
+  w.emit('msg', { id: 'run', kind: 'answer', text: '', done: false, seq: 2 }, 't1')
+  w.emit('msg', { id: 'wait', kind: 'answer', text: '', done: false, queued: true, seq: 3 }, 't1')
+  w.emit('block', { key: 'tr', kind: 'reply', text: 'Fixed.', isTranslating: true, seq: 4 }, 't1')
+  relabel(w, { pendingWork: 'cancelled <{items}> pending', asks: '{n}x Fragen' })
+  w.more('main #1').click()
+  w.$('#dismiss').click()
+  assert.equal(w.$('#dismiss-pending').textContent, 'cancelled <2x Fragen, 1 translation> pending')
+})
+
+const hebrewPack = { lang: 'he', dir: 'rtl', strings: JSON.parse(readFileSync(new URL('../server/packs/he.json', import.meta.url))) }
+const hePreferences = { settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' }, pack: hebrewPack }
+
+test('picking Arabic and then Japanese relabels the open window and updates its direction', () => {
+  const ui = openUi({ languages: LANGUAGES })
+  for (const [language, dir, send, settingsLabel] of [
+    ['ar', 'rtl', 'اسأل', 'الإعدادات'],
+    ['ja', 'ltr', '質問する', '設定'],
+  ]) {
+    ui.change('#language', language)
+    assert.deepEqual(ui.posts.at(-1), ['/settings', { language }])
+    ui.emit('settings', { settings: { language }, target: targetOf(language), pack: windowPack(language) })
+    assert.equal(ui.$('#send').textContent, send, language)
+    assert.equal(ui.$('#settings-button').getAttribute('aria-label'), settingsLabel, language)
+    assert.equal(ui.document.documentElement.lang, language)
+    assert.equal(ui.document.documentElement.dir, dir)
+  }
+})
+
+test('the visible window follows its settings pack live, falling back to English per key and per language', () => {
+  const ui = openUi()
+  const send = ui.$('#send')
+  ui.$('#input').value = 'draft'
+  ui.emit('block', { key: 'b', kind: 'reply', text: 'Hello' })
+  const { copy, ...partial } = hebrewPack.strings
+  for (const language of ['th', 'Klingon']) {
+    ui.emit('settings', { ...hePreferences, pack: { ...hebrewPack, strings: partial } })
+    assert.equal(ui.document.documentElement.lang, 'he')
+    assert.equal(ui.document.documentElement.dir, 'rtl')
+    assert.equal(send.textContent, 'שליחה')
+    assert.equal(ui.$('#settings-button').getAttribute('aria-label'), 'הגדרות')
+    assert.equal(ui.$('#profile-title').textContent, 'פרופילי מנועים')
+    assert.equal(ui.$('#language option[value=""]').textContent, 'שפה אחרת…')
+    assert.equal(ui.$('#m-b [data-copy]').textContent, 'Copy')
+    assert.match(ui.$('#m-b .who').textContent, /שיקוף/)
+    ui.emit('settings', { settings: { language }, target: { name: language }, pack: null })
+    assert.equal(ui.document.documentElement.lang, 'en')
+    assert.equal(ui.document.documentElement.dir, 'ltr')
+    assert.equal(send.textContent, 'Ask')
+    assert.equal(ui.$('#banner').textContent, '')
+    assert.equal(ui.$('#input').value, 'draft')
+  }
+})
+
+test('a quick Ask uses the snapshot pack for its label, question and language', () => {
+  const ui = openUi(hePreferences)
+  const chip = ui.$('[data-chip="risksChip"]')
+  assert.equal(chip.textContent, 'מה הסיכונים?')
+  chip.click()
+  const [path, body] = ui.posts.at(-1)
+  assert.equal(path, '/ask')
+  assert.equal(body.question, 'מה הסיכונים בשינוי הזה?')
+  assert.ok(!body.isEnglish)
+  ui.emit('settings', { settings: { language: 'th' }, target: { code: 'th' }, pack: null })
+  chip.click()
+  assert.equal(ui.posts.at(-1)[1].question, 'What are the risks of this change?')
+  assert.equal(ui.posts.at(-1)[1].isEnglish, true)
+})
+
+test('the Auto-mirror consent notice uses the current pack', () => {
+  const ui = openUi({ ...hePreferences, mirrorNotice: { key: 'autoConsent' } })
+  assert.match(ui.$('#banner').textContent, /השיקוף האוטומטי כבוי/)
+  assert.match(ui.$('#banner').textContent, /Claude.*API/)
+})
+
+test('a CLI notice already in the Ask thread follows a change of window language', () => {
+  const ui = openUi()
+  ui.emit('msg', { id: 'n', kind: 'notice', notice: { key: 'cliNotice' }, text: '', done: true })
+  assert.match(ui.$('#m-n').textContent, /own permissions/)
+  ui.emit('settings', hePreferences)
+  assert.match(ui.$('#m-n').textContent, /ההרשאות/)
+  assert.equal(ui.$('#m-n .body').closest('[dir]').dir, 'rtl')
+})
+
+test('Hebrew controls and footer labels read RTL while technical values stay isolated LTR', () => {
+  const ui = openUi({ ...hePreferences, engines: [{ id: 'x', label: 'API / 2.0', revision: 'r' }] })
+  ui.emit('block', { key: 'b', kind: 'reply', text: 'Fixed.',
+    translation: 'תוקן `run()`', lang: 'he', dir: 'rtl', meta: { engine: 'API / 2.0', latencyMs: 1200, claudeQuota: 2 } })
+  for (const sel of ['#m-b .actions', '#m-b .who', '#m-b .foot', '#m-b .badge']) {
+    assert.equal(ui.$(sel).closest('[dir]').dir, 'rtl', sel)
+  }
+  assert.match(ui.$('#m-b .foot [dir="ltr"]').textContent, /API \/ 2\.0 · 1\.2s/)
+  for (const sel of ['#m-b code', '#profile-model', '#profile-url', '#ask-engine option[value="x"]']) {
+    assert.equal(ui.$(sel).closest('[dir]').dir, 'ltr', sel)
+  }
+})
+
+test('paths and bare URLs inside Hebrew Markdown stay LTR and links keep their targets', () => {
+  const ui = openUi(hePreferences)
+  ui.emit('msg', { id: 'a', kind: 'answer', done: true, lang: 'he', dir: 'rtl',
+    text: 'ראו **src/app.mjs** וגם ../config או https://example.org/x?a=1&b=2 וכן [פרטים](https://example.org/help).' })
+  const body = ui.$('#m-a .body')
+  const isolated = [...body.querySelectorAll('[dir="ltr"]')].map(node => node.textContent)
+  for (const value of ['src/app.mjs', '../config', 'https://example.org/x?a=1&b=2']) {
+    assert.ok(isolated.includes(value), value)
+  }
+  assert.equal(body.querySelector('a').getAttribute('href'), 'https://example.org/help')
+  assert.equal(body.querySelector('a').textContent, 'פרטים')
+})
+
+test('window errors use the pack and interpolate diagnostics as text, while engine errors stay as received', () => {
+  const ui = openUi(hePreferences)
+  const report = (error) => ui.emit('block', { key: 'b', kind: 'reply', text: 'Hello', error })
+  report('settings')
+  assert.equal(ui.$('#m-b .error').textContent, 'שגיאה: settings')
+  report({ key: 'appleTranslationFailed', values: { message: '<unknown>' } })
+  assert.equal(ui.$('#m-b .error').textContent, 'שגיאה: התרגום של Apple נכשל: <unknown>')
+  assert.equal(ui.$('#m-b unknown'), null)
+})
+
+test('a replacement pack for the same language starts from English and relabels an in-flight Ask', () => {
+  const ui = openUi(hePreferences)
+  ui.emit('msg', { id: 'a', kind: 'answer', text: '...', done: false })
+  assert.equal(ui.$('#m-a .cancel').textContent, 'ביטול')
+  ui.emit('settings', { ...hePreferences, pack: { lang: 'he', dir: 'rtl', strings: { send: 'שאלו' } } })
+  assert.equal(ui.$('#send').textContent, 'שאלו')
+  assert.equal(ui.$('#m-a .cancel').textContent, 'Cancel')
+  assert.equal(ui.$('#profile-title').textContent, 'Engine profiles')
+})
+
+test('a Hebrew footer translates token counts and keeps the engine and latency together', () => {
+  const ui = openUi(hePreferences)
+  ui.emit('msg', { id: 'a', kind: 'answer', text: 'כן', done: true, meta: {
+    engine: 'API v2', latencyMs: 1700, tokens: { in: 8, out: 1, cached: 3 }, claudeQuota: 0,
+  } })
+  const foot = ui.$('#m-a .foot')
+  assert.equal(foot.querySelector('[dir="ltr"]').textContent, 'API v2 · 1.7s')
+  assert.match(foot.textContent, /קלט 8 · פלט 1 · מהמטמון 3/)
+})
+
+test('the open engine dialog relabels its status and keeps the draft when the window language changes', async () => {
+  const ui = openUi({ presets: { gemini: 'https://example.org' } })
+  ui.$('#profile-editor').showModal()
+  ui.change('#profile-preset', 'gemini')
+  ui.$('#profile-model').value = 'example/v2'
+  await ui.$('#list-models').onclick()
+  assert.equal(ui.$('#profile-status').textContent, 'Type a model ID manually.')
+  ui.emit('settings', hePreferences)
+  assert.equal(ui.$('#profile-status').textContent, 'יש להקליד את מזהה המודל ידנית.')
+  assert.equal(ui.$('#profile-model').value, 'example/v2')
+  assert.equal(ui.$('#profile-preset').value, 'gemini')
+})
+
+test('an open confirmation keeps its subject and relabels its explanation on a language switch', async () => {
+  const ui = openUi()
+  ui.$('#input').value = 'check'
+  await ui.$('#investigate').onclick()
+  ui.emit('settings', hePreferences)
+  assert.match(ui.$('#investigate-estimate').textContent, /טוקני הקלט.*42/)
+  ui.$('#investigate-dialog').close()
+  ui.$('#dismiss').click()
+  ui.emit('settings', { settings: { language: 'th' }, target: { code: 'th' }, pack: null })
+  assert.match(ui.$('#dismiss-title').textContent, /Dismiss sidechat · a/)
+  assert.equal(ui.$('#dismiss-pending').textContent, 'It has no pending work.')
+})
+
+test('a budget action isolates the alternative engine name inside its Hebrew label', () => {
+  const ui = openUi({ ...hePreferences, settings: { ...hePreferences.settings, askEngine: 'paid' }, engines: [
+    { id: 'paid', label: 'Claude', usesClaudeQuota: true },
+    { id: 'local', label: 'API / 2.0', isConfigured: true },
+  ] })
+  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: { key: 'claudeBudgetDenied' } })
+  const action = ui.$('[data-switch-ask]')
+  assert.equal(action.textContent, 'מעבר אל API / 2.0')
+  assert.equal(action.querySelector('[dir="ltr"]')?.textContent, 'API / 2.0')
+})
+
+test('the generic session label changes language while a branch named session keeps its name', () => {
+  const tabs = [
+    { ...stated('t1', 'session #2', 'live'), keyedLabel: { key: 'numberedSession', values: { n: 2 } } },
+    stated('t2', 'session', 'live'),
+  ]
+  const ui = openUi(hePreferences, { tabs })
+  assert.equal(ui.$('[data-tab="t1"] .name').textContent, 'סשן מס׳ 2')
+  assert.match(ui.document.title, /סשן מס׳ 2/)
+  assert.equal(ui.$('[data-tab="t2"] .name').textContent, 'session')
+})
+
+test('a fenced code block in Hebrew stays LTR through a shorter or differently marked fence', () => {
+  const ui = openUi(hePreferences)
+  for (const delimiter of ['~~~~', '````']) {
+    const source = ['const x = 1;', delimiter.slice(1), delimiter[0] === '~' ? '```' : '~~~', 'x++'].join('\n')
+    ui.emit('msg', { id: 'a', kind: 'answer', text: ['קוד', delimiter + 'js', source, delimiter, 'סוף'].join('\n'), done: true, lang: 'he', dir: 'rtl' })
+    const code = ui.$('#m-a pre code')
+    assert.equal(code?.textContent, source)
+    assert.equal(code.closest('[dir]').dir, 'ltr')
+  }
+})
+
+test('direction isolation preserves a protected URL ending in an escaped character', () => {
+  const ui = openUi(hePreferences)
+  const url = 'https://example.org/query?x=1&'
+  ui.emit('msg', { id: 'a', kind: 'answer', done: true, text: url, dir: 'rtl', lang: 'he' })
+  assert.equal(ui.$('#m-a .body').textContent, url)
 })

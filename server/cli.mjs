@@ -4,6 +4,7 @@
 // `{promptFile}` or as a `{prompt}` argument; the command runs with direct
 // arguments, never a shell, so transcript text never meets one.
 
+import { windowError } from './window-error.mjs'
 import { argumentsFit } from './platform.mjs'
 
 const PLACEHOLDER = /\{prompt(File)?\}/g
@@ -21,9 +22,6 @@ export function readCliProfile(p) {
   return { type: 'cli', label: p.label, command: p.command, args, promptVia, contextCap: p.contextCap }
 }
 
-export const TOO_LONG = 'The prompt is too long to pass to this CLI as a command-line argument. ' +
-  'Switch the scope to the latest turn, or change the profile in the config file to "promptVia": "stdin" or a {promptFile} argument.'
-
 // The command to run for `prompt`: { argv, stdin, fileText? }, NUL bytes
 // stripped. Throws the actionable message when a {prompt} argument is over
 // the OS cap, so the CLI is never spawned.
@@ -31,7 +29,7 @@ export function cliCommand(profile, prompt, promptFile) {
   const text = prompt.replaceAll('\0', '')
   // One pass, so a placeholder inside the prompt is never substituted again.
   const argv = [profile.command, ...profile.args.map(a => a.replace(PLACEHOLDER, m => (m === '{prompt}' ? text : promptFile)))]
-  if (profile.args.some(a => a.includes('{prompt}')) && !argumentsFit(argv)) throw new Error(TOO_LONG)
+  if (profile.args.some(a => a.includes('{prompt}')) && !argumentsFit(argv)) throw windowError('cliPromptTooLong')
   // A {promptFile} argument always gets its file, whatever else the profile does.
   const fileText = profile.args.some(a => a.includes('{promptFile}')) ? text : undefined
   return { argv, stdin: profile.promptVia === 'stdin' ? text : '', fileText }

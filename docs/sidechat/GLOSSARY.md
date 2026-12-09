@@ -4,17 +4,25 @@
 
 **Mirror**: the window's running view of the main session, rendered in the target language and style.
 
+**Earlier turn**: a Mirror turn from before Sidechat showed the session live, including turns from before Sidechat joined it. Like any Mirror turn it has Translate, Show Original and Copy.
+
+**Catch-up**: with Fast and Auto-mirror on, the window's automatic translation of turns untranslated for the target language: the last 3 when the window opens or the target changes, older ones as they scroll into view. It never spends: on a paid route the server ignores it, and Smart translates Earlier turns only on a click.
+
 **Ask**: a side question about the main session, answered in the target language. Neither the question nor its answer enters the main session.
 
 **Investigate**: an Ask whose answer may read the repository's files, without changing anything. It belongs to the Ask thread like any other Ask.
 
-**Target language**: the language the developer reads in. English is a valid target.
+**Target language**: the language the developer reads in. English is a valid target. It also sets the window's own language, through its window pack.
+
+**Window pack**: the window's labels, settings, notices and errors in one language, picked by the target language. Sidechat ships packs for the 11 languages of the translated READMEs; any other target keeps an English window. A key a pack lacks shows in English, and an RTL pack lays the window out right to left. Code, paths, model IDs and engine names stay as written.
 
 **Style**: how text is rendered: *as written* (faithful) or *explain simply* (plain, simplified explanation).
 
 **Engine**: what produces translations or answers, such as on-device translation, a Claude model, an API the developer provides, or a CLI the developer already uses.
 
 **Fast / Smart**: the two mirror modes. Fast is on-device translation; Smart is an LLM engine.
+
+**Retranslate with**: Retry's menu on a translated or failed message: it translates that one message with another engine that can mirror. Settings stay unchanged.
 
 **Protected text**: code blocks, inline code, file paths, identifiers, URLs and link targets. Every engine leaves it exactly as written, so it can be copied as-is. A translation that changes protected text is not shown; the block stays in English with a retry action. In *explain simply*, only code blocks are held to this, since a simplified rewrite may leave out a path or identifier.
 

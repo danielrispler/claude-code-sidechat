@@ -2,6 +2,7 @@ import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import { killTree } from './platform.mjs'
+import { windowError } from './window-error.mjs'
 
 // Resolve before spawn, on the PATH it runs with: on Windows a bare executable
 // can be taken from the child's cwd.
@@ -16,7 +17,7 @@ function installedClaude(cwd, path) {
       if (statSync(exe).isFile()) return exe
     } catch { /* Try the next PATH entry. */ }
   }
-  throw Error('investigateExecutable')
+  throw windowError('investigateExecutable')
 }
 
 // `env` is the environment it runs with: its terminal's PATH finds `claude`.
@@ -43,14 +44,14 @@ export function investigate({ session, cwd, prompt, signal, startHelper, env = p
       reject(error)
     }
     const cancel = () => stop(signal.reason)
-    const timer = setTimeout(() => stop(Error('investigateTimeout')), timeoutMs)
+    const timer = setTimeout(() => stop(windowError('investigateTimeout')), timeoutMs)
     signal.addEventListener('abort', cancel, { once: true })
     child.stderr.setEncoding('utf8').on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-1000) })
     lines.on('line', line => {
       if (stopped || !line.trim()) return
       let event
-      try { event = JSON.parse(line) } catch { stop(Error('investigateStream')); return }
-      if (!event || typeof event.type !== 'string') { stop(Error('investigateStream')); return }
+      try { event = JSON.parse(line) } catch { stop(windowError('investigateStream')); return }
+      if (!event || typeof event.type !== 'string') { stop(windowError('investigateStream')); return }
       if (event.type === 'user' && Array.isArray(event.message?.content)) {
         const files = []
         for (const block of event.message.content) {
@@ -68,15 +69,15 @@ export function investigate({ session, cwd, prompt, signal, startHelper, env = p
       }
       if (event.type === 'result') result = event
       if (event.type !== 'assistant') return
-      if (!Array.isArray(event.message?.content)) { stop(Error('investigateStream')); return }
+      if (!Array.isArray(event.message?.content)) { stop(windowError('investigateStream')); return }
       for (const block of event.message.content) {
-        if (!block || typeof block.type !== 'string') { stop(Error('investigateStream')); return }
+        if (!block || typeof block.type !== 'string') { stop(windowError('investigateStream')); return }
         if (block.type === 'text' && typeof block.text === 'string') onChunk(block.text)
         if (block.type !== 'tool_use') continue
         requested.set(block.id, block)
         const path = block.input?.file_path ?? block.input?.path ?? block.input?.pattern
         if (typeof path === 'string') onActivity(path)
-        if (++steps >= 20) { stop(Error('investigateStepLimit')); break }
+        if (++steps >= 20) { stop(windowError('investigateStepLimit')); break }
       }
     })
     child.on('error', stop)
@@ -88,8 +89,10 @@ export function investigate({ session, cwd, prompt, signal, startHelper, env = p
     child.on('close', code => {
       cleanup()
       if (stopped) return
-      if (code || result?.is_error || typeof result?.result !== 'string') reject(Error(result?.result || diagnostic.trim() || 'investigateNoAnswer'))
-      else resolve(result)
+      if (code || result?.is_error || typeof result?.result !== 'string') {
+        const message = result?.result || diagnostic.trim()
+        reject(message ? Error(message) : windowError('investigateNoAnswer'))
+      } else resolve(result)
     })
     child.stdin.end(prompt)
   })

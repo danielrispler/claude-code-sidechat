@@ -25,7 +25,6 @@ const SOURCE = join(dirname(fileURLToPath(import.meta.url)), 'apple', 'SidechatA
 const IDLE_MS = 5 * 60_000
 const BUILD_TIMEOUT_MS = 300_000
 const REQUEST_TIMEOUT_MS = 120_000
-const SMART = 'Use Smart for the mirror instead.'
 
 const run = (cmd, args, timeout) =>
   new Promise((resolve, reject) => execFile(cmd, args, { timeout }, (err, stdout, stderr) => (err ? reject(Object.assign(err, { stderr })) : resolve(stdout))))
@@ -33,8 +32,7 @@ const atLeast = (version, min) => {
   const [a, b] = [version, min].map(v => v.split('.').map(Number))
   return a[0] !== b[0] ? a[0] > b[0] : (a[1] ?? 0) >= (b[1] ?? 0)
 }
-const languageName = tag => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag) } catch { return tag } }
-const disabled = (reason, fix) => ({ state: 'disabled', reason, fix })
+const disabled = (key, values) => ({ state: 'disabled', notice: { key, values } })
 
 // `start(command, args, options)` spawns a child the server owns.
 export function createApple({ start, log, env = process.env }) {
@@ -142,19 +140,18 @@ export function createApple({ start, log, env = process.env }) {
     // Fast eligibility, in the spec's order; nothing Swift runs before `xcode-select -p` passes.
     async check(from, to) {
       const version = env.SIDECHAT_MACOS_VERSION ?? (await macosVersion())
-      if (!version || version === 'none') return disabled(`Fast needs macOS ${MIN_MACOS} or later, and this computer isn't a Mac.`, SMART)
-      if (!atLeast(version, MIN_MACOS)) return disabled(`Fast needs macOS ${MIN_MACOS} or later; this Mac runs ${version}.`, 'Update macOS, or use Smart for the mirror instead.')
+      if (!version || version === 'none') return disabled('fastNeedsMac', { minimum: MIN_MACOS })
+      if (!atLeast(version, MIN_MACOS)) return disabled('fastUpdateMac', { minimum: MIN_MACOS, version })
       const tools = env.SIDECHAT_XCODE_SELECT ?? (await run('xcode-select', ['-p'], 10_000).then(() => 'ok', () => 'missing'))
-      if (tools !== 'ok') return disabled('Fast needs the Xcode Command Line Tools to build its on-device translator.', 'Run `xcode-select --install`, then reopen sidechat.')
+      if (tools !== 'ok') return disabled('fastNeedsTools')
       let status
       try { ({ status } = await request({ op: 'status', from, to })) } catch (err) {
         log(`apple: ${err.message}`)
-        return disabled(`Fast's on-device translator didn't start: ${err.message}`, SMART)
+        return disabled('fastStartFailed', { message: err.message })
       }
-      const pair = `${languageName(from)} → ${languageName(to)}`
       if (status === 'installed') return { state: 'ready' }
-      if (status === 'supported') return disabled(`The ${pair} language pack isn't downloaded.`, 'Download it in System Settings → General → Language & Region → Translation Languages.')
-      return disabled(`Apple on-device translation doesn't support ${pair}.`, SMART)
+      if (status === 'supported') return disabled('fastNeedsDownload', { from, to })
+      return disabled('fastUnsupported', { from, to })
     },
     // The Translator: translated texts, in order.
     async translate(texts, from, to) {
