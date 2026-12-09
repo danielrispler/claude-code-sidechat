@@ -1381,3 +1381,35 @@ test('a tab that ends drops its question marker, on the tab and its space, while
   w.row('main #2').click()
   assert.match(w.$('#log').textContent, /AskUserQuestion/, 'the card itself stays readable')
 })
+
+// ---- one string lookup with named placeholders (#99)
+const strings = w => w.window.sidechatStrings
+
+test('swapping a string-table key and calling the lookup again relabels the window, load-time labels included', () => {
+  const w = openSpaces({ tabs: [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'reconnecting')] })
+  assert.ok(strings(w), 'the window exposes its lookup')
+  assert.equal(w.$('#send').textContent, 'Ask')
+  assert.equal(w.$('#language option[value=""]').textContent, 'Other…')
+  assert.match(w.$('[data-tab="t2"]').textContent, /Reconnecting/)
+  w.emit('block', { key: 'p', kind: 'prompt', text: 'hi', seq: 5 }, 't1')
+  assert.match(w.$('#m-p .who').textContent, /^MIRROR · You → Claude$/)
+  Object.assign(strings(w).table, { send: 'Frage', otherLanguage: 'Andere', reconnecting: 'Verbindung', youToClaude: 'Du → Claude', language: 'Sprache' })
+  strings(w).relabel()
+  assert.equal(w.$('#send').textContent, 'Frage')
+  assert.equal(w.$('#language').getAttribute('aria-label'), 'Sprache')
+  assert.equal(w.$('#language option[value=""]').textContent, 'Andere')
+  assert.match(w.$('[data-tab="t2"]').textContent, /Verbindung/)
+  assert.equal(w.$('#m-p .who').textContent, 'MIRROR · Du → Claude')
+})
+
+test('a string with values is one string with named placeholders, so a pack can reorder its words', () => {
+  const w = openSpaces({ tab: 't1' })
+  w.emit('msg', { id: 'run', kind: 'answer', text: '', done: false, seq: 2 }, 't1')
+  w.emit('msg', { id: 'wait', kind: 'answer', text: '', done: false, queued: true, seq: 3 }, 't1')
+  w.emit('block', { key: 'tr', kind: 'reply', text: 'Fixed.', isTranslating: true, seq: 4 }, 't1')
+  Object.assign(strings(w).table, { pendingWork: 'cancelled <{items}> pending', asks: '{n}x Fragen' })
+  strings(w).relabel()
+  w.more('main #1').click()
+  w.$('#dismiss').click()
+  assert.equal(w.$('#dismiss-pending').textContent, 'cancelled <2x Fragen, 1 translation> pending')
+})
