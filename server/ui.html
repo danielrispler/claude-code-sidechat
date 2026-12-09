@@ -1456,7 +1456,8 @@ $('send-original').oninput = () => {
   showComposer()
 }
 $('send-english').oninput = () => {
-  Object.assign(models.get(tab).sendDraft, { english: $('send-english').value, edited: true })
+  const d = models.get(tab).sendDraft
+  Object.assign(d, { english: $('send-english').value, edited: $('send-english').value !== d.review.english })
   showComposer()
 }
 $('discard-send').onclick = () => {
@@ -1493,7 +1494,7 @@ $('approve-send').onclick = async () => {
   d.busy = true
   showComposer()
   try {
-    const res = await post('/send-approve', { draft: d.review, english: d.english, edited: !!d.edited }, origin)
+    const res = await post('/send-approve', { draft: d.review, english: d.english }, origin)
     if (!res.ok) throw Error(str('down'))
     m.sendDraft = undefined
     m.sendMode = false

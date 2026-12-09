@@ -258,16 +258,20 @@ function postSendResult($: EngineInterface, id: string, stored: StoredResult) {
 function settleSend($: EngineInterface, id: string, result: SendResult) {
   const pending = pendingSends.get(id)
   if (!pending) return
-  // After a timeout keep matching the prompt by text. Only its actual row
-  // corrects the failure. A drop or a boundary rules out a later match.
-  if (sendResults.has(id)) {
+  const previous = sendResults.get(id)?.result
+  // After a timeout keep matching the prompt by text: only its actual row
+  // corrects the failure, and a later drop or error is reported. After an
+  // acceptance from the submit's return, only the row's uuid is still to come.
+  if (previous && (result.state === 'accepted' ? !result.uuid : previous.state !== 'failed')) {
     if (result.state === 'failed') pendingSends.delete(id)
-    if (result.state !== 'accepted' || !result.uuid) return
-  } else if (result.state === 'accepted' && pending.to === server) {
-    // Only a first result names the turn: the daemon stopped awaiting a corrected Send.
-    acceptedThisTurn = id
+    return
   }
-  if (result.state !== 'failed' || result.reason !== 'timeout' || !awaitingPrompt.has(id)) pendingSends.delete(id)
+  // The first acceptance names the turn, a timeout's correction too: the
+  // daemon holds the next Send until that turn completes.
+  if (result.state === 'accepted' && previous?.state !== 'accepted' && pending.to === server) acceptedThisTurn = id
+  // A timeout, or an acceptance from the submit's return, still awaits its row's uuid.
+  const awaitsRow = awaitingPrompt.has(id) && (result.state === 'accepted' ? !result.uuid : result.reason === 'timeout')
+  if (!awaitsRow) pendingSends.delete(id)
   const stored = { result, to: pending.to, acknowledged: false }
   sendResults.set(id, stored)
   postSendResult($, id, stored)

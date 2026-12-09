@@ -361,6 +361,28 @@ test('without an append, the submit result reports acceptance or failure', async
   fake.release()
 })
 
+test('a Send accepted by its submit before its row arrives still reports the row uuid', async ($, on) => {
+  let deliver!: (lines: string) => void
+  const fake = fakeServer(on, { later: new Promise(r => { deliver = r }) })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  deliver(JSON.stringify({ type: 'send', session: 's1', id: 'early', text: 'Review.' }) + '\n')
+  const results = () => fake.posts.filter(p => p.path === '/send-result').map(p => p.body)
+  for (let i = 0; i < 20 && !results().length; i++) await new Promise<void>(r => setTimeout(r, 5))
+  await $.session.append({ uuid: 'row-1', door: 'prompt', origin: { kind: 'plugin', name: 'sidechat', asUser: true },
+    message: { type: 'user', content: [{ type: 'text', text: 'Review.' }] } } as never)
+  for (let i = 0; i < 20 && results().length < 2; i++) await new Promise<void>(r => setTimeout(r, 5))
+  expect(results()).toEqual([{ id: 'early', state: 'accepted' }, { id: 'early', state: 'accepted', uuid: 'row-1' }])
+  // The turn is named once, by the first result.
+  await $.turn.start({ turnId: 't', text: 'Review.' } as never)
+  await $.turn.complete({ turnId: 't', answer: 'Done' } as never)
+  expect(fake.posts.filter(p => p.path === '/turn' && p.body.state === 'completed').map(p => p.body.sendId)).toEqual(['early'])
+  fake.release()
+})
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>(r => { resolve = r })
@@ -465,10 +487,30 @@ test('a timed-out Send is corrected only when its matching prompt row arrives', 
   await waitFor(() => lateBlock() !== undefined)
   expect(lateBlock()?.sendId).toBe('slow')
   expect(submits).toEqual(['Review the diff.'])
-  // The daemon stopped awaiting this Send at the timeout, so its turn names no Send.
+  // The daemon holds the next Send until this late turn completes, so the turn names it.
   await $.turn.start({ turnId: 'late', text: 'Review the diff.' } as never)
   await $.turn.complete({ turnId: 'late', answer: 'Done' } as never)
-  expect(fake.posts.filter(p => p.path === '/turn' && p.body.state === 'completed').map(p => p.body.sendId)).toEqual([undefined])
+  expect(fake.posts.filter(p => p.path === '/turn' && p.body.state === 'completed').map(p => p.body.sendId)).toEqual(['slow'])
+  fake.release()
+})
+
+test('a timed-out Send that the engine later drops reports the drop', async ($, on) => {
+  const line = deferred<string>()
+  const deadline = deferred<void>()
+  const fake = fakeServer(on, { later: line.promise, sleep: () => deadline.promise })
+  const finish = deferred<void>()
+  on('prompt.submit', async () => { await finish.promise; return { drop: 'Esc' } })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  line.resolve(sendLine('slow'))
+  deadline.resolve()
+  await waitFor(() => sendResults(fake).length > 0)
+  finish.resolve()
+  await waitFor(() => sendResults(fake).length >= 2)
+  expect(sendResults(fake)).toEqual([
+    { id: 'slow', state: 'failed', reason: 'timeout' },
+    { id: 'slow', state: 'failed', reason: 'dropped' },
+  ])
   fake.release()
 })
 

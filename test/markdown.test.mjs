@@ -11,6 +11,14 @@ test('keepsSpans treats added or dropped backticks as no change', () => {
   assert.equal(keepsSpans(['Open src/cli.mjs and run `npm test`.'], ['פתח את `src/cli.mjs` והרץ npm test.']), true)
 })
 
+test('a Send keeps the backticks of inline code it was written with', () => {
+  const send = (input, output) => keepsSpans([input], [output], true)
+  assert.equal(send('Run `npm test` and call `parseArgs`.', 'הרץ `npm test` וקרא ל-`parseArgs`.'), true)
+  assert.equal(send('Run `npm test`.', 'הרץ npm test.'), false)
+  assert.equal(send('Call `parseArgs`.', 'קרא ל-parseArgs.'), false)
+  assert.equal(send('Open src/cli.mjs.', 'פתח את `src/cli.mjs`.'), true)
+})
+
 test('keepsSpans fails when a path or inline code changed', () => {
   assert.equal(keepsSpans(['Open src/cli.mjs.'], ['פתח את src/קובץ.mjs.']), false)
   assert.equal(keepsSpans(['Call `parseArgs`.'], ['קרא ל-`parse_args`.']), false)

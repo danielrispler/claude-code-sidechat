@@ -37,8 +37,9 @@ export const keepsFences = (inputs, outputs) => inputs.length === outputs.length
 const PREFIX = /^(?:\s*(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|>\s?))*/
 // Inline code, a link's target, a bare URL, a path that starts with / ~/ ./ ../,
 // or a relative path ending in a file name with an extension (`src/server.mjs`).
+const INLINE_CODE = /`[^`\n]+`/g
 const PROTECTED = new RegExp([
-  /`[^`\n]+`/.source,
+  INLINE_CODE.source,
   /\]\([^)\s]+\)/.source,
   /https?:\/\/[^\s)>\]]+/.source,
   /(?<![\w/.~-])(?:~|\.{1,2})?\/[\w.@-]+(?:\/[\w.@-]+)*/.source,
@@ -71,18 +72,14 @@ export const keepsSpans = (inputs, outputs, includeIdentifiers = false) => input
     const wanted = spans(text, includeIdentifiers ? SEND_PROTECTED : PROTECTED)
     if (includeIdentifiers) {
       // A sent path or identifier must be a whole span: src/app.jsx contains
-      // src/app.js as a substring but names a different file.
+      // src/app.js as a substring but names a different file. Inline code keeps
+      // its backticks; added backticks around a bare span are fine.
+      const count = (list, span) => list.filter(s => s === span).length
       const actual = spans(outputs[i], SEND_PROTECTED)
-      // Added or dropped backticks are fine. A literal like `npm test`
-      // can also appear in ordinary prose, outside any other protected span.
-      const prose = fenceLines(outputs[i]).filter(line => !line.fenced)
-        .map(({ line }) => line.replace(SEND_PROTECTED, ' ')).join('\n')
-      return wanted.every(span => {
-        const marked = actual.filter(s => s === span).length
-        const parts = text.includes('`' + span + '`') ? prose.split(span) : []
-        const plain = parts.slice(1).filter((tail, n) => !/^\w/.test(tail) && !/\w$/.test(parts[n])).length
-        return marked + plain >= wanted.filter(s => s === span).length
-      })
+      const code = spans(text, INLINE_CODE)
+      const actualCode = spans(outputs[i], INLINE_CODE)
+      return wanted.every(span => count(actual, span) >= count(wanted, span))
+        && code.every(span => count(actualCode, span) >= count(code, span))
     }
     return wanted.every(span => occurrences(outputs[i], span) >= wanted.filter(s => s === span).length)
   })
