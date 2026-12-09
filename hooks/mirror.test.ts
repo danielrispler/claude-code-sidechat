@@ -13,6 +13,7 @@ function fakeServer(on: On, opts: {
   rows?: () => unknown[]
   fails?: (body: any) => boolean
   sendResultStatus?: (body: any) => number | Promise<number>
+  turnStatus?: () => number
   later?: Promise<string>
   lines?: Promise<string>[]
   sleep?: () => Promise<void>
@@ -44,6 +45,7 @@ function fakeServer(on: On, opts: {
     let status = 204
     if (path === '/mirror' && opts.fails?.(body)) status = 503
     if (path === '/send-result' && opts.sendResultStatus) status = await opts.sendResultStatus(body)
+    if (path === '/turn' && opts.turnStatus) status = opts.turnStatus()
     return { value: { status, ok: status === 204, headers: {}, text: '' } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -489,6 +491,31 @@ test('reconnecting posts only unacknowledged Send results and never submits agai
     { id: 'taken', state: 'accepted' }, { id: 'missed', state: 'accepted' }, { id: 'missed', state: 'accepted' },
   ])
   expect(submits).toEqual(['One', 'Two'])
+  fake.release()
+})
+
+test('reconnecting replays the completion of a Send accepted and finished while unreachable', async ($, on) => {
+  const first = deferred<string>()
+  const reconnect = deferred<string>()
+  let online = false
+  const status = () => online ? 204 : 503
+  const fake = fakeServer(on, { lines: [first.promise, reconnect.promise], sendResultStatus: status, turnStatus: status })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  first.resolve(sendLine('missed'))
+  await waitFor(() => sendResults(fake).length === 1)
+  await $.turn.complete({ turnId: 'finished', answer: 'Done' } as never)
+  const beforeReconnect = fake.posts.length
+  online = true
+  reconnect.resolve('{"type":"reconnected"}\n')
+  const replay = () => fake.posts.slice(beforeReconnect)
+  await waitFor(() => replay().some(p => p.path === '/turn'))
+  expect(replay().filter(p => p.path === '/turn').map(p => p.body)).toEqual([
+    { session: 's1', cwd: '/repo', turnId: 'finished', state: 'completed', sendId: 'missed' },
+  ])
+  expect(sendResults(fake)).toEqual(Array(2).fill({ id: 'missed', state: 'accepted' }))
   fake.release()
 })
 

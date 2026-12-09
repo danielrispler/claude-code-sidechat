@@ -26,6 +26,37 @@ async function joinTwo(t) {
 const prompt = (uuid, text) => ({ kind: 'prompt', uuid, index: 0, text })
 const stateOf = (list, tab) => list?.find(e => e.tab === tab)?.state
 
+test('ending a tab fails its dispatched and Queued Sends in the window and its next snapshot', async () => {
+  const t = terminals()
+  try {
+    const [a, b] = await joinTwo(t)
+    const cookie = await cookieOf(a)
+    const tab = a.result.tab
+    const w = await openWindow(a.result.url, cookie)
+    try {
+      const approve = async original => {
+        const draft = await (await browserPost(a, cookie, '/send-draft', tab, { original })).json()
+        assert.equal((await browserPost(a, cookie, '/send-approve', tab, { draft, english: original })).status, 204)
+        return draft.id
+      }
+      const ids = [await approve('In flight'), await approve('Waiting')]
+      assert.equal((await modPost(a, '/end')).status, 204)
+      assert.ok(await waitFor(() => stateOf(w.tabs().at(-1), tab) === 'ended'))
+      const failed = sends => sends.filter(s => s.state === 'failed' && s.reason === 'session-ended').map(s => s.id)
+      assert.deepEqual(failed(w.tab(tab).filter(f => f.event === 'send').map(f => f.data)), ids)
+      const reopened = await openWindow(b.result.url, cookie)
+      try {
+        assert.ok(await waitFor(() => reopened.snapshot(tab)))
+        assert.deepEqual(failed(reopened.snapshot(tab).sends), ids)
+        assert.equal((await browserPost(b, cookie, '/send-resend', tab, { id: ids[0] })).status, 410)
+        assert.equal((await browserPost(b, cookie, '/send-discard', tab, { id: ids[0] })).status, 204)
+        assert.ok(await waitFor(() => reopened.tab(tab).some(f => f.event === 'send'
+          && f.data.id === ids[0] && f.data.state === 'discarded')))
+      } finally { await reopened.close() }
+    } finally { await w.close() }
+  } finally { t.cleanup() }
+})
+
 test('a terminal that ends leaves its tab Ended at once, readable in a reopened window while another terminal lives, and taking no writes', async () => {
   const t = terminals()
   try {

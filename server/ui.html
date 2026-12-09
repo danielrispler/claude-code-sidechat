@@ -520,6 +520,8 @@ const STR = {
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
   question: 'Question', placeholder: 'Ask about the session…', askAction: 'Ask', askSettings: 'Ask',
   sending: 'Sending', accepted: 'Accepted', failed: 'Failed',
+  resend: 'Resend', discard: 'Discard', dropped: 'Dropped in the terminal', timeout: 'Timed out',
+  'session-ended': 'Session ended', 'stale-session': 'Session changed',
   englishSent: 'English sent', editedBeforeSending: 'Edited before sending',
   askSidechat: 'Ask Sidechat', sendToSession: 'Send to session', sendPlaceholder: 'Write a prompt for the main session…',
   translateSend: 'Translate to English', englishDraft: 'English Claude will receive', edited: 'Edited', discardDraft: 'Discard draft',
@@ -825,11 +827,16 @@ function sentPromptHtml(item, block) {
 function sendHtml(item) {
   const edited = item.edited ? ` · ${esc(str('edited'))}` : ''
   const reason = item.reason ? ` · ${esc(str(item.reason))}` : ''
+  const button = (action, disabled = false) => `<button type="button" class="cancel" data-send-action="${action}" data-send-id="${esc(item.id)}"${disabled ? ' disabled' : ''}>${esc(str(action))}</button>`
+  let controls = ''
+  if (item.state === 'queued' && !isReadOnly(tab)) controls = button('cancel')
+  if (item.state === 'failed') {
+    controls = button('resend', isReadOnly(tab) || models.get(tab)?.entry.state === 'reconnecting') + ' ' + button('discard', isStopped)
+  }
   return `<div class="tag">${esc(str('sendToSession'))} <span class="badge">${esc(str(item.state))}</span>${edited}${reason}</div>`
     + `<div class="body" dir="${dirOf(item)}"${langAttr(item)}>${esc(item.original)}</div>`
     + `<div class="body" dir="ltr" lang="en">${esc(item.english)}</div>`
-    + (item.state === 'queued' && !isReadOnly(tab)
-      ? `<button type="button" class="cancel" data-cancel-send="${esc(item.id)}">${esc(str('cancel'))}</button>` : '')
+    + controls
 }
 
 // What the timeline shows, in order: { id, kind, cls, html(), cancel? }. Consecutive tool steps share one collapsed row.
@@ -857,8 +864,9 @@ function rows() {
   // Once a Send has a prompt block, that block supplies its position in the timeline.
   const mirroredSends = new Set(blocks.filter(b => b.sendId).map(b => b.sendId))
   const cards = [...view.sends.values()].filter(item => !mirroredSends.has(item.id))
+  const atEnd = x => x.state === 'queued' || x.state === 'failed'
   const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values(), ...cards].sort((a, b) =>
-    Number(a.state === 'queued') - Number(b.state === 'queued') || (a.seq ?? 0) - (b.seq ?? 0))
+    Number(atEnd(a)) - Number(atEnd(b)) || (a.seq ?? 0) - (b.seq ?? 0))
   for (const x of items) {
     const item = view.sends.get(x.sendId ?? x.id)
     if (item) {
@@ -935,9 +943,11 @@ function paint() {
 $('log').addEventListener('click', e => {
   const b = e.target.closest('button')
   if (!b) return
-  if (b.dataset.cancelSend !== undefined) {
+  if (b.dataset.sendAction !== undefined) {
     b.disabled = true
-    post('/send-cancel', { id: b.dataset.cancelSend }).then(res => {
+    const body = { id: b.dataset.sendId }
+    if (b.dataset.sendAction === 'resend') body.sessionEpoch = models.get(tab).snap.sessionEpoch
+    post('/send-' + b.dataset.sendAction, body).then(res => {
       if (!res.ok) b.disabled = false
     }).catch(() => { b.disabled = false; banner(str('down')) })
   } else if (b.dataset.setup !== undefined) {
@@ -1509,7 +1519,7 @@ function banner(text) {
   $('banner').classList.toggle('show', !!text)
 }
 // An ended tab is read-only: its timeline stays, with Copy and Show Original,
-// but nothing that would ask the daemon to act. Dismiss stays until the daemon
+// plus Discard on Failed Sends. Dismiss stays until the daemon
 // stops. Fast, Smart and Auto-mirror get their own state back from showPreferences.
 const CONTROLS = ['input', 'ask-action', 'investigate', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']
 const isReadOnly = tabId => isStopped || models.get(tabId)?.entry.state === 'ended'
@@ -1690,7 +1700,7 @@ function select(id, { focus } = {}) {
   if (m) picked.set(spaceKey(m.entry), id)
   renderNav(focus)
   showTitle()
-  if (shown === id) { updateCatchUp(); return }
+  if (shown === id) { paint(); return }
   closeRetryMenu()
   shown = id
   reportView()
@@ -1983,7 +1993,7 @@ function connect() {
     paint()
   })
   on('send', (m, x) => {
-    if (x.state === 'cancelled') m.view.sends.delete(x.id)
+    if (x.state === 'cancelled' || x.state === 'discarded') m.view.sends.delete(x.id)
     else m.view.sends.set(x.id, x)
   }, paint)
   on('msg', (m, x) => {
