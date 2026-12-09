@@ -575,11 +575,11 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   // translated one again only on Retry. The catch-up (`automatic`) is gated in `translate` below.
   const untranslated = (keys, retry) => list(keys).map(key => mirror.blocks.find(b => b.key === key))
     .filter(block => block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined || block.translationLanguage !== settings.language))
+  // Only a Retry (Retranslate with) may name another engine that can mirror; Translate names the selected Smart engine.
   function translateKeys({ keys, retry, engine }) {
-    if (keys?.length && (!VALID.smartEngine(engine?.id) || !matchesEngine(engine, engine.id))) return 409
-    for (const block of untranslated(keys, retry)) {
-      translate(block, { id: engine.id, forceSmart: retry === true || engine.id !== settings.smartEngine })
-    }
+    const isRetry = retry === true
+    if (keys?.length && (!VALID.smartEngine(engine?.id) || !matchesEngine(engine, engine.id) || (!isRetry && engine.id !== settings.smartEngine))) return 409
+    for (const block of untranslated(keys, retry)) translate(block, { id: engine.id, forceSmart: isRetry })
   }
 
   // A retry always uses Smart: "Retry with Smart" after Fast, "Retry" after Smart.

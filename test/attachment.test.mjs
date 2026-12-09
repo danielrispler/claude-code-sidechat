@@ -187,6 +187,16 @@ test('a one-message retry accepts only a current mirror engine and spends once w
   assert.equal(a.attachment.snapshot().settings.smartEngine, 'claude-haiku')
 })
 
+test('Translate without Retry must name the selected Smart engine: a stale one is refused and spends nothing', async () => {
+  const a = attach(userScope(), 'session-a', { language: 'he', smartEngine: 'test' })
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, blocks: [{ kind: 'reply', uuid: 'r1', index: 0, text: 'Done.' }] })
+  const keys = a.attachment.snapshot().mirror.blocks.map(b => b.key)
+  const before = api.requests.length
+  assert.equal(a.attachment.translate({ keys, engine: shown(a, 'late') }), 409)
+  assert.ok(!a.attachment.snapshot().mirror.blocks[0].isTranslating)
+  assert.equal(api.requests.length, before)
+})
+
 test('a one-message engine whose key changed during translation cannot spend on a protected-text retry', async () => {
   const scope = userScope('late-model')
   const a = attach(scope, 'session-a', { language: 'he' })

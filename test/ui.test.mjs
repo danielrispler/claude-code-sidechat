@@ -337,6 +337,31 @@ test('opening Fast catch-up posts only the last three untranslated turns in one 
   assert.deepEqual(translationPosts(ui), expected, 'redraws do not request another batch')
 })
 
+// The observer reports each newly watched row once, as a browser does: the ones on screen are requested.
+test('Earlier turns that land after the catch-up started, or after a resume, are requested as they come into view', async () => {
+  const s = catchUpSnapshot([])
+  const io = intersections()
+  const ui = openUi(s, { IntersectionObserver: io.Observer })
+  await watched(ui)
+  const row = b => ui.document.getElementById('m-' + b.key)
+  const earlier = texts => texts.map(text => block('prompt', { text, isEarlier: true }))
+  const first = earlier(['Old', 'One'])
+  for (const b of first) ui.emit('block', b)
+  const live = prompt('Live, translated by the attachment')
+  ui.emit('block', live)
+  io.change(row(first[1]))()
+  io.change(row(live))()
+  ui.emit('snapshot', { ...s, boundary: true })
+  const resumed = earlier(['Resumed old', 'Resumed new'])
+  for (const b of resumed) ui.emit('block', b)
+  io.change(row(resumed[0]), false)()
+  io.change(row(resumed[1]))()
+  assert.deepEqual(translationPosts(ui), [
+    { automatic: true, keys: [first[1].key] },
+    { automatic: true, keys: [resumed[1].key] },
+  ])
+})
+
 test('opening with Smart, paid consent, or Auto-mirror off posts no catch-up', async () => {
   for (const [mode, route, auto] of [['smart', 'paid', true], ['smart', 'free', true], ['fast', 'paid', true], ['fast', 'free', false]]) {
     const s = catchUpSnapshot([prompt('Unread')], { mirrorMode: mode, autoTranslate: auto })
