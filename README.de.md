@@ -4,7 +4,7 @@
 
 ![Das Sidechat-Fenster neben einer Claude-Code-Sitzung](docs/assets/sidechat-window.png)
 
-Sidechat ist ein Live-Übersetzer, ein Browser-Seitenfenster und ein Frage-Antwort-Assistent für Claude Code, der die Hauptsitzung nicht verschmutzt: jede Sprache, mit Unterstützung für Rechts-nach-links-Schrift. Es spiegelt jeden Zug in Ihrer Sprache (oder in einfachem Englisch) und beantwortet Fragen zur Sitzung, ohne dem Kontext der Hauptsitzung etwas hinzuzufügen.
+Sidechat öffnet ein Browser-Seitenfenster für Claude Code. Es zeigt jeden Gesprächsschritt in Ihrer Sprache (oder in einfachem Englisch) und beantwortet Fragen zur Sitzung. Auch Sprachen mit Rechts-nach-links-Schrift werden unterstützt. Mit **An die Sitzung senden** schreiben Sie einen Prompt in Ihrer Sprache und können den englischen Entwurf prüfen und bearbeiten, bevor Sie ihn für die Hauptsitzung freigeben.
 
 ## Installation
 

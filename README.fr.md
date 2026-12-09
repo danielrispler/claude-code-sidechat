@@ -4,7 +4,7 @@
 
 ![La fenêtre Sidechat à côté d’une session Claude Code](docs/assets/sidechat-window.png)
 
-Sidechat est un traducteur en direct, une fenêtre de navigateur latérale et un assistant de questions-réponses pour Claude Code qui ne pollue pas la session principale : toutes les langues, avec prise en charge de l'écriture de droite à gauche. Il reflète chaque tour dans votre langue (ou en anglais simple) et répond aux questions sur la session sans rien ajouter au contexte de la session principale.
+Sidechat ouvre une fenêtre latérale dans le navigateur pour Claude Code. Il affiche chaque tour dans votre langue (ou en anglais simple) et répond aux questions sur la session. Il prend en charge toutes les langues, y compris celles qui s’écrivent de droite à gauche. Avec **Envoyer à la session**, vous pouvez rédiger une consigne dans votre langue, puis relire et modifier le brouillon en anglais avant d’approuver son envoi à la session principale.
 
 ## Installation
 

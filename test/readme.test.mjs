@@ -45,6 +45,11 @@ const NOTICES = {
   'zh-TW': '譯自英文；歡迎指正', he: 'תורגם מאנגלית; תיקונים יתקבלו בברכה'
 }
 const RTL = ['ar', 'he']
+const SEND_LABELS = {
+  en: 'Send', 'zh-CN': '发送到主会话', es: 'Enviar a la sesión', 'pt-BR': 'Enviar para a sessão',
+  ja: 'セッションに送信', ko: '세션으로 보내기', ru: 'Отправить в сессию', de: 'An die Sitzung senden',
+  fr: 'Envoyer à la session', ar: 'إرسال إلى الجلسة', 'zh-TW': '傳送到主工作階段', he: 'שליחה לסשן'
+}
 
 // The first line is the switcher: native names joined by " · ", every one linked except the file's own.
 const switcher = text => text.split('\n')[0].split(' · ').map(item => {
@@ -61,6 +66,14 @@ test('the English README starts with the language switcher, its own language unl
 test('the translation files match the switcher', () => {
   const files = readdirSync(new URL('../', import.meta.url)).filter(name => /^README\.[A-Za-z-]+\.md$/.test(name)).sort()
   assert.deepEqual(files, translations.map(([, , file]) => file).sort())
+})
+
+test('every README introduces Send in its own language', () => {
+  const missing = LANGUAGES.filter(([, code, file]) => {
+    const description = read(file).split('\n## ')[0]
+    return !description.includes(SEND_LABELS[code])
+  }).map(([, , file]) => file)
+  assert.deepEqual(missing, [], 'READMEs missing Send from their introduction')
 })
 
 for (const [name, code, file] of translations) {
