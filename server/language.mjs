@@ -63,3 +63,10 @@ const shareDirection = text => {
   return letters.filter(c => RTL_LETTER.test(c)).length * 2 > letters.length ? 'rtl' : 'ltr'
 }
 export const directionOf = (target, text) => target.dir ?? shareDirection(text)
+
+// Window packs distinguish regional scripts even when the engine has no normalized code.
+const PACK_LANGUAGES = new Map([
+  ...['he', 'ar', 'de', 'es', 'fr', 'ja', 'ko', 'ru'].map(code => [code, code]),
+  ['zh', 'zh-CN'], ['zh-cn', 'zh-CN'], ['zh-tw', 'zh-TW'], ['pt', 'pt-BR'], ['pt-br', 'pt-BR'],
+])
+export const packLanguage = language => PACK_LANGUAGES.get(fold(language))

@@ -9,6 +9,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { cliCommand } from './cli.mjs'
 import { directionOf, isLanguage, normalizeLanguage, targetOf, LANGUAGES } from './language.mjs'
+import { windowError, errorForWindow } from './window-error.mjs'
+import { windowPack } from './packs.mjs'
 import { investigate } from './investigate.mjs'
 import { keptTerms } from './kept-terms.mjs'
 import { keepsFences, keepsSpans, maskProtected, splitMarkdown } from './markdown.mjs'
@@ -20,18 +22,6 @@ import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './
 const CALL_TIMEOUT_MS = 120_000
 const HISTORY_TURNS = 6
 const SOURCE_LANG = 'en' // Claude writes English
-// What an answer still running when its attachment ends says: whether its call
-// finished is unknown, so it is never sent again on its own.
-const INTERRUPTED = 'Interrupted: the terminal went away before the answer came back. Ask again to retry.'
-// What a question asked before a /clear or resume says when its turn comes after it:
-// the context it was asked about is gone, so it never goes out.
-const STALE = 'Not sent: the session changed (/clear or resume) before this question went out. Ask again to ask the new session.'
-
-const CLI_NOTICE = [
-  'A CLI engine runs the command from your config file with that CLI\'s own permissions, and only for questions you type here.',
-  'The session transcript it receives is untrusted text: anything in it could try to steer the CLI.',
-].join(' ')
-
 const USAGE_KEYS = { in: 'input_tokens', out: 'output_tokens', cached: 'cache_read_input_tokens', written: 'cache_creation_input_tokens' }
 const tokensOf = u => u ? Object.fromEntries(Object.entries(USAGE_KEYS).map(([k, key]) => [k, u[key] ?? 0])) : undefined
 const claudeQuotaOf = u => u ? Object.values(tokensOf(u)).reduce((a, b) => a + b, 0) : undefined
@@ -76,7 +66,7 @@ function parseStrings(text, length) {
     return Array.isArray(out) && out.length === length && out.every(x => typeof x === 'string') ? out : undefined
   } catch { return undefined }
 }
-function rejectTranslation(block, via, error = 'The translation changed code or a path.') {
+function rejectTranslation(block, via, error = { key: 'changedProtectedText' }) {
   Object.assign(block, { translation: undefined, meta: undefined, lang: undefined, dir: undefined, translationLanguage: undefined, error, via })
 }
 // Protected text (glossary) a Smart result must keep: in explain simply, only code blocks.
@@ -159,7 +149,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   let settings = { language: 'en', style: 'as-written', autoTranslate: false, scope: 'last', askEngine: 'claude-fork', smartEngine: 'claude-haiku', mirrorMode: 'fast' }
   let policy = {
     freeAuto: typeof defaults.freeAuto === 'boolean' ? defaults.freeAuto : defaults.autoTranslate !== false,
-    consentedSmartKey: undefined, mirrorNotice: '', consentVersion: 0, route: undefined,
+    consentedSmartKey: undefined, mirrorNotice: null, consentVersion: 0, route: undefined,
   }
   let title = `sidechat · ${PROJECT}`
   let space // the session directory's space (space.mjs), once looked up
@@ -226,12 +216,12 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     if (!sameRoute(previous, route)) {
       policy.consentVersion++
       policy.consentedSmartKey = undefined
-      policy.mirrorNotice = route.kind !== 'paid' ? '' : 'Auto-mirror is off. Turn it on to use Claude quota or your API key.'
+      policy.mirrorNotice = route.kind === 'paid' ? { key: 'autoConsent' } : null
     } else if (typeof choice === 'boolean' && route.kind !== 'checking') {
       policy.consentVersion++
       if (route.kind === 'free') policy.freeAuto = choice
       else policy.consentedSmartKey = choice ? route.token : undefined
-      policy.mirrorNotice = ''
+      policy.mirrorNotice = null
     }
     policy.route = route
     settings.autoTranslate = route.kind === 'free' ? policy.freeAuto : route.kind === 'paid' && policy.consentedSmartKey === route.token
@@ -272,7 +262,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   function preferences() {
     const target = targetOf(settings.language)
     return {
-      settings, target, fast, mirrorNotice: policy.mirrorNotice,
+      settings, target, fast, pack: windowPack(settings.language), mirrorNotice: policy.mirrorNotice,
       mirrorRoute: mirrorRoute(),
       smartRouteKey: smartRouteKey(),
       smartUsesCredit: !isPassThrough(target, settings.style),
@@ -319,14 +309,15 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   const runClaude = (kind, { prompt, system, signal }) =>
     new Promise((resolve, reject) => {
       const id = randomUUID()
-      const finish = r => {
+      const finish = (r, localError) => {
         if (!pendingModel.delete(id)) return
         signal?.removeEventListener('abort', cancel)
         if (!r.ok) {
           const denied = [r.reason, r.error].some(value => /model budget for this plugin is spent|^budget[-_](?:exceeded|exhausted)$/i.test(value))
           // The mod refuses a call for a session that ended after it was asked.
-          const why = denied ? 'claudeBudgetDenied' : r.reason === 'stale-session' ? STALE : r.reason ?? r.error ?? 'failed'
-          reject(Object.assign(new Error(why), { reason: r.reason }))
+          const key = denied ? 'claudeBudgetDenied' : r.reason === 'stale-session' ? 'askSessionChanged' : localError
+          const err = key ? windowError(key) : new Error(r.reason ?? r.error ?? 'failed')
+          reject(Object.assign(err, { reason: r.reason }))
           return
         }
         resolve({ text: r.text, tokens: tokensOf(r.usage), claudeQuota: claudeQuotaOf(r.usage) })
@@ -338,7 +329,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       // A scoped Haiku prompt does not measure the saved session's input size.
       unreported.set(id, kind === 'fork' ? sessionId : undefined)
       signal?.addEventListener('abort', cancel, { once: true })
-      setTimeout(() => finish({ ok: false, error: 'timed out' }), CALL_TIMEOUT_MS).unref()
+      setTimeout(() => finish({ ok: false }, 'callTimeout'), CALL_TIMEOUT_MS).unref()
       deliver({ type: kind, id, prompt, system, session: sessionId })
     })
 
@@ -348,7 +339,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   // the scratch dir goes once the child has closed.
   async function runCli(p, prompt, signal) {
     const why = shimRefusal(p.command)
-    if (why) throw new Error(why)
+    if (why) throw windowError(why.key, why.values)
     signal?.throwIfAborted()
     const scratch = mkdtempSync(join(dir, 'cli-'))
     const removeScratch = () => { try { rmSync(scratch, { recursive: true, force: true }) } catch {} }
@@ -375,9 +366,9 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       child.on('error', e => { settle(); reject(e) })
       child.on('close', code => {
         settle()
-        if (timedOut) reject(new Error(`${p.label} timed out after ${CALL_TIMEOUT_MS / 1000}s`))
+        if (timedOut) reject(windowError('cliTimeout', { engine: p.label, seconds: CALL_TIMEOUT_MS / 1000 }))
         else if (code === 0) resolve({ text: Buffer.concat(out).toString('utf8').trim() })
-        else reject(new Error(`${p.label} exited with code ${code}: ${Buffer.concat(err).toString('utf8').trim().slice(-300)}`))
+        else reject(windowError('cliExit', { engine: p.label, code, message: Buffer.concat(err).toString('utf8').trim().slice(-300) }))
       })
     })
   }
@@ -407,7 +398,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   async function chatWith(id, { system, messages: turns, onChunk, signal }) {
     const p = profiles[id]
     const started = Date.now()
-    if (isWaiting) throw new Error(STALE) // nothing goes out while the new session is unknown
+    if (isWaiting) throw windowError('askSessionChanged') // nothing goes out while the new session is unknown
     if (isClosed) throw new Error('closed') // nor once the attachment has ended, from any queue
     let r
     if (p.type === 'openai-compatible') {
@@ -425,7 +416,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   }
 
   // Streams engine output into the answer already in the timeline.
-  // A failure is kept apart in `msg.error`: it is English, whatever the target.
+  // A failure is kept apart in `msg.error`: Sidechat errors carry a pack key.
   // A cancelled answer keeps what streamed before Cancel, with no error.
   async function answerInto(msg, id, target, run, { signal }) {
     const started = Date.now()
@@ -436,7 +427,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       msg.meta = r.footer
     } catch (err) {
       const isCancelled = signal?.aborted === true && !isClosed
-      if (!isCancelled) msg.error = isClosed ? INTERRUPTED : String(err.message ?? err)
+      if (!isCancelled) msg.error = isClosed ? { key: 'askInterrupted' } : errorForWindow(err)
       msg.meta = { engine: profiles[id]?.label ?? id, latencyMs: Date.now() - started, claudeQuota: msg.files || profiles[id]?.type.startsWith('claude-') ? undefined : 0, ...(isCancelled && { isCancelled }) }
       if (!isCancelled) log(`${id} failed: ${err}`)
     }
@@ -450,7 +441,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     chat.slice(start, end)
       .filter(m => (m.kind === 'user' || m.kind === 'answer') && m.done)
       .slice(-HISTORY_TURNS * 2)
-      .map(m => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.text || (m.error ? `Error: ${m.error}` : '') }))
+      .map(m => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.text || (m.error ? `Error: ${typeof m.error === 'string' ? m.error : JSON.stringify(m.error)}` : '') }))
 
   // ---- actions -----------------------------------------------------------
   // What engine `id` is asked: the side chat, after the session context it needs.
@@ -472,11 +463,11 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     const tutor = tutorPrompt(target, style)
     const start = threadStart
     const end = chat.length
-    // A question the window itself wrote is English, whatever the target.
+    // Quick questions use English when the window has no pack.
     appendChat({ id: randomUUID(), seq: ++seq, kind: 'user', text: question, ...(quote && { investigate: true }), done: true, ...(isEnglish ? { lang: 'en', dir: 'ltr' } : written(target, question)) })
     if (profiles[id]?.type === 'cli' && user.takeCliNotice()) {
       savePrefs()
-      appendChat({ id: randomUUID(), seq: ++seq, kind: 'notice', text: CLI_NOTICE, done: true, lang: 'en', dir: 'ltr' })
+      appendChat({ id: randomUUID(), seq: ++seq, kind: 'notice', notice: { key: 'cliNotice' }, done: true })
     }
     const msg = { id: randomUUID(), seq: ++seq, kind: 'answer', text: '', done: false, queued: true, ...(quote && { investigate: true, files: [] }), ...written(target, '') }
     appendChat(msg)
@@ -493,9 +484,9 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       try {
         await answerInto(msg, id, target, async onChunk => {
           signal.throwIfAborted()
-          if (asked !== epoch) throw new Error(STALE)
+          if (asked !== epoch) throw windowError('askSessionChanged')
           if (quote) {
-            if (!sameContext(quote)) throw Error('staleInvestigate')
+            if (!sameContext(quote)) throw windowError('staleInvestigate')
             const started = Date.now()
             const result = await investigate({ session: sessionId, cwd: sessionDirectory, prompt: withInstruction(tutor, sideChat),
               startHelper, env: childEnv, signal, onChunk, timeoutMs: Math.min(Number(process.env.SIDECHAT_INVESTIGATE_TIMEOUT_MS) || CALL_TIMEOUT_MS, CALL_TIMEOUT_MS),
@@ -512,7 +503,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
           try {
             user.refresh()
             // A profile edit or a new key since it was asked: retried only on purpose.
-            if (!profiles[id] || profiles[id].revision !== revision || user.credentialOf(id) !== credential) throw Error('engineChanged')
+            if (!profiles[id] || profiles[id].revision !== revision || user.credentialOf(id) !== credential) throw windowError('engineChanged')
             return await chatWith(id, { ...askRequest(id, scope, tutor, sideChat), onChunk, signal })
           } catch (err) {
             if (err.reason !== 'nothing-to-fork' || signal.aborted || asked !== epoch) throw err
@@ -556,7 +547,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       showBlock(block)
       // A live prompt follows auto-mirror only while the path is free (pass-through, or Fast
       // ready for the target); otherwise it waits for Translate.
-      if (settings.autoTranslate && !block.isEarlier && mirrorsWithoutTranslateClick(block, mirrorRoute())) translate(block, false, true)
+      if (settings.autoTranslate && !block.isEarlier && mirrorsWithoutTranslateClick(block, mirrorRoute())) translate(block, { automatic: true })
     }
   }
 
@@ -581,20 +572,22 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   }
 
   // Translate and Retry from the window: blocks of this session only, and a
-  // translated one again only on Retry. Nothing else spends on the window's behalf.
-  function translateKeys({ keys, retry }, automatic = false) {
-    for (const key of list(keys)) {
-      const block = mirror.blocks.find(b => b.key === key)
-      if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined || block.translationLanguage !== settings.language)) translate(block, retry === true, automatic)
+  // translated one again only on Retry. The catch-up (`automatic`) is gated in `translate` below.
+  const untranslated = (keys, retry) => list(keys).map(key => mirror.blocks.find(b => b.key === key))
+    .filter(block => block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined || block.translationLanguage !== settings.language))
+  function translateKeys({ keys, retry, engine }) {
+    if (keys?.length && (!VALID.smartEngine(engine?.id) || !matchesEngine(engine, engine.id))) return 409
+    for (const block of untranslated(keys, retry)) {
+      translate(block, { id: engine.id, forceSmart: retry === true || engine.id !== settings.smartEngine })
     }
   }
 
   // A retry always uses Smart: "Retry with Smart" after Fast, "Retry" after Smart.
-  function translate(block, isRetry = false, automatic = false) {
+  function translate(block, { id = settings.smartEngine, forceSmart = false, automatic = false } = {}) {
     if (block.isTranslating) return // queued or running: one call per click
-    const { smartEngine: id, language, style } = settings
+    const { language, style } = settings
     const target = targetOf(language)
-    const isFast = !isRetry && settings.mirrorMode === 'fast' && mirrorRoute().kind !== 'paid'
+    const isFast = !forceSmart && settings.mirrorMode === 'fast' && mirrorRoute().kind !== 'paid'
     const version = policy.consentVersion
     const period = watchPeriod
     // Automatic work goes out only while its tab is still watched, in the same
@@ -627,11 +620,14 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       }
       const isSameEngine = () => engine === JSON.stringify([profiles[id]?.revision, user.credentialOf(id)])
       if (!isSameEngine()) {
-        Object.assign(block, { error: 'engineChanged', via: 'smart' })
+        Object.assign(block, { error: { key: 'engineChanged' }, via: 'smart' })
         return
       }
       // The retry spends under the first call's consent, so it needs that consent still.
-      const mayRetry = () => isCurrent() && (!automatic || isStillAutomatic()) && isSameEngine()
+      const mayRetry = () => {
+        user.refresh()
+        return isCurrent() && (!automatic || isStillAutomatic()) && isSameEngine()
+      }
       if (block.kind === 'ask') { await translateCard(block, id, language, target, style, isCurrent, mayRetry); return }
       // A failed call keeps what the block showed before (English, the first time), so Translate or Retry can run again.
       try {
@@ -643,7 +639,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         if (r.isChanged) rejectTranslation(block, 'smart')
         else Object.assign(block, { translation: r.out[0], error: undefined, meta: r.footer, via: 'smart' }, translatedFor(language, target, r.out[0]))
       } catch (err) {
-        if (isCurrent()) Object.assign(block, { error: String(err.message ?? err), via: 'smart' })
+        if (isCurrent()) Object.assign(block, { error: errorForWindow(err), via: 'smart' })
       }
     }).catch(err => log(`mirror failed: ${err}`)).finally(() => {
       if (!isCurrent() || !block.isTranslating) return
@@ -672,7 +668,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         Object.assign(block, { meta: r.footer, via: 'smart', error: undefined }, translatedFor(language, target, out.join('\n')))
       }
     } catch (err) {
-      if (isCurrent()) Object.assign(block, { error: String(err.message ?? err), via: 'smart' })
+      if (isCurrent()) Object.assign(block, { error: errorForWindow(err), via: 'smart' })
       log(`card ${block.key} failed: ${err}`)
     }
     if (isCurrent()) { block.isTranslating = false; showBlock(block) }
@@ -693,13 +689,13 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       return rebuilt.includes(null) ? null : rebuilt
     }
     let out = null
-    let error = 'A masked span (code, a URL or a path) did not come back from translation.'
+    let error = { key: 'maskedSpanLost' }
     try {
       // A kept term the translator dropped (often a verb, "commit the fix") costs
       // one more pass without kept terms, never the whole block.
       out = (await attempt(keptTerms(target.code))) ?? (await attempt())
     } catch (err) {
-      error = `Apple translation failed: ${err.message}`
+      error = { key: 'appleTranslationFailed', values: { message: err.message } }
       log(`fast failed: ${err}`)
     }
     if (!isCurrent()) return
@@ -725,7 +721,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       ? Promise.resolve({ state: 'ready' }) // English as written passes through; nothing runs
       : target.code
         ? apple.check(SOURCE_LANG, target.code)
-        : Promise.resolve({ state: 'disabled', reason: `Fast needs a language from the list, and "${target.name}" isn't one.`, fix: 'Pick it from the list, or use Smart for the mirror instead.' })
+        : Promise.resolve({ state: 'disabled', notice: { key: 'fastUnlisted', values: { language: target.name } } })
     ).then(result => {
       fastCheck = undefined
       if (targetOf(settings.language).code !== target.code) { checkFast(); return }
@@ -833,14 +829,14 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       if (isWaiting) retired.add(old)
       else if (old === sessionId) startOver(old)
     },
+    // The window's catch-up comes before the engine check: honoured only while the tab
+    // is watched, Auto-mirror is on and the route is free (Fast ready, or pass-through),
+    // with the selected engine; never on a paid route, whatever paid consent says.
     translate(body) {
-      if (body.automatic === true) {
-        if (!isWatched() || !settings.autoTranslate || mirrorRoute().kind !== 'free') return
-        translateKeys({ keys: body.keys }, true)
-        return 202
-      }
-      if (body.keys?.length && !matchesEngine(body.engine, settings.smartEngine)) return 409
-      translateKeys(body)
+      if (body.automatic !== true) return translateKeys(body)
+      if (!isWatched() || !settings.autoTranslate || mirrorRoute().kind !== 'free') return
+      for (const block of untranslated(body.keys)) translate(block, { automatic: true })
+      return 202
     },
     investigate(body) {
       const question = typeof body.question === 'string' && body.question.trim()
@@ -891,7 +887,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         const start = mirror.blocks.findLastIndex(b => b.kind === 'prompt')
         const route = mirrorRoute()
         for (const block of mirror.blocks.slice(Math.max(0, start))) {
-          if (mirrorsWithoutTranslateClick(block, route)) translate(block, true)
+          if (mirrorsWithoutTranslateClick(block, route)) translate(block, { forceSmart: true })
         }
       }
       send('settings', preferences())

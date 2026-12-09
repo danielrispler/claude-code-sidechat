@@ -19,13 +19,13 @@ const STUB_CLI = fileURLToPath(new URL('stub-cli.mjs', import.meta.url))
 process.env.STUB_CLI_PID = join(mkdtempSync(join(tmpdir(), 'sidechat-attach-')), 'cli.pid')
 
 // The OS user's shared config: one fake OpenAI-compatible engine and one CLI that never answers.
-function userScope() {
+function userScope(model = 'test-model') {
   const dir = mkdtempSync(join(tmpdir(), 'sidechat-attach-'))
   const config = join(dir, 'config')
   mkdirSync(config)
   writeFileSync(join(config, 'settings.json'), JSON.stringify({
     profiles: {
-      test: { type: 'openai-compatible', label: 'Test API', baseUrl: api.url, model: 'test-model' },
+      test: { type: 'openai-compatible', label: 'Test API', baseUrl: api.url, model },
       late: { type: 'openai-compatible', label: 'Late API', baseUrl: api.url, model: 'late-model' },
     },
     cliProfiles: { hung: { command: process.execPath, args: [STUB_CLI, '--hang'], promptVia: 'stdin' } },
@@ -168,6 +168,41 @@ test('each attachment holds and translates its own Mirror blocks, even for the s
   assert.ok(!b.events.some(e => e.event === 'block' && e.data.translation), 'B’s window never sees A’s translation')
 })
 
+test('a one-message retry accepts only a current mirror engine and spends once with its key', async () => {
+  const a = attach(userScope(), 'session-a', { language: 'he', smartEngine: 'claude-haiku' })
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, blocks: [
+    { kind: 'reply', uuid: 'r1', index: 0, text: 'Check `code`.' },
+  ] })
+  const keys = a.attachment.snapshot().mirror.blocks.map(b => b.key)
+  const retry = engine => a.attachment.translate({ keys, retry: true, engine })
+  const before = api.requests.length
+  for (const engine of [shown(a, 'claude-fork'), shown(a, 'hung'), { id: 'test', revision: 'old' }, { id: 'unknown' }, null]) {
+    assert.equal(retry(engine), 409)
+  }
+  assert.equal(retry(shown(a, 'test')), undefined, 'the chosen API engine is accepted')
+  await waitFor(() => a.attachment.snapshot().mirror.blocks[0].translation, 'the chosen translation')
+  assert.deepEqual(api.requests.slice(before).map(r => [r.body.model, r.authorization]), [['test-model', 'Bearer test-key']])
+  assert.equal(a.attachment.snapshot().mirror.blocks[0].translationLanguage, 'he', 'a one-message engine records the language too')
+  assert.equal(a.commands.length, 0)
+  assert.equal(a.attachment.snapshot().settings.smartEngine, 'claude-haiku')
+})
+
+test('a one-message engine whose key changed during translation cannot spend on a protected-text retry', async () => {
+  const scope = userScope('late-model')
+  const a = attach(scope, 'session-a', { language: 'he' })
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, blocks: [
+    { kind: 'reply', uuid: 'r1', index: 0, text: 'Check `original`.' },
+  ] })
+  const [block] = a.attachment.snapshot().mirror.blocks
+  const before = api.requests.length
+  a.attachment.translate({ keys: [block.key], retry: true, engine: shown(a, 'test') })
+  await waitFor(() => api.requests.length > before, 'the first call to the chosen engine')
+  writeFileSync(join(scope.dir, 'config', 'keys.json'), JSON.stringify({ test: { baseUrl: api.url, key: 'new-key' } }))
+  await waitFor(() => !a.attachment.snapshot().mirror.blocks[0].isTranslating, 'the translation to settle')
+  assert.equal(api.requests.length - before, 1)
+  assert.equal(a.attachment.snapshot().mirror.blocks[0].translation, undefined)
+})
+
 test('closing one attachment kills its own helpers and interrupts its work, while the other keeps running', async () => {
   const scope = userScope()
   const a = attach(scope, 'session-a', { askEngine: 'hung' })
@@ -178,7 +213,7 @@ test('closing one attachment kills its own helpers and interrupts its work, whil
   try {
     await a.attachment.close()
     const ended = await answer(a)
-    assert.match(ended.error, /^Interrupted: .*Ask again/, 'an uncertain answer asks for a deliberate retry')
+    assert.equal(ended.error.key, 'askInterrupted', 'an uncertain answer asks for a deliberate retry')
     assert.equal(ended.meta.isCancelled, undefined)
     await waitFor(() => !isAlive(ca.pid), 'A’s helper to die')
     assert.ok(isAlive(cb.pid), 'B’s helper lives')
@@ -196,7 +231,7 @@ test('a call its mod refused for an ended session settles as a session change, a
   a.attachment.boundary({ session: 'session-a', reason: 'clear' })
   assert.ok(a.attachment.receiveModelResult({ id: command.id, ok: false, reason: 'stale-session' }))
   const refused = await answer(a)
-  assert.match(refused.error, /session changed.*ask again/i)
+  assert.equal(refused.error.key, 'askSessionChanged')
   assert.equal(a.attachment.snapshot().usage.claudeQuota, 0)
   await a.attachment.close()
 })
@@ -212,7 +247,7 @@ test('Asks queued behind a /clear settle as Interrupted when the attachment clos
     const all = a.attachment.snapshot().chat.filter(m => m.kind === 'answer')
     return all.length === 2 && all.every(m => m.done) && all
   }, 'both Asks to settle')
-  for (const m of answers) assert.match(m.error, /^Interrupted: /)
+  for (const m of answers) assert.equal(m.error.key, 'askInterrupted')
 })
 
 // A free-text language and zh-TW have no code: the language is recorded as set.
@@ -278,6 +313,22 @@ test('Mirror translations still queued when the attachment closes are never sent
   await a.attachment.close()
   await waitFor(() => a.attachment.snapshot().mirror.blocks.every(b => !b.isTranslating), 'the queue to drain')
   assert.equal(api.requests.length - before, 1, 'only the call already in flight went out')
+})
+
+test('settings events and snapshots deliver the pack for the saved target language', () => {
+  const { attachment, events } = attach(userScope(), 'pack-test')
+  for (const language of ['he', 'th', 'he', 'Klingon']) {
+    attachment.updateSettings({ language })
+    const snapshot = attachment.snapshot()
+    const event = events.findLast(e => e.event === 'settings').data
+    for (const { pack } of [snapshot, event]) {
+      if (language === 'he') {
+        assert.equal(pack?.strings.settings, 'הגדרות')
+        assert.equal(pack.lang, 'he')
+        assert.equal(pack.dir, 'rtl')
+      } else assert.equal(pack, null)
+    }
+  }
 })
 
 // Turns from before Sidechat joined, as the mod reads them from the session message list.

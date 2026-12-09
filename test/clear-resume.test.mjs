@@ -110,7 +110,7 @@ test("work dispatched before a clear finishes in its own thread and counts its u
     assert.ok(await waitFor(() => answers(w, a).length === 2), 'both answers settled')
     const [running, queued] = answers(w, a)
     assert.equal(running.text, 'claude haiku answer', 'the dispatched answer finishes')
-    assert.match(queued.error ?? '', /session changed.*ask again/i, JSON.stringify(queued))
+    assert.equal(queued.error.key, 'askSessionChanged', JSON.stringify(queued))
     assert.equal(commands(a).length, 2, 'the queued question never went out')
 
     assert.ok(await waitFor(() => usageOf(w, a)?.claudeQuota === 214), 'both late results count')

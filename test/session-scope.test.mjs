@@ -85,7 +85,7 @@ test('a key file edit withdraws every tab’s paid consent before the next dispa
       for (const c of [a, b]) {
         const s = await snapshotOf(c, cookie)
         assert.equal(s.settings.autoTranslate, false, 'consent is withdrawn in each tab')
-        assert.match(s.mirrorNotice, /quota|API key/)
+        assert.deepEqual(s.mirrorNotice, { key: 'autoConsent' })
       }
       assert.equal((await w.view(b.result.tab)).status, 204, 'the window shows B')
       assert.equal((await modPost(b, '/mirror', { session: 'session-b', blocks: [reply('b1', 'Later.')] })).status, 204)
@@ -149,8 +149,8 @@ test('an Ask or Translate queued before a key edit is refused instead of spendin
       const answers = () => w.tab(a.result.tab).filter(f => f.event === 'msg' && f.data.kind === 'answer' && f.data.done).map(f => f.data)
       assert.ok(await waitFor(() => answers().length === 2 && blockOf(w, a, 'm2')?.error), w.raw())
       assert.equal(answers()[0].error, undefined, 'the dispatched Ask finishes')
-      assert.equal(answers()[1].error, 'engineChanged', 'the queued Ask asks for a deliberate retry')
-      assert.equal(blockOf(w, a, 'm2').error, 'engineChanged', 'the queued Translate asks for a deliberate retry')
+      assert.equal(answers()[1].error.key, 'engineChanged', 'the queued Ask asks for a deliberate retry')
+      assert.equal(blockOf(w, a, 'm2').error.key, 'engineChanged', 'the queued Translate asks for a deliberate retry')
       assert.equal(blockOf(w, a, 'm2').translation, undefined)
       assert.deepEqual(paidCalls(before).map(r => r.authorization), ['Bearer old-key', 'Bearer old-key'], 'nothing went out with the new key')
     } finally { await w.close() }
@@ -178,7 +178,7 @@ test('a settings edit in one tab becomes the next join’s default while the oth
     const joined = await snapshotOf(c, cookie)
     assert.deepEqual([joined.settings.language, joined.settings.style, joined.settings.scope], ['es', 'explain-simply', 'full'], 'a new join starts from A’s edit')
     assert.equal(joined.settings.autoTranslate, false, 'A’s paid consent is not inherited')
-    assert.match(joined.mirrorNotice, /quota|API key/)
+    assert.deepEqual(joined.mirrorNotice, { key: 'autoConsent' })
     assert.equal((await snapshotOf(b, cookie)).settings.language, 'he', 'joining C left B alone')
   } finally { t.cleanup() }
 })

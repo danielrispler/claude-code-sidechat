@@ -430,12 +430,11 @@ test('an argument prompt over the OS cap is never spawned and says what to chang
     const serverDir = join(s.tmp, readdirSync(s.tmp).find(n => n.startsWith('sidechat-')))
     assert.ok(!readdirSync(serverDir).some(n => n.startsWith('cli-')), 'no scratch dir left behind')
   })
-  assert.match(msg.error, /too long[\s\S]*latest turn[\s\S]*stdin[\s\S]*\{promptFile\}/)
-  assert.doesNotMatch(msg.error, /E2BIG|ENAMETOOLONG|spawn/)
+  assert.equal(msg.error.key, 'cliPromptTooLong')
 })
 
 test('on Windows a .cmd or .bat CLI profile is refused with how to fix it', () => {
-  assert.match(shimRefusal('C:\\Users\\me\\AppData\\Roaming\\npm\\gemini.CMD', 'win32'), /\.cmd[\s\S]*\.exe[\s\S]*node/)
+  assert.deepEqual(shimRefusal('C:\\Users\\me\\AppData\\Roaming\\npm\\gemini.CMD', 'win32'), { key: 'cliShim', values: { ext: '.cmd' } })
   assert.ok(shimRefusal('agy.bat', 'win32'))
   assert.equal(shimRefusal('C:\\Program Files\\agy\\agy.exe', 'win32'), undefined)
   assert.equal(shimRefusal('/usr/local/bin/gemini.cmd', 'darwin'), undefined, 'only Windows routes .cmd through a shell')
@@ -485,7 +484,7 @@ test('a {prompt} argument is capped even when the profile also pipes stdin', asy
   try {
     await post(s, '/ask', { question: 'q'.repeat(1_100_000) })
     const { msg } = await w.until('answer')
-    assert.match(msg.error, /too long/)
+    assert.equal(msg.error.key, 'cliPromptTooLong')
   } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
 
@@ -517,7 +516,7 @@ test('the CLI responsibility notice shows once, across servers', async () => {
   let w = await watch(first)
   try {
     await post(first, '/ask', { question: 'one' })
-    await w.until('notice')
+    assert.deepEqual((await w.until('notice')).msg.notice, { key: 'cliNotice' })
     await w.until('answer')
   } finally { await w.close(); first.parent.kill('SIGKILL') }
   const second = await start({ tmp: first.tmp })
@@ -704,7 +703,7 @@ test('explain simply holds code blocks: a changed one is retried once, then reje
     await post(s, '/translate', { keys: [keyOf(await snapshotOf(s), 'r1')] })
     assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'r1' && f.data.error)))
     assert.equal(s.lines.filter(l => l.type === 'haiku').length, 2)
-    assert.equal((await snapshotOf(s)).mirror.blocks[0].error, 'The translation changed code or a path.')
+    assert.equal((await snapshotOf(s)).mirror.blocks[0].error.key, 'changedProtectedText')
   } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
 
@@ -1271,12 +1270,11 @@ async function settledFast(win) {
 
 test('each Fast eligibility failure disables Fast with its own reason and fix, checked in order', async () => {
   const cases = [
-    { env: { SIDECHAT_MACOS_VERSION: 'none' }, reason: /macOS 26/, fix: /Smart/, helperStarts: 0 },
-    { env: { SIDECHAT_MACOS_VERSION: '15.4' }, reason: /macOS 26\.0 or later.*15\.4/, fix: /Update macOS/, helperStarts: 0 },
-    // A Mac without the tools: the helper is never built or started, so no install dialog.
-    { env: { SIDECHAT_XCODE_SELECT: 'missing' }, reason: /Command Line Tools/, fix: /xcode-select --install/, helperStarts: 0 },
-    { env: { STUB_APPLE_STATUS: 'supported' }, reason: /pack isn't downloaded/, fix: /System Settings/, helperStarts: 1 },
-    { env: { STUB_APPLE_STATUS: 'unsupported' }, reason: /doesn't support/, fix: /Smart/, helperStarts: 1 },
+    { env: { SIDECHAT_MACOS_VERSION: 'none' }, notice: { key: 'fastNeedsMac', values: { minimum: '26.0' } }, helperStarts: 0 },
+    { env: { SIDECHAT_MACOS_VERSION: '15.4' }, notice: { key: 'fastUpdateMac', values: { minimum: '26.0', version: '15.4' } }, helperStarts: 0 },
+    { env: { SIDECHAT_XCODE_SELECT: 'missing' }, notice: { key: 'fastNeedsTools' }, helperStarts: 0 },
+    { env: { STUB_APPLE_STATUS: 'supported' }, notice: { key: 'fastNeedsDownload', values: { from: 'en', to: 'he' } }, helperStarts: 1 },
+    { env: { STUB_APPLE_STATUS: 'unsupported' }, notice: { key: 'fastUnsupported', values: { from: 'en', to: 'he' } }, helperStarts: 1 },
   ]
   for (const c of cases) {
     const { log, env } = appleEnv(c.env)
@@ -1285,8 +1283,7 @@ test('each Fast eligibility failure disables Fast with its own reason and fix, c
     try {
       const fast = await settledFast(win)
       assert.equal(fast.state, 'disabled', JSON.stringify(c.env))
-      assert.match(fast.reason, c.reason)
-      assert.match(fast.fix, c.fix)
+      assert.deepEqual(fast.notice, c.notice)
       assert.equal(stubLog(log).filter(l => l.startsWith('start')).length, c.helperStarts, `helper starts for ${JSON.stringify(c.env)}`)
     } finally { await win.close(); s.parent.kill('SIGKILL') }
   }
@@ -1353,7 +1350,7 @@ test('a masked span lost by Fast shows the block in English with Retry with Smar
     const block = await fastBlock(s, win, REPLY)
     assert.equal(block.translation, undefined, 'no corrupted translation is shown')
     assert.equal(block.text, REPLY, 'the English stays')
-    assert.match(block.error, /masked/)
+    assert.equal(block.error.key, 'maskedSpanLost')
     assert.equal(block.via, 'fast', 'so the window offers Retry with Smart')
     assert.equal(api.requests.length, before, 'no paid call')
     assert.ok(!s.lines.some(l => l.type === 'haiku' || l.type === 'fork'), 'no fallback to a Claude model')
@@ -1420,8 +1417,8 @@ test('smoke: the real Apple helper compiles and translates a sentence', { skip: 
     let fast
     await waitFor(async () => (fast = (await snapshotOf(s)).fast).state !== 'checking', 330_000)
     // Only a missing pack skips; a failed build or start fails the test.
-    if (/language pack|doesn't support/.test(fast.reason ?? '')) { t.skip(fast.reason); return }
-    assert.equal(fast.state, 'ready', fast.reason)
+    if (['fastNeedsDownload', 'fastUnsupported'].includes(fast.notice?.key)) { t.skip(fast.notice.key); return }
+    assert.equal(fast.state, 'ready', JSON.stringify(fast.notice))
     const block = await fastBlock(s, win, 'The tests pass now, and `server.mjs` is unchanged.', 'r1', 60_000)
     assert.match(block.translation, /[֐-׿]/, 'Hebrew came back')
     assert.match(block.translation, /`server\.mjs`/)
@@ -1492,7 +1489,7 @@ test('free mirror starts on, switching to paid needs fresh consent', async () =>
     await post(s, '/settings', { style: 'explain-simply', autoTranslate: true })
     const snapshot = await snapshotOf(s)
     assert.equal(snapshot.settings.autoTranslate, false)
-    assert.match(snapshot.mirrorNotice, /auto-mirror/i)
+    assert.deepEqual(snapshot.mirrorNotice, { key: 'autoConsent' })
     await post(s, '/settings', { autoTranslate: true })
     assert.equal((await snapshotOf(s)).settings.autoTranslate, true)
   } finally { s.parent.kill('SIGKILL') }
@@ -1515,7 +1512,7 @@ test('Smart retranslates the latest turn once and rejects changed fenced code', 
     assert.equal(snapshot.mirror.blocks[1].translation, undefined)
     assert.equal(snapshot.mirror.blocks[2].translation, undefined, 'a paid prompt waits for Translate')
     assert.equal(snapshot.mirror.blocks[3].translation, undefined)
-    assert.equal(snapshot.mirror.blocks[3].error, 'The translation changed code or a path.')
+    assert.equal(snapshot.mirror.blocks[3].error.key, 'changedProtectedText')
     assert.equal(snapshot.mirror.blocks[3].via, 'smart')
     await post(s, '/translate', { keys: [snapshot.mirror.blocks[2].key] })
     assert.equal((await translated(win, 'p2')).translation, 'claude haiku answer')
@@ -1550,7 +1547,7 @@ test('revoking paid consent while the first call runs drops queued automatic wor
   try {
     const first = win.snapshot()
     assert.equal(first.settings.autoTranslate, false)
-    assert.match(first.mirrorNotice, /quota/)
+    assert.deepEqual(first.mirrorNotice, { key: 'autoConsent' })
     await post(s, '/settings', { autoTranslate: true, mirrorRoute: first.mirrorRoute })
     await modPost(s, '/mirror', { blocks: [prompt('p', 'private prompt'), reply('a', 'SLOW'), reply('b', 'queued')] })
     assert.ok(await waitFor(() => s.lines.some(l => l.type === 'haiku')))
@@ -1576,7 +1573,7 @@ test('delayed Fast eligibility cannot carry an old window’s consent to a paid 
     await post(s, '/settings', { mirrorMode: 'smart', smartRouteKey: first.smartRouteKey })
     const paid = await snapshotOf(s)
     assert.equal(paid.settings.autoTranslate, false)
-    assert.match(paid.mirrorNotice, /quota/)
+    assert.deepEqual(paid.mirrorNotice, { key: 'autoConsent' })
     assert.equal(paid.settings.mirrorMode, 'fast', 'a stale Smart click cannot spend')
     assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
   } finally { await win.close(); s.parent.kill('SIGKILL') }
@@ -1620,7 +1617,7 @@ test('Fast rejects a fence introduced by the translator and keeps English for Re
     const block = await fastBlock(s, win, REPLY)
     assert.equal(block.text, REPLY)
     assert.equal(block.translation, undefined)
-    assert.equal(block.error, 'The translation changed code or a path.')
+    assert.equal(block.error.key, 'changedProtectedText')
     assert.equal(block.via, 'fast')
     assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
   } finally { await win.close(); s.parent.kill('SIGKILL') }
@@ -1796,7 +1793,7 @@ test('an actual mod budget denial reaches the answer before the estimate warns',
   try {
     await post(s, '/ask', { question: 'hello' })
     const { msg } = await w.until('answer')
-    assert.equal(msg.error, 'claudeBudgetDenied')
+    assert.equal(msg.error.key, 'claudeBudgetDenied')
     assert.equal((await snapshotOf(s)).usage.claudeQuota, 0)
   } finally { await w.close(); s.parent.kill('SIGKILL') }
 })
@@ -1872,7 +1869,7 @@ for (const mode of ['success', 'cancel', 'step limit', 'timeout']) {
         if (mode === 'cancel') {
           assert.ok(answer.meta.isCancelled)
           await win.find(m => m.kind === 'answer' && m.done && m.id !== msg.id, 'queued answer')
-        } else assert.match(answer.error, mode === 'timeout' ? /timeout/i : /stepLimit/i)
+        } else assert.match(answer.error.key, mode === 'timeout' ? /timeout/i : /stepLimit/i)
         const { child, grandchild } = JSON.parse(readFileSync(pids))
         assert.ok(await waitFor(() => !isAlive(child) && !isAlive(grandchild)))
       }
