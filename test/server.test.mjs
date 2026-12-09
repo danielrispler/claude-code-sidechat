@@ -316,6 +316,20 @@ test('a new session after clear or resume dispatches its first Send without an o
   } finally { s.parent.kill() }
 })
 
+test('a session boundary drops the old session\'s Accepted Sends with its Mirror, and keeps its Failed ones', async () => {
+  const s = await start()
+  try {
+    const accepted = await approveEnglish(s, 'Already ran')
+    assert.ok(await waitFor(() => s.lines.some(m => m.id === accepted.id)))
+    assert.equal((await modPost(s, '/send-result', { id: accepted.id, state: 'accepted', uuid: 'row-1' })).status, 204)
+    await reportTurn(s, 'busy', 'started')
+    const queued = await approveEnglish(s, 'Still waiting')
+    await modPost(s, '/boundary', { session: 'test-session', reason: 'clear' })
+    const sends = (await snapshotOf(s)).sends
+    assert.deepEqual(sends.map(x => [x.id, x.state]), [[queued.id, 'failed']])
+  } finally { s.parent.kill() }
+})
+
 test('a terminal turn racing dispatch cannot release the next Send ahead of the dispatched turn', async () => {
   const s = await start()
   try {

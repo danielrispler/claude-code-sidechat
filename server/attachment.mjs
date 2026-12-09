@@ -776,6 +776,8 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
     latestInput = pendingQuote = undefined
     messages = []
     mirror = { blocks: [] }
+    // An Accepted Send is its Mirror turn, so it goes with the old session's Mirror.
+    for (const [id, item] of sends) if (item.state === 'accepted') sends.delete(id)
     blockKeys = new Set()
     watermark = 0
     chat.push({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new session', done: true })
