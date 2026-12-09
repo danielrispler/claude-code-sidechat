@@ -698,6 +698,18 @@ test('explain simply may drop a path: only code blocks are held to it', async ()
   } finally { s.parent.kill('SIGKILL') }
 })
 
+test('explain simply holds code blocks: a changed one is retried once, then rejected', async () => {
+  const s = await start({ settings: { language: 'es', mirrorMode: 'smart', style: 'explain-simply' } })
+  const win = await openWindow(s)
+  try {
+    await modPost(s, '/mirror', { blocks: [reply('r1', 'Run this:\n```sh\necho ok\n```')] })
+    await post(s, '/translate', { keys: [keyOf(await snapshotOf(s), 'r1')] })
+    assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'r1' && f.data.error)))
+    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 2)
+    assert.equal((await snapshotOf(s)).mirror.blocks[0].error, 'The translation changed code or a path.')
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
+})
+
 test('a failed translation leaves the block in English, so Translate can run again', async () => {
   const s = await start({ settings: { smartEngine: 'broken', language: 'he' } })
   try {

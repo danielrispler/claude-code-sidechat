@@ -33,3 +33,9 @@ test('maskProtected gives null when a placeholder is lost or doubled', () => {
   assert.equal(restore(masked.replace(/⟦1⟧/, '')), null)
   assert.equal(restore(masked + ' ⟦0⟧'), null)
 })
+
+test('maskProtected for explain simply hides only code blocks', () => {
+  const { masked, restore } = maskProtected('See src/cli.mjs:\n```sh\necho ok\n```', { isCodeOnly: true })
+  assert.equal(masked, 'See src/cli.mjs:\n⟦0⟧')
+  assert.equal(restore('ראה:\n⟦0⟧'), 'ראה:\n```sh\necho ok\n```')
+})

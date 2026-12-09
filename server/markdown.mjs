@@ -128,14 +128,14 @@ export function splitMarkdown(text) {
 
 // For an LLM's second try: each code block and protected span becomes a placeholder
 // the model can't change. `restore(out)` puts them back, or gives null when one
-// didn't come back exactly once.
-export function maskProtected(text) {
+// didn't come back exactly once. `isCodeOnly` (explain simply) masks code blocks only.
+export function maskProtected(text, { isCodeOnly = false } = {}) {
   const kept = []
   const keep = m => { kept.push(m); return placeholder(kept.length - 1) }
   const lines = []
   let block = null
   for (const { line, fenced } of fenceLines(text)) {
-    if (!fenced) { block = null; lines.push(line.replace(PROTECTED, keep)); continue }
+    if (!fenced) { block = null; lines.push(isCodeOnly ? line : line.replace(PROTECTED, keep)); continue }
     if (block) { block.push(line); continue }
     block = [line]
     lines.push(keep(block))
