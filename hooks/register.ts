@@ -16,6 +16,7 @@ import type { ApiContentBlock, EngineInterface, Register, SessionAppendDoor, Ses
 
 const TOOL_TEXT_CAP = 3000
 const READY_TIMEOUT_MS = 10_000
+const SEND_TIMEOUT_MS = 120_000
 
 type Msg = { role: 'user' | 'assistant'; text: string; isPrompt: boolean; tools: string[] }
 type Server = { url: string; token: string }
@@ -211,26 +212,53 @@ async function runClaude($: EngineInterface, m: Line) {
   }
 }
 
-// Keep the submission id after settlement. The bridge can repeat a command.
-const submitted = new Set<string>()
-type PendingSend = { text: string; to: Server }
+// Only expose the text for append matching once the destination is verified.
+type PendingSend = { text?: string; session: string; to: Server }
 const pendingSends = new Map<string, PendingSend>()
 
-function settleSend($: EngineInterface, id: string, result: { state: 'accepted'; uuid?: string } | { state: 'failed'; reason: 'error' }) {
+type SendResult = { state: 'accepted'; uuid?: string } | { state: 'failed'; reason: 'dropped' | 'timeout' | 'stale-session' | 'session-ended' | 'error' }
+type StoredResult = { result: SendResult; to: Server; acknowledged: boolean }
+const sendResults = new Map<string, StoredResult>()
+
+function postSendResult($: EngineInterface, id: string, stored: StoredResult) {
+  void post($, '/send-result', { id, ...stored.result }, stored.to).then(response => {
+    // A late acknowledgement belongs to this result, even if a timeout
+    // has since been replaced with the uuid of the accepted prompt.
+    if (response?.ok) stored.acknowledged = true
+  }).catch(() => undefined)
+}
+
+function settleSend($: EngineInterface, id: string, result: SendResult) {
   const pending = pendingSends.get(id)
   if (!pending) return
-  pendingSends.delete(id)
-  void post($, '/send-result', { id, ...result }, pending.to).catch(() => undefined)
+  // After a timeout keep matching the prompt by text. Only its actual row
+  // corrects the failure. A drop or a boundary rules out a later match.
+  if (sendResults.has(id)) {
+    if (result.state === 'failed') pendingSends.delete(id)
+    if (result.state !== 'accepted' || !result.uuid) return
+  }
+  if (result.state !== 'failed' || result.reason !== 'timeout' || pending.text === undefined) pendingSends.delete(id)
+  const stored = { result, to: pending.to, acknowledged: false }
+  sendResults.set(id, stored)
+  postSendResult($, id, stored)
 }
 
 async function submitSend($: EngineInterface, { id, text, session }: Line) {
-  if (!server || !id || !text?.trim() || submitted.has(id)) return
-  submitted.add(id)
-  pendingSends.set(id, { text, to: server })
+  if (!server || !id || !session || !text?.trim()) return
+  const stored = sendResults.get(id)
+  if (stored) return postSendResult($, id, stored)
+  if (pendingSends.has(id)) return
+  const pending: PendingSend = { session, to: server }
+  pendingSends.set(id, pending)
   try {
-    if (session !== await $.session.id()) throw Error('Session changed')
+    void $.clock.sleep(SEND_TIMEOUT_MS).then(() => settleSend($, id, { state: 'failed', reason: 'timeout' }))
+    if (endedSessions.has(session) || session !== await $.session.id()) {
+      return settleSend($, id, { state: 'failed', reason: 'stale-session' })
+    }
+    if (!pendingSends.has(id)) return // Timed out or ended during the lookup.
+    pending.text = text
     const result = await $.prompt.submit({ text, asUser: true })
-    settleSend($, id, 'text' in result ? { state: 'accepted' } : { state: 'failed', reason: 'error' })
+    settleSend($, id, 'drop' in result ? { state: 'failed', reason: 'dropped' } : { state: 'accepted' })
   } catch {
     settleSend($, id, { state: 'failed', reason: 'error' })
   }
@@ -265,7 +293,12 @@ function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
             if (m.type === 'attached' && m.url && m.token) server = lastServer = { url: m.url, token: m.token }
             if (m.type === 'attached' || m.type === 'failed') resolve(m)
             if (m.type === 'daemon-lost') observed.push('the daemon went away')
-            if (m.type === 'reconnected') replayMissed($)
+            if (m.type === 'reconnected') {
+              replayMissed($)
+              for (const [id, stored] of sendResults) {
+                if (!stored.acknowledged && stored.to === server) postSendResult($, id, stored)
+              }
+            }
             if (m.type === 'send') void submitSend($, m)
             if (m.type === 'fork' || m.type === 'haiku') void runClaude($, m)
           }
@@ -318,12 +351,16 @@ export const register: Register = on => {
   })
 
   on('session.append', async ($, e, next) => {
+    // A slow append can finish after /clear and a new Send with the same text.
+    const isSendPrompt = e.agentId === undefined && e.door === 'prompt' && e.origin.kind === 'plugin'
+      && 'name' in e.origin && e.origin.name === $.plugin.name
+    const candidates = isSendPrompt ? [...pendingSends].filter(([, pending]) => pending.text !== undefined) : []
     const stored = await next(e)
     if (e.agentId === undefined && stored.deny === undefined) {
-      if (e.door === 'prompt' && e.origin.kind === 'plugin' && 'name' in e.origin && e.origin.name === $.plugin.name) {
+      if (candidates.length) {
         const text = textOf(stored.message.content)
-        for (const [id, pending] of pendingSends) {
-          if (pending.text !== text) continue
+        for (const [id, pending] of candidates) {
+          if (pending.text !== text || !pendingSends.has(id)) continue
           settleSend($, id, { state: 'accepted', uuid: stored.uuid })
           break
         }
@@ -375,6 +412,12 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      endedSessions.add(e.sessionId)
+      for (const [id, pending] of pendingSends) {
+        if (pending.session === e.sessionId) settleSend($, id, { state: 'failed', reason: 'session-ended' })
+      }
+    }
     await observe($, `session.end ${e.reason}: ending ${e.sessionId}`)
     // Any end but a /clear or an in-place resume ends this terminal's attachment at once.
     if (e.reason !== 'clear' && e.reason !== 'resume') {
@@ -387,7 +430,6 @@ export const register: Register = on => {
     // id and directory read once the engine's end step is done. Whether that
     // read is already the new session is up to the engine: if not, the daemon
     // ignores it and waits for the next push (a turn, or /sidechat).
-    endedSessions.add(e.sessionId)
     const boundary = { session: e.sessionId, reason: e.reason }
     mirrorQueue = mirrorQueue.then(() => post($, '/boundary', boundary)).then(() => undefined)
       .catch(err => $.ui.log(`sidechat: boundary push failed: ${err}`, { to: 'debug' }))
