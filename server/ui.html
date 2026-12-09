@@ -532,7 +532,6 @@ function foot(meta) {
 const newView = () => ({
   chat: new Map(), // id -> Ask item
   blocks: new Map(), // key -> mirror block
-  history: [], // earlier turns the mod's buffer missed: English, read-only
   turns: new Map(), // key of a turn's first translatable block (its prompt, when buffered) -> the turn's blocks, for Translate
   open: new Set(), // tool groups the reader opened
   original: new Set(), // translated rows showing their English
@@ -630,12 +629,6 @@ function rows() {
       out.push(group = g)
     }
   }
-  view.history.forEach((h, i) => {
-    if (h.kind === 'tool') step(`h${i}`, { text: oneLine(h.text) })
-    else add({ id: `h${i}`, kind: h.kind, cls: 'mirror-row old', html: () => `${who(h.kind === 'prompt' ? STR.youToClaude : STR.claude)}${message(`h${i}`, md(String(h.text)))}` })
-  })
-  group = undefined
-
   const blocks = [...view.blocks.values()].sort((a, b) => a.seq - b.seq)
   const results = new Map(blocks.filter(b => b.kind === 'tool-result').map(b => [b.toolUseId, b]))
   view.turns = new Map()
@@ -1461,7 +1454,6 @@ function connect() {
     m.snap = rest
     m.view.chat = new Map(chat.map(x => [x.id, x]))
     m.view.blocks = new Map(mirror.blocks.map(b => [b.key, b]))
-    m.view.history = mirror.history
   }, s => {
     showSnapshot(s)
     showTitle()

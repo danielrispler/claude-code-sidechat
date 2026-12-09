@@ -227,3 +227,64 @@ test('Mirror translations still queued when the attachment closes are never sent
   await waitFor(() => a.attachment.snapshot().mirror.blocks.every(b => !b.isTranslating), 'the queue to drain')
   assert.equal(api.requests.length - before, 1, 'only the call already in flight went out')
 })
+
+// Turns from before Sidechat joined, as the mod reads them from the session message list.
+const history = [
+  { kind: 'prompt', text: 'Before Sidechat.' },
+  { kind: 'reply', text: 'Earlier answer.' },
+  { kind: 'tool', text: 'Bash {"command":"ls"}' },
+]
+
+test('earlier history becomes keyed Earlier turn blocks ahead of the buffer, and an explicit Translate translates one', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { language: 'he', mirrorMode: 'smart', smartEngine: 'test' })
+  a.attachment.updateSettings({ autoTranslate: true })
+  const before = api.requests.length
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, history, blocks: [{ kind: 'prompt', uuid: 'p1', index: 0, text: 'In the buffer.', n: 1 }] })
+  const { mirror } = a.attachment.snapshot()
+  assert.equal('history' in mirror, false, 'no separate history list')
+  assert.deepEqual(mirror.blocks.map(b => [b.kind, b.text ?? `${b.tool} ${b.input}`]), [
+    ['prompt', 'Before Sidechat.'], ['reply', 'Earlier answer.'], ['tool', 'Bash {"command":"ls"}'], ['prompt', 'In the buffer.'],
+  ])
+  const earlier = mirror.blocks.slice(0, 3)
+  assert.ok(earlier.every(b => typeof b.key === 'string' && b.isEarlier === true && b.isNew === false), 'keyed Earlier turns')
+  assert.equal(new Set(mirror.blocks.map(b => b.key)).size, 4)
+  const shownOrder = a.events.filter(e => e.event === 'block').map(e => e.data.key)
+  assert.deepEqual(shownOrder, mirror.blocks.map(b => b.key), 'the window gets them in order')
+  assert.ok(mirror.blocks.every((b, i) => i === 0 || mirror.blocks[i - 1].seq < b.seq), 'they sort first in the timeline')
+
+  await new Promise(r => setTimeout(r, 200))
+  assert.equal(api.requests.length, before, 'nothing translates an Earlier turn on its own, even with paid Auto-mirror')
+  a.attachment.translate({ keys: [earlier[1].key], engine: shown(a, 'test') })
+  const done = await waitFor(() => a.attachment.snapshot().mirror.blocks.find(b => b.key === earlier[1].key).translation, 'the Earlier turn’s translation')
+  assert.equal(done, 'שלום `code`')
+  assert.equal(api.requests.length - before, 1)
+  assert.match(JSON.stringify(api.requests.at(-1).body.messages), /Earlier answer\./)
+  await a.attachment.close()
+})
+
+test('history sent again, or a replay after a reconnect, never duplicates an Earlier turn nor drops its translation', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { language: 'he', mirrorMode: 'smart', smartEngine: 'test' })
+  const p1 = { kind: 'prompt', uuid: 'p1', index: 0, text: 'In the buffer.', n: 1 }
+  const r1 = { kind: 'reply', uuid: 'r1', index: 0, text: 'Live.', n: 2 }
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, history, blocks: [p1] })
+  a.attachment.receiveMirror({ session: 'session-a', blocks: [r1] })
+  const reply = a.attachment.snapshot().mirror.blocks[1]
+  a.attachment.translate({ keys: [reply.key], engine: shown(a, 'test') })
+  await waitFor(() => a.attachment.snapshot().mirror.blocks[1].translation, 'the Earlier turn’s translation')
+
+  const shownBefore = a.events.length
+  // A second /sidechat sends its opening again; a reconnect replays the buffer.
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, history, blocks: [p1, r1] })
+  a.attachment.receiveMirror({ session: 'session-a', replayThrough: 2, blocks: [p1, r1] })
+  const { mirror } = a.attachment.snapshot()
+  assert.deepEqual(mirror.blocks.map(b => b.text ?? b.tool), ['Before Sidechat.', 'Earlier answer.', 'Bash', 'In the buffer.', 'Live.'])
+  assert.equal(mirror.blocks[1].translation, 'שלום `code`', 'the translation stays')
+  assert.equal(a.events.length, shownBefore, 'the window is shown nothing new')
+
+  // A longer history that ends at the same place (the mod's list reached further back) adds only the new turn, first.
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, history: [{ kind: 'prompt', text: 'Older still.' }, ...history], blocks: [] })
+  assert.deepEqual(a.attachment.snapshot().mirror.blocks.map(b => b.text ?? b.tool), ['Older still.', 'Before Sidechat.', 'Earlier answer.', 'Bash', 'In the buffer.', 'Live.'])
+  await a.attachment.close()
+})
