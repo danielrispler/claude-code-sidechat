@@ -1427,6 +1427,36 @@ async function fastBlock(s, win, text, uuid = 'r1', ms = 6000) {
   await waitFor(() => (block = win.frames().filter(f => f.event === 'block' && f.data.uuid === uuid && !f.data.isTranslating && (f.data.translation !== undefined || f.data.error)).at(-1)?.data), ms)
   return block
 }
+
+for (const first of ['block', 'result']) {
+  test(`a Send prompt bypasses automatic and requested translation with the ${first} first`, async () => {
+    const { log, env } = appleEnv()
+    const s = await start({ settings: { smartEngine: 'test', autoTranslate: true, language: 'he' }, env })
+    const win = await openWindow(s)
+    try {
+      assert.equal((await settledFast(win)).state, 'ready')
+      const { revision } = win.snapshot().engines.find(e => e.id === 'test')
+      const draft = await (await post(s, '/send-draft', { original: 'בדוק', engine: { id: 'test', revision } })).json()
+      const english = 'Check this.'
+      assert.equal((await post(s, '/send-approve', { draft, english })).status, 204)
+      const before = api.requests.length
+      const accept = () => modPost(s, '/send-result', { id: draft.id, state: 'accepted', uuid: 'sent' })
+      if (first === 'result') await accept()
+      await modPost(s, '/mirror', { session: 'test-session', blocks: [{ ...prompt('sent', english), sendId: draft.id }] })
+      const block = (await snapshotOf(s)).mirror.blocks[0]
+      assert.equal(block.sendId, draft.id)
+      await post(s, '/translate', { keys: [block.key] })
+      if (first === 'block') await accept()
+      await post(s, '/translate', { keys: [block.key], retry: true })
+      // This ordinary terminal prompt drains earlier translation work and proves Fast was active.
+      await modPost(s, '/mirror', { session: 'test-session', blocks: [prompt('typed', english)] })
+      assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'typed' && f.data.translation === 'CHECK THIS.')))
+      assert.deepEqual(stubLog(log).filter(line => line.startsWith('translate ')), ['translate en>he'])
+      assert.equal(api.requests.length, before)
+      assert.ok(!win.frames().some(f => f.data.uuid === 'sent' && f.data.isTranslating))
+    } finally { await win.close(); s.parent.kill('SIGKILL') }
+  })
+}
 const REPLY = 'Fixed in `server.mjs` and src/apple.mjs, see https://example.com/a and ~/notes.\n\n```js\nconst x = 1\n```'
 
 test('Fast translates prose on device, keeping code, inline code, URLs and paths intact, at no cost', async () => {

@@ -305,6 +305,9 @@ test('a repeated Send submits once as the user and takes its uuid from the match
   resolveSubmit()
   await new Promise<void>(r => setTimeout(r, 50))
   expect(submitted).toEqual([[text, origin]])
+  expect(fake.mirror().flatMap(p => p.body.blocks).map(b => [b.uuid, b.sendId])).toEqual([
+    ['foreign', undefined], ['different', undefined], ['row-17', 'send-1'],
+  ])
   expect(fake.posts.filter(p => p.path === '/send-result').map(p => p.body)).toEqual([
     { id: 'send-1', state: 'accepted', uuid: 'row-17' },
   ])
@@ -325,5 +328,9 @@ test('without an append, the submit result reports acceptance or failure', async
   for (let i = 0; i < 20 && results().length < 2; i++) await new Promise<void>(r => setTimeout(r, 5))
   expect(results().find(x => x.id === 'ok')).toEqual({ id: 'ok', state: 'accepted' })
   expect(results().find(x => x.id === 'refused')).toEqual({ id: 'refused', state: 'failed', reason: 'error' })
+  await $.session.append({ uuid: 'late-row', door: 'prompt', origin: { kind: 'plugin', name: 'sidechat', asUser: true },
+    message: { type: 'user', content: [{ type: 'text', text: 'ok' }] } } as never)
+  await open($)
+  expect(fake.mirror().at(-1)?.body.blocks.find((b: Pushed) => b.uuid === 'late-row')?.sendId).toBe('ok')
   fake.release()
 })
