@@ -175,6 +175,8 @@
   #mode button[aria-pressed="true"], #send { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
   #mode button[aria-pressed="true"]:enabled:hover, #send:enabled:hover { background: #e68a6c; }
 
+  #translate-batch { align-self: flex-start; margin-block-start: 8px;
+    margin-inline: max(16px, calc((100% - var(--timeline)) / 2)); }
   #log { flex: 1; min-block-size: 0; overflow-y: auto; padding-block: 8px 24px;
     padding-inline: max(16px, calc((100% - var(--timeline)) / 2)); display: flex; flex-direction: column; gap: 10px; }
   .msg, .mirror-row { padding: 10px 14px; border-radius: var(--r2); background: var(--bg-2); overflow-wrap: anywhere; }
@@ -345,6 +347,7 @@
 </div>
 <div id="banner" role="status"></div>
 <div id="tab-state" role="status"></div>
+<button id="translate-batch" type="button" hidden></button>
 <main id="log"></main>
 <footer class="composer-dock">
   <div class="composer">
@@ -452,6 +455,7 @@ const STR = {
   mirrorWho: 'MIRROR · {label}', youToClaude: 'You → Claude', claude: 'Claude', toolStep: '{n} tool step · {last}', toolSteps: '{n} tool steps · {last}', answerQueued: 'Answer · Queued',
   answered: '✓ answered in terminal', waiting: 'waiting: answer in the terminal',
   translate: 'Translate', translating: 'Translating…', retry: 'Retry', retryWithSmart: 'Retry with Smart',
+  translateBatch: 'Translate next {batchSize} ({remaining} left)',
   showOriginal: 'Show Original', showTranslation: 'Show Translation', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed',
   explainChip: 'Explain simply what happened in the latest turn.',
   risks: 'Risks?', risksChip: 'What are the risks of this change?',
@@ -585,6 +589,16 @@ const who = label => `<div class="who" dir="ltr">${esc(str('mirrorWho', { label 
 // target language (one in an old language keeps showing until replaced) and not already on their way.
 const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind)
   && (x.translation === undefined || x.translationLanguage !== settings.language) && !x.isTranslating)
+const BATCH_SIZE = 10
+function untranslatedTurns() {
+  if (displayedRoute?.kind !== 'paid' || isReadOnly(tab)) return []
+  return [...view.turns.keys()].map(untranslated).filter(blocks => blocks.length)
+}
+const translateBatch = $('translate-batch')
+translateBatch.onclick = () => {
+  const keys = untranslatedTurns().reverse().slice(0, BATCH_SIZE).flatMap(blocks => blocks.map(b => b.key))
+  if (keys.length) engineAction('/translate', 'smartEngine', { keys })
+}
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
 const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, str('translate')) : '')
 const actions = b => (isReadOnly(tab) ? '' : retry(b) + turnAction(b)) + translating(b)
@@ -670,6 +684,12 @@ function paint() {
   const log = $('log')
   const atBottom = isAtBottom()
   const list = rows()
+  const remaining = untranslatedTurns().length
+  translateBatch.hidden = !remaining
+  if (remaining) {
+    const label = str('translateBatch', { batchSize: Math.min(BATCH_SIZE, remaining), remaining })
+    if (translateBatch.textContent !== label) translateBatch.textContent = label
+  }
   const ids = new Set(list.map(r => `m-${r.id}`))
   for (const el of [...log.children]) if (!ids.has(el.id)) { drawn.delete(el.id); el.remove() }
   let prev
@@ -1081,6 +1101,7 @@ function applyReadOnly() {
   applyTabActionState(menuFor ?? tab)
   for (const id of CONTROLS) $(id).disabled = locked
   if (locked) for (const id of ['fast', 'smart', 'auto']) $(id).disabled = true
+  if (locked) translateBatch.hidden = true
   for (const b of document.querySelectorAll('[data-chip]')) b.disabled = locked
 }
 

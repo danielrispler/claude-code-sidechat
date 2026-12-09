@@ -369,6 +369,40 @@ test('Translate and Retry post only when clicked; the retry label follows the mo
   assert.match(w.log.querySelector('[data-kind="prompt"]').textContent, /Translating…/)
 })
 
+test('Smart batches the next ten untranslated turns newest first, including after a target change', () => {
+  const w = openWindow()
+  const turns = Array.from({ length: 14 }, (_, i) => block('prompt', { text: `Earlier turn ${i + 1}`, isEarlier: true }))
+  const s = snapshot({ blocks: [...turns].reverse() })
+  const paid = { kind: 'paid', token: 'smart-route' }
+  const smart = { ...s.settings, mirrorMode: 'smart', autoTranslate: true }
+  w.emit('snapshot', { ...s, settings: smart, mirrorRoute: paid })
+
+  const batch = () => w.$('#translate-batch:not([hidden])')
+  assert.equal(batch()?.textContent, 'Translate next 10 (14 left)')
+  assert.ok(w.log.querySelector('[data-translate]'), 'per-turn Translate stays available')
+  assert.deepEqual(w.posts, [], 'opening on Smart spends nothing')
+  const request = keys => ({ path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys } })
+  const newest = turns.slice(4).reverse()
+  w.click(batch())
+  assert.deepEqual(w.posts, [request(newest.map(b => b.key))])
+
+  const land = b => w.emit('block', { ...b, translation: 'תרגום', via: 'smart', translationLanguage: 'he', ...HE })
+  newest.forEach(land)
+  assert.equal(batch()?.textContent, 'Translate next 4 (4 left)')
+  const oldest = turns.slice(0, 4).reverse()
+  w.click(batch())
+  assert.deepEqual(w.posts, [request(newest.map(b => b.key)), request(oldest.map(b => b.key))])
+  oldest.forEach(land)
+  assert.equal(batch(), null, 'the button disappears when the backlog is empty')
+
+  const changed = { settings: { ...smart, language: 'es', autoTranslate: false }, target: { code: 'es', dir: 'ltr' }, mirrorRoute: paid }
+  w.emit('settings', changed)
+  assert.equal(batch()?.textContent, 'Translate next 10 (14 left)', 'old-language turns count with Auto-mirror off')
+  assert.equal(w.posts.length, 2, 'switching languages spends nothing')
+  w.emit('settings', { ...changed, settings: { ...changed.settings, mirrorMode: 'fast' }, fast: { state: 'ready', target: 'es' }, mirrorRoute: { kind: 'free' } })
+  assert.equal(batch(), null, 'a free route has no batch button')
+})
+
 test('after a language switch, a turn translated into the old language shows that translation and a Translate action', () => {
   const w = openWindow()
   const p = block('prompt', { text: 'fix the bug', translation: 'תקן את הבאג', via: 'smart', translationLanguage: 'he', ...HE })
