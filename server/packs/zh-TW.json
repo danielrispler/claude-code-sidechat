@@ -19,6 +19,8 @@
   "asks": "{n} 次提問",
   "translation1": "{n} 則翻譯",
   "translations": "{n} 則翻譯",
+  "queuedSend1": "{n} 則待傳送訊息",
+  "queuedSends": "{n} 則待傳送訊息",
   "reconnectingNote": "正在重新連線至終端機…自動作業已暫停。",
   "endedNote": "此工作階段已結束。關閉分頁前，時間軸仍可閱讀。",
   "profiles": "引擎設定檔",

@@ -19,6 +19,8 @@
   "asks": "{n} consultas",
   "translation1": "{n} traducción",
   "translations": "{n} traducciones",
+  "queuedSend1": "{n} envío en cola",
+  "queuedSends": "{n} envíos en cola",
   "reconnectingNote": "Reconectando con el terminal… El trabajo automático está en pausa.",
   "endedNote": "Esta sesión finalizó. Su cronología sigue siendo legible hasta que la cierres.",
   "profiles": "Perfiles de motor",

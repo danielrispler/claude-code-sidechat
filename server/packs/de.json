@@ -19,6 +19,8 @@
   "asks": "{n} Anfragen",
   "translation1": "{n} Übersetzung",
   "translations": "{n} Übersetzungen",
+  "queuedSend1": "{n} ausstehende Nachricht",
+  "queuedSends": "{n} ausstehende Nachrichten",
   "reconnectingNote": "Verbindung zum Terminal wird wiederhergestellt… Automatische Aufgaben sind pausiert.",
   "endedNote": "Diese Sitzung wurde beendet. Ihr Verlauf bleibt lesbar, bis du sie schließt.",
   "profiles": "Engine-Profile",

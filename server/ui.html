@@ -469,6 +469,7 @@ const STR = {
   dismissLoss: 'Its Sidechat history (the Mirror and the Ask thread) is discarded. Claude Code itself is not stopped: its terminal keeps running, and /sidechat there joins it again.',
   pendingWork: 'Pending work is cancelled: {items}.', noPendingWork: 'It has no pending work.',
   ask1: '{n} Ask', asks: '{n} Asks', translation1: '{n} translation', translations: '{n} translations',
+  queuedSend1: '{n} queued Send', queuedSends: '{n} queued Sends',
   reconnectingNote: 'Reconnecting to its terminal… Automatic work is paused.',
   endedNote: 'This session ended. Its timeline stays readable until you dismiss it.',
   profiles: 'Engine profiles', profile: 'Profile', newProfile: 'New profile', preset: 'Preset', custom: 'Custom', close: 'Close',
@@ -816,6 +817,8 @@ function sendHtml(item) {
   return `<div class="tag">${esc(str('sendToSession'))} <span class="badge">${esc(str(item.state))}</span>${edited}${reason}</div>`
     + `<div class="body" dir="${dirOf(item)}"${langAttr(item)}>${esc(item.original)}</div>`
     + `<div class="body" dir="ltr" lang="en">${esc(item.english)}</div>`
+    + (item.state === 'queued' && !isReadOnly(tab)
+      ? `<button type="button" class="cancel" data-cancel-send="${esc(item.id)}">${esc(str('cancel'))}</button>` : '')
 }
 
 // What the timeline shows, in order: { id, kind, cls, html(), cancel? }. Consecutive tool steps share one collapsed row.
@@ -840,7 +843,8 @@ function rows() {
     if (!turn && TRANSLATABLE.has(b.kind)) view.turns.set(b.key, turn = [])
     turn?.push(b)
   }
-  const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values(), ...view.sends.values()].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+  const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values(), ...view.sends.values()].sort((a, b) =>
+    Number(a.state === 'queued') - Number(b.state === 'queued') || (a.seq ?? 0) - (b.seq ?? 0))
   for (const x of items) {
     if (view.sends.has(x.id)) {
       add({ id: x.id, kind: 'send', cls: 'mirror-row send-card', html: () => sendHtml(x) })
@@ -914,7 +918,12 @@ function paint() {
 $('log').addEventListener('click', e => {
   const b = e.target.closest('button')
   if (!b) return
-  if (b.dataset.setup !== undefined) {
+  if (b.dataset.cancelSend !== undefined) {
+    b.disabled = true
+    post('/send-cancel', { id: b.dataset.cancelSend }).then(res => {
+      if (!res.ok) b.disabled = false
+    }).catch(() => { b.disabled = false; banner(str('down')) })
+  } else if (b.dataset.setup !== undefined) {
     openProfileEditor()
   } else if (b.dataset.switchAsk || b.dataset.switchSmart) {
     const patch = b.dataset.switchAsk ? { askEngine: b.dataset.switchAsk } : { smartEngine: b.dataset.switchSmart }
@@ -1287,7 +1296,12 @@ const listOf = items => new Intl.ListFormat(document.documentElement.lang || 'en
 function labelDismissal(m) {
   const asks = [...m.view.chat.values()].filter(x => x.kind === 'answer' && !x.done).length
   const translations = [...m.view.blocks.values()].filter(b => b.isTranslating).length
-  const pending = [asks && counted(asks, 'ask1', 'asks'), translations && counted(translations, 'translation1', 'translations')].filter(Boolean)
+  const queued = [...m.view.sends.values()].filter(s => s.state === 'queued').length
+  const pending = [
+    asks && counted(asks, 'ask1', 'asks'),
+    translations && counted(translations, 'translation1', 'translations'),
+    queued && counted(queued, 'queuedSend1', 'queuedSends'),
+  ].filter(Boolean)
   const e = m.entry
   $('dismiss-title').textContent = str('dismissTitle', { tab: `${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}` })
   $('dismiss-pending').textContent = pending.length ? str('pendingWork', { items: listOf(pending) }) : str('noPendingWork')
@@ -1891,6 +1905,7 @@ function connect() {
     const m = models.get(id)
     if (!m) return
     keep(m, data)
+    if (dismissDialog.open && dismissDialog.dataset.tab === id) labelDismissal(m)
     if (id === shown) show(data, m)
     markNav()
     seen()
@@ -1950,7 +1965,10 @@ function connect() {
     showScope()
     paint()
   })
-  on('send', (m, x) => m.view.sends.set(x.id, x), paint)
+  on('send', (m, x) => {
+    if (x.state === 'cancelled') m.view.sends.delete(x.id)
+    else m.view.sends.set(x.id, x)
+  }, paint)
   on('msg', (m, x) => {
     if (isNewAnswer(m, x)) m.unread = true
     m.view.chat.set(x.id, x)

@@ -290,6 +290,8 @@ test('a repeated Send submits once as the user and takes its uuid from the match
     await held
     return { text: e.text }
   })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await open($)
   deliver(line + line)
@@ -308,6 +310,14 @@ test('a repeated Send submits once as the user and takes its uuid from the match
   expect(fake.posts.filter(p => p.path === '/send-result').map(p => p.body)).toEqual([
     { id: 'send-1', state: 'accepted', uuid: 'row-17' },
   ])
+  await $.turn.start({ turnId: 'one', text } as never)
+  await $.turn.complete({ turnId: 'one', answer: 'Done' } as never)
+  await $.turn.start({ turnId: 'two', text: 'Another turn' } as never)
+  await $.turn.complete({ turnId: 'two', answer: 'Done' } as never)
+  expect(fake.posts.filter(p => p.path === '/turn' && p.body.state === 'completed').map(p => p.body)).toEqual([
+    { session: 's1', cwd: '/repo', turnId: 'one', state: 'completed', sendId: 'send-1' },
+    { session: 's1', cwd: '/repo', turnId: 'two', state: 'completed' },
+  ])
   fake.release()
 })
 
@@ -325,5 +335,22 @@ test('without an append, the submit result reports acceptance or failure', async
   for (let i = 0; i < 20 && results().length < 2; i++) await new Promise<void>(r => setTimeout(r, 5))
   expect(results().find(x => x.id === 'ok')).toEqual({ id: 'ok', state: 'accepted' })
   expect(results().find(x => x.id === 'refused')).toEqual({ id: 'refused', state: 'failed', reason: 'error' })
+  fake.release()
+})
+
+test('only main-session turns report their start and completion to the daemon', async ($, on) => {
+  const fake = fakeServer(on)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  await $.turn.start({ turnId: 'main', text: 'begin' } as never)
+  await $.turn.start({ turnId: 'child', text: 'help', agentId: 'a' } as never)
+  await $.turn.complete({ answer: 'done', turnId: 'child', agentId: 'a' } as never)
+  await $.turn.complete({ answer: 'done', turnId: 'main' } as never)
+  expect(fake.posts.filter(p => p.path === '/turn').map(p => p.body)).toEqual([
+    { session: 's1', cwd: '/repo', turnId: 'main', state: 'started' },
+    { session: 's1', cwd: '/repo', turnId: 'main', state: 'completed' },
+  ])
   fake.release()
 })

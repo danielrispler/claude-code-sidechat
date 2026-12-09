@@ -64,6 +64,14 @@ async function post($: EngineInterface, path: string, body: unknown, to = server
   })
 }
 
+async function reportTurn($: EngineInterface, turnId: string, state: 'started' | 'completed', sendId?: string) {
+  const to = server
+  if (!to) return
+  const [session, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+  await post($, '/turn', { session, cwd, turnId, state, sendId }, to)
+    .catch(err => $.ui.log(`sidechat: turn report failed: ${err}`, { to: 'debug' }))
+}
+
 // A row the person typed: user text, not a tool result.
 const isPrompt = (m: SessionMessage) => m.role === 'user' && m.text.trim() !== '' && !m.toolResults?.length
 
@@ -215,11 +223,15 @@ async function runClaude($: EngineInterface, m: Line) {
 const submitted = new Set<string>()
 type PendingSend = { text: string; to: Server }
 const pendingSends = new Map<string, PendingSend>()
+// The result POST can reach the daemon after the turn report. Name the Send
+// on its completion so a racing terminal turn cannot release the queue.
+let acceptedThisTurn: string | undefined
 
 function settleSend($: EngineInterface, id: string, result: { state: 'accepted'; uuid?: string } | { state: 'failed'; reason: 'error' }) {
   const pending = pendingSends.get(id)
   if (!pending) return
   pendingSends.delete(id)
+  if (result.state === 'accepted' && pending.to === server) acceptedThisTurn = id
   void post($, '/send-result', { id, ...result }, pending.to).catch(() => undefined)
 }
 
@@ -333,9 +345,17 @@ export const register: Register = on => {
     return stored
   })
 
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) await reportTurn($, e.turnId, 'started')
+    return next(e)
+  })
+
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId === undefined) {
+      const sendId = acceptedThisTurn
+      acceptedThisTurn = undefined
+      await reportTurn($, e.turnId, 'completed', sendId)
       await pushTranscript($).catch(err => $.ui.log(`sidechat: transcript push failed: ${err}`, { to: 'debug' }))
     }
     return done
@@ -375,6 +395,7 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    acceptedThisTurn = undefined
     await observe($, `session.end ${e.reason}: ending ${e.sessionId}`)
     // Any end but a /clear or an in-place resume ends this terminal's attachment at once.
     if (e.reason !== 'clear' && e.reason !== 'resume') {

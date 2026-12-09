@@ -101,7 +101,7 @@ const sameRoute = (a, b) => a?.kind === b.kind && a.token === b.token
 // With `env` (its terminal's PATH and Claude config folder), each child runs
 // with those in place of the daemon's own.
 // `moved()` is told when the session's space or branch changed.
-export function createAttachment({ user, session, cwd, env, token, defaults = {}, dir, send, isWatched, deliver, startHelper: spawnChild, apple, log, moved = () => {} }) {
+export function createAttachment({ user, session, cwd, env, token, defaults = {}, dir, send, isWatched, isLive = () => true, deliver, startHelper: spawnChild, apple, log, moved = () => {} }) {
   const { profiles } = user
   const PROJECT = basename(cwd)
   let sessionId = session
@@ -113,6 +113,11 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
   let seq = 0
   let threadStart = 0
   const sends = new Map() // approved Sends, in this tab only
+  const sendQueue = []
+  let activeTurn
+  // Acceptance can precede turn.start, and completion can beat the result POST.
+  // Both must arrive before a second Send can enter the engine's queue.
+  let awaitingSendResult, awaitingSendTurn
   const chat = [] // Ask timeline: { id, seq, kind: 'user'|'answer'|'divider', text, meta, done }
   // Mirror turns, kept apart from the Ask thread. `blocks` come from the mod's
   // buffer (POST /mirror), each keyed by session, row uuid, block index and a
@@ -269,7 +274,7 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
       smartUsesCredit: !isPassThrough(target, settings.style),
     }
   }
-  const snapshot = () => ({ chat, mirror, sends: [...sends.values()], engines: user.engines(), presets: PRESETS, languages: LANGUAGES, languageChosen: user.languageChosen(), usage, title, ...preferences() })
+  const snapshot = () => ({ chat, mirror, sends: [...sends.values()].filter(item => item.state !== 'cancelled'), engines: user.engines(), presets: PRESETS, languages: LANGUAGES, languageChosen: user.languageChosen(), usage, title, ...preferences() })
   // The shared engine list changed: fall back from a removed engine and drop consent for a changed destination.
   const unwatch = user.watch(() => {
     if (!Object.hasOwn(profiles, settings.smartEngine)) settings.smartEngine = 'claude-haiku'
@@ -760,6 +765,8 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
   function startOver(old) {
     log('session ended; waiting for the next')
     isWaiting = true
+    activeTurn = awaitingSendResult = awaitingSendTurn = undefined
+    sendQueue.length = 0
     retired = new Set([old])
     epoch++
     ;({ promise: verified, resolve: verify } = Promise.withResolvers())
@@ -830,22 +837,59 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
     return { json: { ...draft, receipt: reviewReceipt(draft) } }
   }
 
+  function dispatchNextSend() {
+    if (!sendQueue.length || activeTurn || awaitingSendResult || awaitingSendTurn || !isLive() || isClosed || isWaiting) return
+    const item = sendQueue.shift()
+    awaitingSendResult = awaitingSendTurn = item.id
+    item.state = 'sending'
+    send('send', item)
+    deliver({ type: 'send', id: item.id, session: sessionId, text: item.english })
+  }
+
+  function reportTurn({ session, cwd, turnId, state, sendId }) {
+    if (!str(turnId) || !['started', 'completed'].includes(state)) return 400
+    if (!str(session) || (session !== sessionId && !isAbsolute(str(cwd)))) return 409
+    if (!observe(session, cwd)) return 409
+    if (state === 'started') activeTurn = turnId
+    else {
+      const finishedActiveTurn = activeTurn === turnId
+      if (finishedActiveTurn) activeTurn = undefined
+      if (sendId === awaitingSendTurn || (finishedActiveTurn && !awaitingSendResult)) awaitingSendTurn = undefined
+      dispatchNextSend()
+    }
+  }
+
   function approveSend({ draft, english, edited }) {
     if (sends.has(draft?.id)) return
     if (!draft || !str(english).trim()) return 400
     if (isWaiting || isClosed || draft.receipt !== reviewReceipt(draft)) return 409
     const { id, original, lang, dir } = draft
-    const item = { id, original, lang, dir, english, edited: edited === true || english !== draft.english, state: 'sending', seq: ++seq }
+    const item = { id, original, lang, dir, english, edited: edited === true || english !== draft.english, state: 'queued', seq: ++seq }
     sends.set(id, item)
     send('send', item)
-    deliver({ type: 'send', id, session: sessionId, text: english })
+    sendQueue.push(item)
+    dispatchNextSend()
   }
 
   // ---- what the server routes here -----------------------------------------
   // Each returns an HTTP status when the answer is not 204, or { json } for a body.
   return {
     snapshot,
-    reviewSend, approveSend,
+    reviewSend, approveSend, reportTurn,
+    reconnected() {
+      activeTurn = undefined
+      if (!awaitingSendResult) awaitingSendTurn = undefined
+      dispatchNextSend()
+    },
+    cancelSend({ id }) {
+      const index = sendQueue.findIndex(item => item.id === id)
+      if (index < 0) return 409
+      sendQueue.splice(index, 1)
+      // Retain the id so a late repeat approval cannot restore a withdrawn Send.
+      const cancelled = { id, state: 'cancelled' }
+      sends.set(id, cancelled)
+      send('send', cancelled)
+    },
     receiveSendResult({ id, state, reason, uuid }) {
       const item = sends.get(id)
       if (!item) return 409
@@ -855,6 +899,11 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
       if (state === 'accepted' && typeof uuid === 'string') item.uuid = uuid
       if (state === 'failed') item.reason = reason
       send('send', item)
+      if (id === awaitingSendResult) {
+        awaitingSendResult = undefined
+        if (state === 'failed') awaitingSendTurn = undefined
+        dispatchNextSend()
+      }
     },
     title: () => title,
     space: () => space,

@@ -19,6 +19,8 @@
   "asks": "{n} 次提问",
   "translation1": "{n} 条翻译",
   "translations": "{n} 条翻译",
+  "queuedSend1": "{n} 条待发送消息",
+  "queuedSends": "{n} 条待发送消息",
   "reconnectingNote": "正在重新连接终端…自动任务已暂停。",
   "endedNote": "此会话已结束。在关闭之前，时间线仍可查看。",
   "profiles": "引擎配置",

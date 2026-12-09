@@ -245,6 +245,118 @@ const SESSION = [
   { role: 'assistant', text: 'NEWEST-PART done', isPrompt: false, tools: [] },
 ]
 
+const reportTurn = (s, turnId, state, session = 'test-session') =>
+  modPost(s, '/turn', { session, turnId, state })
+
+async function approveEnglish(s, original) {
+  const draft = await (await post(s, '/send-draft', { original })).json()
+  assert.equal((await post(s, '/send-approve', { draft, english: draft.english })).status, 204)
+  return draft
+}
+
+test('busy sessions queue Sends in approval order and give each its own turn', async () => {
+  const s = await start()
+  try {
+    assert.equal((await reportTurn(s, 'terminal', 'started')).status, 204)
+    const first = await approveEnglish(s, 'First')
+    const second = await approveEnglish(s, 'Second')
+    const states = async () => (await snapshotOf(s)).sends.map(x => x.state)
+    assert.deepEqual(await states(), ['queued', 'queued'])
+    await reportTurn(s, 'other', 'completed')
+    assert.deepEqual(await states(), ['queued', 'queued'])
+    await reportTurn(s, 'terminal', 'completed')
+    assert.deepEqual(await states(), ['sending', 'queued'])
+    // The engine appends the prompt before reporting its turn start.
+    await modPost(s, '/send-result', { id: first.id, state: 'accepted', uuid: 'row-1' })
+    assert.deepEqual(await states(), ['accepted', 'queued'])
+    await reportTurn(s, 'first', 'started')
+    await reportTurn(s, 'first', 'completed')
+    assert.deepEqual(await states(), ['accepted', 'sending'])
+    const commands = () => s.lines.filter(m => m.type === 'send')
+    assert.ok(await waitFor(() => commands().length === 2))
+    assert.deepEqual(commands().map(m => m.id), [first.id, second.id])
+  } finally { s.parent.kill() }
+})
+
+test('a Queued Send can be withdrawn, even if its approval repeats, and a dispatched Send cannot', async () => {
+  const s = await start()
+  try {
+    await reportTurn(s, 'work', 'started')
+    const dropped = await approveEnglish(s, 'Withdraw me')
+    const kept = await approveEnglish(s, 'Keep me')
+    assert.equal((await post(s, '/send-cancel', { id: dropped.id })).status, 204)
+    await post(s, '/send-approve', { draft: dropped, english: dropped.english })
+    assert.deepEqual((await snapshotOf(s)).sends.map(x => x.id), [kept.id])
+    await reportTurn(s, 'work', 'completed')
+    assert.equal((await post(s, '/send-cancel', { id: kept.id })).status, 409)
+    assert.ok(await waitFor(() => s.lines.some(m => m.type === 'send')))
+    assert.deepEqual(s.lines.filter(m => m.type === 'send').map(m => m.id), [kept.id])
+  } finally { s.parent.kill() }
+})
+
+test('a new session after clear or resume dispatches its first Send without an old completion', async () => {
+  const s = await start()
+  try {
+    let session = 'test-session'
+    for (const reason of ['clear', 'resume']) {
+      await reportTurn(s, 'busy', 'started', session)
+      await approveEnglish(s, 'For the old session')
+      await modPost(s, '/boundary', { session, reason })
+      const next = 'after-' + reason
+      await modPost(s, '/session', { session: next, cwd: s.tmp })
+      assert.equal((await reportTurn(s, 'late', 'started', session)).status, 409)
+      const fresh = await approveEnglish(s, 'For ' + next)
+      assert.equal((await snapshotOf(s)).sends.at(-1).state, 'sending')
+      assert.ok(await waitFor(() => s.lines.some(m => m.id === fresh.id && m.session === next)))
+      assert.deepEqual(s.lines.filter(m => m.type === 'send' && m.session === next).map(m => m.id), [fresh.id])
+      session = next
+    }
+  } finally { s.parent.kill() }
+})
+
+test('a terminal turn racing dispatch cannot release the next Send ahead of the dispatched turn', async () => {
+  const s = await start()
+  try {
+    const first = await approveEnglish(s, 'First')
+    const second = await approveEnglish(s, 'Second')
+    await reportTurn(s, 'typed', 'started')
+    await reportTurn(s, 'typed', 'completed')
+    await modPost(s, '/send-result', { id: first.id, state: 'accepted', uuid: 'first-row' })
+    assert.equal((await snapshotOf(s)).sends.at(-1).state, 'queued')
+    await reportTurn(s, 'first', 'started')
+    await reportTurn(s, 'first', 'completed')
+    assert.ok(await waitFor(() => s.lines.some(m => m.id === second.id)))
+  } finally { s.parent.kill() }
+})
+
+test('completion of a dispatched Send waits for its result, even if the result arrives late', async () => {
+  const s = await start()
+  try {
+    const first = await approveEnglish(s, 'First')
+    const second = await approveEnglish(s, 'Second')
+    await reportTurn(s, 'first', 'started')
+    await modPost(s, '/turn', { session: 'test-session', turnId: 'first', state: 'completed', sendId: first.id })
+    assert.equal((await snapshotOf(s)).sends.at(-1).state, 'queued')
+    await modPost(s, '/send-result', { id: first.id, state: 'accepted' })
+    assert.equal((await snapshotOf(s)).sends.at(-1).state, 'sending')
+    assert.ok(await waitFor(() => s.lines.some(m => m.id === second.id)))
+  } finally { s.parent.kill() }
+})
+
+test('the first main turn in a resumed session can start before its Mirror push', async () => {
+  const s = await start()
+  try {
+    await modPost(s, '/boundary', { session: 'test-session', reason: 'resume' })
+    const context = { session: 'resumed', cwd: s.tmp }
+    assert.equal((await modPost(s, '/turn', { ...context, turnId: 'first', state: 'started' })).status, 204)
+    await modPost(s, '/session', context)
+    await approveEnglish(s, 'After the resumed turn')
+    assert.equal((await snapshotOf(s)).sends.at(-1).state, 'queued')
+    await reportTurn(s, 'first', 'completed', 'resumed')
+    assert.equal((await snapshotOf(s)).sends.at(-1).state, 'sending')
+  } finally { s.parent.kill() }
+})
+
 test('an English Send is reviewed privately, then approved once in its own tab', async () => {
   const s = await start()
   try {
@@ -307,11 +419,13 @@ test('only the owning mod settles its Send and its tab receives the result', asy
       const approval = { draft, english: draft.english }
       assert.equal((await post(b, '/send-approve', approval)).status, 409)
       await post(a, '/send-approve', approval)
+      await reportTurn(a, draft.id, 'started')
       const body = { id: draft.id, ...result }
       assert.equal((await post(a, '/send-result', body)).status, 403)
       assert.equal((await modPost(b, '/send-result', body)).status, 409)
       assert.equal((await modPost(a, '/send-result', body)).status, 204)
       assert.ok(await waitFor(() => window.frames().some(f => f.event === 'send' && f.data.id === draft.id && f.data.state === result.state)))
+      await reportTurn(a, draft.id, 'completed')
       const send = (await snapshotOf(a)).sends.at(-1)
       for (const [key, value] of Object.entries(body)) assert.equal(send[key], value)
     }

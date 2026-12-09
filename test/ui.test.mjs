@@ -2019,3 +2019,34 @@ test('a Send card in the Mirror timeline takes its badge from snapshots and even
   assert.equal(card().querySelector('.badge').textContent, 'Failed')
   assert.match(card().textContent, /Error/)
 })
+
+test('Queued Sends stay at the end of the timeline and offer Cancel until dispatched', () => {
+  const send = { id: 's1', seq: 1, original: 'First', english: 'First', state: 'queued' }
+  const ui = openUi({ sends: [send] })
+  ui.emit('block', block('reply', { text: 'Still working', seq: 2 }))
+  const card = () => ui.$('#log .send-card')
+  assert.equal(card().querySelector('.badge').textContent, 'Queued')
+  assert.equal(ui.$('#log').lastElementChild.id, card().id)
+  const cancel = card().querySelector('button')
+  assert.equal(cancel?.textContent, 'Cancel')
+  cancel.click()
+  assert.deepEqual([ui.posts.at(-1), ui.tabs.at(-1)], [['/send-cancel', { id: 's1' }], 't1'])
+  ui.emit('send', { id: 's1', state: 'cancelled' })
+  assert.equal(card(), null)
+  ui.emit('send', { ...send, id: 's2', state: 'sending' })
+  assert.equal(card().querySelector('button'), null)
+})
+
+test('Dismiss counts the Queued Sends that its tab will lose, including changes while the dialog is open', () => {
+  const ui = openUi()
+  const item = { original: 'Check', english: 'Check', state: 'queued' }
+  ui.emit('send', { ...item, id: 'other' }, 't2')
+  ui.emit('send', { ...item, id: 'one' })
+  ui.emit('send', { ...item, id: 'two' })
+  ui.$('#dismiss').click()
+  assert.match(ui.$('#dismiss-pending').textContent, /2 queued Sends/i)
+  ui.emit('send', { ...item, id: 'one', state: 'sending' })
+  assert.match(ui.$('#dismiss-pending').textContent, /1 queued Send\b/i)
+  ui.emit('send', { id: 'two', state: 'cancelled' })
+  assert.match(ui.$('#dismiss-pending').textContent, /no pending work/i)
+})
