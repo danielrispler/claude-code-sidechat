@@ -340,3 +340,26 @@ test('history sent again, or a replay after a reconnect, never duplicates an Ear
   assert.deepEqual(a.attachment.snapshot().mirror.blocks.map(b => b.text ?? b.tool), ['Older still.', 'Before Sidechat.', 'Earlier answer.', 'Bash', 'In the buffer.', 'Live.'])
   await a.attachment.close()
 })
+
+test('an Earlier turn records its translation language and follows the language-switch rules', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { language: 'he', mirrorMode: 'smart', smartEngine: 'test' })
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, history, blocks: [] })
+  const block = () => a.attachment.snapshot().mirror.blocks[1]
+  const translate = () => a.attachment.translate({ keys: [block().key], engine: shown(a, 'test') })
+  translate()
+  await waitFor(() => block().translation !== undefined && !block().isTranslating, 'the Hebrew translation')
+  const old = block().translation
+  assert.equal(block().translationLanguage, 'he')
+
+  a.attachment.updateSettings({ language: 'ar' })
+  assert.equal(block().translation, old, 'the old translation stays')
+  const before = api.requests.length
+  translate()
+  await waitFor(() => block().translationLanguage === 'ar' && !block().isTranslating, 'the Arabic translation')
+  assert.equal(api.requests.length - before, 1, 'one call for the new language')
+  translate()
+  assert.equal(block().isTranslating, false, 'already in the current language: skipped')
+  assert.equal(api.requests.length - before, 1)
+  await a.attachment.close()
+})
