@@ -2014,8 +2014,48 @@ test('a Send card in the Mirror timeline takes its badge from snapshots and even
   ui.emit('send', { ...send, state: 'failed', reason: 'error' }, 't2')
   assert.equal(card().querySelector('.badge').textContent, 'Sending')
   ui.emit('send', { ...send, state: 'accepted', uuid: 'row' })
-  assert.equal(card().querySelector('.badge').textContent, 'Accepted')
+  const turn = ui.$('#log .mirror-row.prompt')
+  assert.equal(turn?.querySelector('.body')?.textContent, send.original)
+  assert.equal(turn.querySelector('.body').dir, 'rtl')
+  assert.equal(turn.querySelector('.body').lang, 'he')
+  assert.equal(turn.querySelector('.badge'), null)
+  assert.match(turn.textContent, /Edited before sending/)
+  const disclosure = turn.querySelector('details')
+  assert.equal(disclosure?.querySelector('summary')?.textContent, 'English sent')
+  assert.equal(disclosure.open, false)
+  disclosure.querySelector('summary').click()
+  assert.equal(disclosure.open, true)
+  assert.equal(disclosure.querySelector('[lang="en"][dir="ltr"]').textContent, send.english)
   ui.$('[data-tab="t2"]').click()
   assert.equal(card().querySelector('.badge').textContent, 'Failed')
   assert.match(card().textContent, /Error/)
 })
+
+for (const first of ['block', 'result']) {
+  test(`the Send card becomes one Mirror prompt in turn order with the ${first} first`, () => {
+    const send = { id: 's1', seq: 1, original: 'בדוק', english: 'Check.', edited: false, lang: 'he', dir: 'rtl', state: 'sending' }
+    const ui = openUi({ sends: [send] })
+    ui.emit('block', { key: 'typed', uuid: 'terminal', kind: 'prompt', text: send.english, seq: 2 })
+    const block = () => ui.emit('block', { key: 'sent', uuid: 'row', kind: 'prompt', text: send.english, sendId: send.id, seq: 3 })
+    const accept = () => ui.emit('send', { ...send, uuid: 'row', state: 'accepted' })
+    const arrivals = first === 'block' ? [block, accept] : [accept, block]
+    for (const arrive of arrivals) {
+      arrive()
+      assert.equal(ui.$('#log').children.length, 2, 'one terminal prompt and one Send')
+      assert.equal(ui.$('#log details summary')?.textContent, 'English sent')
+    }
+    const [typed, sent] = ui.$('#log').children
+    assert.equal(typed.querySelector('.body').textContent, send.english)
+    assert.equal(typed.querySelector('details'), null)
+    assert.ok(typed.querySelector('[data-translate]'))
+    assert.equal(sent.querySelector('.body').textContent, send.original)
+    assert.doesNotMatch(sent.textContent, /Edited before sending|Accepted/)
+    assert.equal(sent.querySelector('[data-translate]'), null)
+    assert.ok(sent.querySelector('[data-copy]'))
+    sent.querySelector('summary').click()
+    ui.emit('block', { key: 'reply', uuid: 'reply-row', kind: 'reply', text: 'Done.', seq: 4 })
+    assert.equal(sent.querySelector('details').open, true, 'the reply leaves the English disclosure open')
+    sent.querySelector('[data-translate]')?.click()
+    assert.deepEqual(ui.posts.at(-1)?.[1]?.keys, ['reply'], 'turn Translate still covers the reply')
+  })
+}

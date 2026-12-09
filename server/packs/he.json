@@ -118,6 +118,8 @@
   "sendToSession": "שליחה לסשן",
   "sendPlaceholder": "כתבו הנחיה לסשן הראשי…",
   "translateSend": "תרגום לאנגלית",
+  "englishSent": "הנוסח שנשלח באנגלית",
+  "editedBeforeSending": "נערך לפני השליחה",
   "englishDraft": "הנוסח באנגלית שיישלח ל־Claude",
   "edited": "נערך",
   "discardDraft": "מחיקת הטיוטה",

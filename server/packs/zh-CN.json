@@ -118,6 +118,8 @@
   "sendToSession": "发送到会话",
   "sendPlaceholder": "输入要发给主会话的指令…",
   "translateSend": "翻译成英文",
+  "englishSent": "已发送的英文内容",
+  "editedBeforeSending": "发送前已编辑",
   "englishDraft": "Claude 将收到的英文内容",
   "edited": "已编辑",
   "discardDraft": "丢弃草稿",
