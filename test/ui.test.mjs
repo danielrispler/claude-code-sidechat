@@ -53,6 +53,9 @@ function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidec
   return { window, document, emit, posts, tabs, sources, $, change }
 }
 
+// A `settings` event carrying a pack of just these strings, as the server sends a window pack.
+const relabel = (ui, strings) => ui.emit('settings', { pack: { lang: 'de', dir: 'ltr', strings } })
+
 const CODE = 'Run:\n```\nnpm test\n```'
 const SAMPLES = [
   { lang: 'he', dir: 'rtl', question: 'API: מה קרה?', answer: `server.mjs תוקן ב-\`openai.mjs\`.\n\n- Fix ראשון\n\n${CODE}`, english: 'Fixed `openai.mjs`.' },
@@ -627,8 +630,7 @@ test('an open retry menu follows window label changes and keeps the same engine 
   w.$('#log [aria-haspopup="menu"]').click()
   const menu = w.$('[role="menu"][aria-label="Retranslate with…"]')
   menu.querySelector('[role="menuitem"]').focus()
-  Object.assign(strings(w).table, { retranslateWith: 'Erneut übersetzen mit…', apiGroup: 'Eigene API' })
-  strings(w).relabel()
+  relabel(w, { retranslateWith: 'Erneut übersetzen mit…', apiGroup: 'Eigene API' })
   assert.match(menu.textContent, /Erneut übersetzen mit…/)
   assert.equal(menu.querySelector('[role="group"]').getAttribute('aria-label'), 'Eigene API')
   assert.equal(w.document.activeElement.textContent, 'API')
@@ -1689,18 +1691,15 @@ test('a tab that ends drops its question marker, on the tab and its space, while
 })
 
 // ---- one string lookup with named placeholders (#99)
-const strings = w => w.window.sidechatStrings
 
-test('swapping a string-table key and calling the lookup again relabels the window, load-time labels included', () => {
+test('a settings event whose pack changes a key relabels the window, load-time labels included', () => {
   const w = openSpaces({ tabs: [stated('t1', 'main #1', 'live'), stated('t2', 'main #2', 'reconnecting')] })
-  assert.ok(strings(w), 'the window exposes its lookup')
   assert.equal(w.$('#send').textContent, 'Ask')
   assert.equal(w.$('#language option[value=""]').textContent, 'Other…')
   assert.match(w.$('[data-tab="t2"]').textContent, /Reconnecting/)
   w.emit('block', { key: 'p', kind: 'prompt', text: 'hi', seq: 5 }, 't1')
   assert.match(w.$('#m-p .who').textContent, /^MIRROR · You → Claude$/)
-  Object.assign(strings(w).table, { send: 'Frage', otherLanguage: 'Andere', reconnecting: 'Verbindung', youToClaude: 'Du → Claude', language: 'Sprache' })
-  strings(w).relabel()
+  relabel(w, { send: 'Frage', otherLanguage: 'Andere', reconnecting: 'Verbindung', youToClaude: 'Du → Claude', language: 'Sprache' })
   assert.equal(w.$('#send').textContent, 'Frage')
   assert.equal(w.$('#language').getAttribute('aria-label'), 'Sprache')
   assert.equal(w.$('#language option[value=""]').textContent, 'Andere')
@@ -1713,8 +1712,7 @@ test('a string with values is one string with named placeholders, so a pack can 
   w.emit('msg', { id: 'run', kind: 'answer', text: '', done: false, seq: 2 }, 't1')
   w.emit('msg', { id: 'wait', kind: 'answer', text: '', done: false, queued: true, seq: 3 }, 't1')
   w.emit('block', { key: 'tr', kind: 'reply', text: 'Fixed.', isTranslating: true, seq: 4 }, 't1')
-  Object.assign(strings(w).table, { pendingWork: 'cancelled <{items}> pending', asks: '{n}x Fragen' })
-  strings(w).relabel()
+  relabel(w, { pendingWork: 'cancelled <{items}> pending', asks: '{n}x Fragen' })
   w.more('main #1').click()
   w.$('#dismiss').click()
   assert.equal(w.$('#dismiss-pending').textContent, 'cancelled <2x Fragen, 1 translation> pending')
@@ -1889,7 +1887,7 @@ test('a budget action isolates the alternative engine name inside its Hebrew lab
 
 test('the generic session label changes language while a branch named session keeps its name', () => {
   const tabs = [
-    { ...stated('t1', 'session #2', 'live'), labelMessage: { key: 'numberedSession', values: { n: 2 } } },
+    { ...stated('t1', 'session #2', 'live'), keyedLabel: { key: 'numberedSession', values: { n: 2 } } },
     stated('t2', 'session', 'live'),
   ]
   const ui = openUi(hePreferences, { tabs })

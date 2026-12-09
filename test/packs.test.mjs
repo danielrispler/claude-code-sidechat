@@ -40,7 +40,7 @@ test('window packs preserve commands, configuration literals, and product names'
 test('each supported saved language loads its intended window pack', () => {
   for (const [typed, lang] of Object.entries({
     he: 'he', ar: 'ar', de: 'de', es: 'es', fr: 'fr', ja: 'ja', ko: 'ko', ru: 'ru',
-    zh: 'zh-CN', 'zh-CN': 'zh-CN', 'zh-TW': 'zh-TW', pt: 'pt-BR', 'pt-BR': 'pt-BR',
+    zh: 'zh-CN', 'zh-CN': 'zh-CN', 'zh-TW': 'zh-TW', zh_TW: 'zh-TW', pt: 'pt-BR', 'pt-BR': 'pt-BR', pt_BR: 'pt-BR',
     th: undefined, Klingon: undefined,
   })) assert.equal(windowPack(typed)?.lang, lang, typed)
 })

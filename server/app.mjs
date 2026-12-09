@@ -104,7 +104,7 @@ export async function startApp({ startHelper, onEnd }) {
       if (!space) return entry
       return {
         ...entry, space: { id: space.id, label: names.get(space.id) }, label: labels.label(e.tab),
-        labelMessage: space.branch ? undefined : labels.genericLabel(e.tab),
+        keyedLabel: space.branch ? undefined : labels.keyedLabel(e.tab),
       }
     })
   }

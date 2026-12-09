@@ -65,8 +65,9 @@ const shareDirection = text => {
 export const directionOf = (target, text) => target.dir ?? shareDirection(text)
 
 // Window packs distinguish regional scripts even when the engine has no normalized code.
-const PACK_LANGUAGES = new Map([
-  ...['he', 'ar', 'de', 'es', 'fr', 'ja', 'ko', 'ru'].map(code => [code, code]),
-  ['zh', 'zh-CN'], ['zh-cn', 'zh-CN'], ['zh-tw', 'zh-TW'], ['pt', 'pt-BR'], ['pt-br', 'pt-BR'],
-])
-export const packLanguage = language => PACK_LANGUAGES.get(fold(language))
+// A saved language picks the pack named by its tag (zh-TW, or zh_TW as typed); a bare zh or pt picks its region's.
+const PACK_ALIASES = new Map([['zh', 'zh-cn'], ['pt', 'pt-br']])
+export const packLanguage = language => {
+  const tag = fold(language).replaceAll('_', '-')
+  return PACK_ALIASES.get(tag) ?? tag
+}

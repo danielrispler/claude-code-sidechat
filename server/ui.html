@@ -715,12 +715,13 @@ function requestTurns(turns, automatic = false) {
 }
 const retryBlock = (key, engine) => postTranslation([view.blocks.get(key)].filter(Boolean), keys => engineAction('/translate', engine, { keys, retry: true }))
 const BATCH_SIZE = 10
-function untranslatedTurns() {
+// The batch button's turns: on a paid route, those with a block untranslated for the target, oldest first.
+function batchTurns() {
   if (displayedRoute?.kind !== 'paid' || isReadOnly(tab)) return []
   return [...view.turns.keys()].filter(key => untranslated(key).length)
 }
 const translateBatch = $('translate-batch')
-translateBatch.onclick = () => requestTurns(untranslatedTurns().reverse().slice(0, BATCH_SIZE))
+translateBatch.onclick = () => requestTurns(batchTurns().reverse().slice(0, BATCH_SIZE))
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
 const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, str('translate')) : '')
 const actions = b => (isReadOnly(tab) ? '' : retry(b) + turnAction(b)) + translating(b)
@@ -808,7 +809,7 @@ function paint() {
   const log = $('log')
   const atBottom = isAtBottom()
   const list = rows()
-  const remaining = untranslatedTurns().length
+  const remaining = batchTurns().length
   translateBatch.hidden = !remaining
   if (remaining) {
     const label = str('translateBatch', { batchSize: Math.min(BATCH_SIZE, remaining), remaining })
@@ -1345,7 +1346,7 @@ function showUsage(usage) {
   const warning = usage?.estimatedBudgetTokens >= 1_600_000 ? str('budgetWarning') : ''
   if ($('budget').textContent !== warning) $('budget').textContent = warning
 }
-// Settings can be resent for the same language, including a revised or partial pack.
+// Every preference change resends the pack: the window relabels only when the pack differs.
 function applyPack(pack) {
   const signature = JSON.stringify(pack ?? null)
   if (signature === packSignature) return false
@@ -1384,23 +1385,6 @@ function showControls(s) {
   fillEngines()
 }
 
-// Reads the table again everywhere the window shows a string, so a changed
-// table relabels it without a reload.
-function relabel() {
-  labelStatic()
-  const m = models.get(shown)
-  if (m?.snap?.languages) showSnapshot(m.snap)
-  renderNav()
-  showTitle()
-  const log = $('log')
-  const top = log.scrollTop
-  log.replaceChildren()
-  drawn.clear()
-  paint()
-  log.scrollTop = top
-}
-document.defaultView.sidechatStrings = { get table() { return table }, relabel }
-
 // ---- spaces and session tabs
 // Every joined tab's state is kept, shown or not, so switching back finds it
 // as it was: `entry` its place in `tabs`, `snap` its latest snapshot with the
@@ -1413,7 +1397,7 @@ const picked = new Map() // space key -> the tab last selected in it
 let shown // the tab whose state the window shows
 const spaceKey = e => e.space?.id ?? `tab:${e.tab}` // a tab whose folder is not looked up yet stands alone
 const spaceName = e => e.space?.label ?? e.title
-const tabName = e => e.labelMessage ? str(e.labelMessage.key, e.labelMessage.values) : e.label ?? e.title
+const tabName = e => e.keyedLabel ? str(e.keyedLabel.key, e.keyedLabel.values) : e.label ?? e.title
 const spaceKeys = list => [...new Set(list.map(spaceKey))]
 const inSpace = (list, key) => list.filter(e => spaceKey(e) === key)
 // The item after `id` in `before` that is still in `now`, else the one before it.
@@ -1453,7 +1437,7 @@ function renderNav(focus) {
     const note = stateText(e.state)?.label ?? ''
     const name = `${e.space ? `${spaceName(e)} · ` : ''}${tabName(e)}`
     return `<div class="entry"><button type="button" data-tab="${esc(e.tab)}" data-key="t:${esc(e.tab)}" data-state="${esc(e.state ?? 'live')}"${isSelected ? ' aria-current="true"' : ''} aria-keyshortcuts="Shift+F10 ContextMenu" tabindex="${isSelected ? 0 : -1}">`
-      + `<span class="dot" aria-hidden="true"></span><span class="name" dir="${e.labelMessage ? document.documentElement.dir : 'ltr'}">${esc(tabName(e))}</span>${note ? ` <span class="state">(${note})</span>` : ''}<span class="marks"></span></button>`
+      + `<span class="dot" aria-hidden="true"></span><span class="name" dir="${e.keyedLabel ? document.documentElement.dir : 'ltr'}">${esc(tabName(e))}</span>${note ? ` <span class="state">(${note})</span>` : ''}<span class="marks"></span></button>`
       + `<button type="button" class="more" data-more="${esc(e.tab)}" data-key="m:${esc(e.tab)}" aria-haspopup="menu" aria-controls="row-menu" aria-expanded="${menuFor === e.tab}" aria-label="${esc(str('moreActions', { name }))}" tabindex="-1">${DOTS}</button></div>`
   }
   list.innerHTML = spaceKeys(order).map(key => {
