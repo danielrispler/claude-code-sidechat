@@ -46,7 +46,7 @@ const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;',
 const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 
 const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/turn', '/boundary', '/send-result', '/model-result', '/reset', '/commands'])
-const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/send-draft', '/send-approve', '/send-cancel', '/new-chat', '/dismiss'])
+const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/send-draft', '/send-approve', '/send-cancel', '/send-resend', '/send-discard', '/new-chat', '/dismiss'])
 const userPosts = new Set(['/profiles', '/models', '/view'])
 
 // Resolves { url, attach, setLive, detach, close } once it listens. `startHelper`
@@ -304,7 +304,7 @@ export async function startApp({ startHelper, onEnd }) {
       if (tabPosts.has(url.pathname)) {
         entry = tabs.get(url.searchParams.get('tab'))
         if (!entry) { res.writeHead(404).end(); return }
-        if (entry.isEnded && url.pathname !== '/dismiss') { res.writeHead(410).end(); return }
+        if (entry.isEnded && !['/dismiss', '/send-discard'].includes(url.pathname)) { res.writeHead(410).end(); return }
       }
     } else { res.writeHead(404).end(); return }
 
@@ -359,6 +359,8 @@ export async function startApp({ startHelper, onEnd }) {
       case '/translate': result = attachment.translate(body); break
       case '/send-draft': result = entry.isLive ? await attachment.reviewSend(body) : 409; break
       case '/send-cancel': result = attachment.cancelSend(body); break
+      case '/send-resend': result = entry.isLive ? attachment.resend(body) : 409; break
+      case '/send-discard': result = attachment.discardSend(body); break
       case '/send-approve': result = entry.isLive ? attachment.approveSend(body) : 409; break
       case '/investigate': result = attachment.investigate(body); break
       case '/ask': result = attachment.ask(body); break

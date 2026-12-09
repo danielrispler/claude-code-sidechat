@@ -2048,6 +2048,36 @@ test('Queued Sends stay at the end of the timeline and offer Cancel until dispat
   assert.equal(card().querySelector('button'), null)
 })
 
+test('a Failed card stays at the end with both texts and its reason until Resend or Discard is clicked', () => {
+  const failed = { id: 'failed-id', state: 'failed', reason: 'session-ended', seq: 1,
+    original: 'בדוק', lang: 'he', dir: 'rtl', english: 'Review only the diff.', edited: true }
+  const ui = openUi({ sends: [failed], sessionEpoch: 2 })
+  const card = () => ui.$('#log .send-card')
+  const button = label => [...card().querySelectorAll('button')].find(b => b.textContent === label)
+  const requests = () => ui.posts.filter(([path]) => path.startsWith('/send-'))
+  ui.emit('block', block('reply', { text: 'New session', seq: 2 }))
+  assert.equal(card().id, ui.$('#log').lastElementChild.id)
+  assert.equal(card().querySelector('.badge').textContent, 'Failed')
+  assert.equal(card().querySelector('[dir="rtl"]').textContent, failed.original)
+  assert.equal(card().querySelector('[lang="en"]').textContent, failed.english)
+  assert.match(card().textContent, /Session ended/)
+  for (const state of ['reconnecting', 'ended', 'live']) {
+    ui.emit('tabs', [{ tab: 't1', title: 'app', state }])
+    assert.equal(button('Resend')?.disabled, state !== 'live')
+    assert.equal(button('Discard')?.disabled, false)
+  }
+  assert.deepEqual(requests(), [])
+  button('Resend').click()
+  assert.deepEqual([requests(), ui.tabs.at(-1)], [[['/send-resend', { id: failed.id, sessionEpoch: 2 }]], 't1'])
+  ui.emit('send', { id: failed.id, state: 'discarded' })
+  assert.equal(card(), null)
+  ui.emit('send', { ...failed, id: 'second' })
+  button('Discard').click()
+  assert.deepEqual(requests().at(-1), ['/send-discard', { id: 'second' }])
+  ui.emit('send', { id: 'second', state: 'discarded' })
+  assert.equal(card(), null)
+})
+
 test('Dismiss counts the Queued Sends that its tab will lose, including changes while the dialog is open', () => {
   const ui = openUi()
   const item = { original: 'Check', english: 'Check', state: 'queued' }

@@ -274,7 +274,7 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
       smartUsesCredit: !isPassThrough(target, settings.style),
     }
   }
-  const snapshot = () => ({ chat, mirror, sends: [...sends.values()].filter(item => item.state !== 'cancelled'), engines: user.engines(), presets: PRESETS, languages: LANGUAGES, languageChosen: user.languageChosen(), usage, title, ...preferences() })
+  const snapshot = () => ({ chat, mirror, sessionEpoch: epoch, sends: [...sends.values()].filter(item => item.state !== 'cancelled' && item.state !== 'discarded'), engines: user.engines(), presets: PRESETS, languages: LANGUAGES, languageChosen: user.languageChosen(), usage, title, ...preferences() })
   // The shared engine list changed: fall back from a removed engine and drop consent for a changed destination.
   const unwatch = user.watch(() => {
     if (!Object.hasOwn(profiles, settings.smartEngine)) settings.smartEngine = 'claude-haiku'
@@ -767,7 +767,7 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
     log('session ended; waiting for the next')
     isWaiting = true
     activeTurn = awaitingSendResult = awaitingSendTurn = undefined
-    sendQueue.length = 0
+    for (const item of sendQueue.splice(0)) failEndedSend(item)
     retired = new Set([old])
     epoch++
     ;({ promise: verified, resolve: verify } = Promise.withResolvers())
@@ -838,6 +838,11 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
     return { json: { ...draft, receipt: reviewReceipt(draft) } }
   }
 
+  function failEndedSend(item) {
+    item.state = 'failed'
+    item.reason = 'session-ended'
+  }
+
   function dispatchNextSend() {
     if (!sendQueue.length || activeTurn || awaitingSendResult || awaitingSendTurn || !isLive() || isClosed || isWaiting) return
     const item = sendQueue.shift()
@@ -864,12 +869,22 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
     if (sends.has(draft?.id)) return
     if (!draft || !str(english).trim()) return 400
     if (isWaiting || isClosed || draft.receipt !== reviewReceipt(draft)) return 409
-    const { id, original, lang, dir } = draft
-    const item = { id, original, lang, dir, english, edited: edited === true || english !== draft.english, state: 'queued', seq: ++seq }
+    queueSend(draft.id, draft, english, edited === true || english !== draft.english)
+  }
+
+  function queueSend(id, { original, lang, dir }, english, edited) {
+    const item = { id, original, lang, dir, english, edited, state: 'queued', seq: ++seq }
     sends.set(id, item)
     send('send', item)
     sendQueue.push(item)
     dispatchNextSend()
+  }
+
+  function discardFailed(item) {
+    const discarded = { id: item.id, state: 'discarded' }
+    // Only a timeout can still become a confirmed Mirror turn.
+    sends.set(item.id, item.reason === 'timeout' ? { ...item, ...discarded } : discarded)
+    send('send', discarded)
   }
 
   // ---- what the server routes here -----------------------------------------
@@ -877,6 +892,17 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
   return {
     snapshot,
     reviewSend, approveSend, reportTurn,
+    resend({ id, sessionEpoch }) {
+      const item = sends.get(id)
+      if (isClosed || isWaiting || sessionEpoch !== epoch || item?.state !== 'failed') return 409
+      discardFailed(item)
+      queueSend(randomUUID(), item, item.english, item.edited)
+    },
+    discardSend({ id }) {
+      const item = sends.get(id)
+      if (item?.state !== 'failed') return 409
+      discardFailed(item)
+    },
     reconnected() {
       activeTurn = undefined
       if (!awaitingSendResult) awaitingSendTurn = undefined
@@ -895,7 +921,7 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
       const item = sends.get(id)
       if (!item) return 409
       if (state !== 'accepted' && !(state === 'failed' && ['error', 'dropped', 'timeout', 'session-ended', 'stale-session'].includes(reason))) return 400
-      const lateRow = item.state === 'failed' && item.reason === 'timeout' && state === 'accepted' && typeof uuid === 'string' && uuid.length > 0
+      const lateRow = item.reason === 'timeout' && state === 'accepted' && typeof uuid === 'string' && uuid.length > 0
       if (item.state !== 'sending' && !lateRow) return
       if (lateRow) delete item.reason
       item.state = state
@@ -1012,6 +1038,12 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
     async close() {
       if (isClosed) return
       isClosed = true
+      sendQueue.length = 0
+      for (const item of sends.values()) {
+        if (item.state !== 'queued' && item.state !== 'sending') continue
+        failEndedSend(item)
+        send('send', item)
+      }
       unwatch()
       running?.controller.abort()
       for (const finish of [...pendingModel.values()]) finish({ ok: false, error: 'closed' })

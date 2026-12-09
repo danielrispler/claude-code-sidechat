@@ -66,12 +66,25 @@ async function post($: EngineInterface, path: string, body: unknown, to = server
   })
 }
 
+type TurnReport = { session: string; cwd: string; turnId: string; state: 'started' | 'completed'; sendId?: string }
+// The daemon waits for this Send's result and completion independently.
+// Keep its completion through a bridge interruption until the daemon takes it.
+let pendingCompletion: TurnReport | undefined
+
+async function postTurn($: EngineInterface, report: TurnReport, to: Server) {
+  try {
+    const response = await post($, '/turn', report, to)
+    if (response?.ok && pendingCompletion === report) pendingCompletion = undefined
+  } catch (err) { $.ui.log(`sidechat: turn report failed: ${err}`, { to: 'debug' }) }
+}
+
 async function reportTurn($: EngineInterface, turnId: string, state: 'started' | 'completed', sendId?: string) {
   const to = server
   if (!to) return
   const [session, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
-  await post($, '/turn', { session, cwd, turnId, state, sendId }, to)
-    .catch(err => $.ui.log(`sidechat: turn report failed: ${err}`, { to: 'debug' }))
+  const report = { session, cwd, turnId, state, sendId }
+  if (sendId && to === server && !endedSessions.has(session)) pendingCompletion = report
+  await postTurn($, report, to)
 }
 
 // A row the person typed: user text, not a tool result.
@@ -314,6 +327,7 @@ function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
             if (m.type === 'daemon-lost') observed.push('the daemon went away')
             if (m.type === 'reconnected') {
               replayMissed($)
+              if (pendingCompletion && server) void postTurn($, pendingCompletion, server)
               for (const [id, stored] of sendResults) {
                 if (!stored.acknowledged && stored.to === server) postSendResult($, id, stored)
               }
@@ -325,6 +339,7 @@ function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
       } catch (err) {
         $.ui.log(`sidechat: bridge stream failed: ${err}`, { to: 'debug' })
       } finally {
+        pendingCompletion = undefined
         server = undefined
         bridge = undefined
         isMirrorLoaded = false
@@ -442,6 +457,7 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    pendingCompletion = undefined
     acceptedThisTurn = undefined
     if (e.reason === 'clear' || e.reason === 'resume') {
       endedSessions.add(e.sessionId)
