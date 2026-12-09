@@ -4,7 +4,7 @@
 
 ![A janela do Sidechat ao lado de uma sessão do Claude Code](docs/assets/sidechat-window.png)
 
-O Sidechat é um tradutor ao vivo, uma janela lateral de navegador e um assistente de perguntas e respostas para o Claude Code que não polui a sessão principal: qualquer idioma, com suporte a escrita da direita para a esquerda. Ele espelha cada turno no seu idioma (ou em inglês simples) e responde perguntas sobre a sessão sem adicionar nada ao contexto da sessão principal.
+O Sidechat abre uma janela lateral no navegador para o Claude Code. Ele mostra cada turno no seu idioma (ou em inglês simples) e responde a perguntas sobre a sessão. Funciona em qualquer idioma, inclusive nos que são escritos da direita para a esquerda. Com **Enviar para a sessão**, você pode escrever uma instrução no seu idioma e revisar e editar o rascunho em inglês antes de autorizar o envio à sessão principal.
 
 ## Instalação
 
