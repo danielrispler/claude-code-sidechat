@@ -130,8 +130,7 @@ export function shimRefusal(command, platform = process.platform) {
   if (platform !== 'win32') return undefined
   const ext = win32.extname(command).toLowerCase()
   if (ext !== '.cmd' && ext !== '.bat') return undefined
-  return `The CLI engine's command is a ${ext} shim, which can only run through a shell, and a shell must never see transcript text. ` +
-    'Point "command" in the config file at the real .exe, or at node.exe with the CLI\'s script as the first argument.'
+  return { key: 'cliShim', values: { ext } }
 }
 
 const ARG_HEADROOM = 4096 // bytes kept free for what the OS adds to the command line

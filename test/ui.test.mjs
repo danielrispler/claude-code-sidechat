@@ -70,7 +70,7 @@ for (const sample of SAMPLES) {
     const code = [...ui.document.querySelectorAll('#log code, #log pre')]
     assert.ok(code.length >= 6)
     for (const el of code) assert.equal(el.getAttribute('dir'), 'ltr', el.outerHTML)
-    assert.equal(ui.$('#m-a .foot').getAttribute('dir'), 'ltr')
+    assert.equal(ui.$('#m-a .foot').closest('[dir]').dir, 'ltr')
     for (const el of ui.document.querySelectorAll('#log .tag')) assert.equal(el.closest('[dir="rtl"]'), null, 'labels are English')
     assert.equal(ui.$('#input').getAttribute('dir'), dir)
     assert.equal(ui.document.documentElement.getAttribute('dir'), 'ltr')
@@ -83,7 +83,7 @@ test('a failed translation shows the English text and the error, left to right',
   const body = ui.$('#m-b .body')
   assert.equal(body.getAttribute('dir'), 'ltr')
   assert.match(body.textContent, /Fixed it\./)
-  assert.equal(ui.$('#m-b .error').getAttribute('dir'), 'ltr')
+  assert.equal(ui.$('#m-b .error').closest('[dir]').dir, 'ltr')
   assert.match(ui.$('#m-b .error').textContent, /rate limited/)
 })
 
@@ -517,8 +517,8 @@ test('the card\'s chrome and every action row read left to right', () => {
   w.emit('snapshot', snapshot({ blocks: [prompt('pick'), card('tu1', QUESTIONS), tool('tu2', 'Bash', 'ls')] }))
   const el = w.log.querySelector('[data-kind="ask"]')
   assert.match(el.className, /\bcard\b/)
-  assert.equal(el.querySelector('header').getAttribute('dir'), 'ltr')
-  assert.ok([...w.log.querySelectorAll('.actions, details.tools')].every(x => x.getAttribute('dir') === 'ltr'))
+  assert.equal(el.querySelector('header').closest('[dir]').dir, 'ltr')
+  assert.ok([...w.log.querySelectorAll('.actions, details.tools')].every(x => x.closest('[dir]').dir === 'ltr'))
 })
 
 test('Earlier turns from before Sidechat joined show Translate, Show Original and Copy; their tool entries are tool steps', () => {
@@ -592,17 +592,19 @@ test('XSS payloads in replies, prompts, tool summaries and AskUserQuestion cards
 test('Fast is disabled with its reason and fix until it is ready for the target, then picks the Fast mirror', () => {
   const he = { code: 'he', dir: 'rtl' }
   const settings = { language: 'he', style: 'as-written', mirrorMode: 'smart' }
-  const ui = openUi({ settings, target: he, fast: { state: 'disabled', target: 'he', reason: 'The English → Hebrew language pack isn\'t downloaded.', fix: 'Download it in System Settings.' } })
+  const ui = openUi({ settings, target: he, fast: { state: 'disabled', target: 'he', notice: { key: 'fastNeedsDownload', values: { from: 'en', to: 'he' } } } })
   assert.equal(ui.$('#fast').disabled, true)
-  assert.match(ui.$('#fast').title, /pack isn't downloaded\. Download it in System Settings/)
-  ui.emit('settings', { settings, target: he, fast: { state: 'ready', target: 'he' },
+  assert.match(ui.$('#fast').title, /English → Hebrew language pack isn't downloaded\. Download it in System Settings/)
+  ui.emit('settings', { ...hePreferences, fast: { state: 'disabled', target: 'he', notice: { key: 'fastNeedsDownload', values: { from: 'en', to: 'he' } } } })
+  assert.match(ui.$('#fast').title, /מאנגלית לעברית/)
+  ui.emit('settings', { settings, target: he, pack: hebrewPack, fast: { state: 'ready', target: 'he' },
     smartUsesCredit: true, smartRouteKey: 'shown-smart-engine', mirrorRoute: { kind: 'paid', token: 'shown-smart-engine' } })
   assert.equal(ui.$('#fast').disabled, false)
   ui.$('#fast').click()
   assert.deepEqual(ui.posts.at(-1), ['/settings', { mirrorMode: 'fast' }])
   assert.equal(ui.$('#fast').getAttribute('aria-pressed'), 'true')
   assert.equal(ui.$('#smart').getAttribute('aria-pressed'), 'false')
-  assert.match(ui.$('#smart').textContent, /quota/)
+  assert.match(ui.$('#smart').textContent, /מכסה/)
   ui.$('#smart').click()
   assert.deepEqual(ui.posts.at(-1), ['/settings', { mirrorMode: 'smart', smartRouteKey: 'shown-smart-engine' }])
   assert.equal(ui.$('#smart').disabled, true)
@@ -729,7 +731,7 @@ test('Set up an engine on a budget-denied answer opens the engine dialog', () =>
   const ui = openUi({ settings: { askEngine: 'claude-fork' }, engines: [
     { id: 'claude-fork', label: 'Fork', usesClaudeQuota: true },
   ] })
-  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: 'claudeBudgetDenied' })
+  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: { key: 'claudeBudgetDenied' } })
   const setup = ui.$('#m-a .error button')
   assert.equal(setup?.textContent, 'Set up an engine')
   assert.equal(ui.$('dialog#profile-editor[open]'), null)
@@ -744,11 +746,11 @@ test('a Claude budget denial switches Ask, while Smart opens setup when only a C
     { id: 'broken', label: 'Incomplete API', isConfigured: false },
     { id: 'cli', label: 'Local CLI', isAskOnly: true, isConfigured: true },
   ] })
-  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: 'claudeBudgetDenied' })
+  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: { key: 'claudeBudgetDenied' } })
   assert.match(ui.$('#m-a .error').textContent, /Claude.*budget.*Local CLI/i)
   ui.$('#m-a .error button').click()
   assert.deepEqual(ui.posts, [['/settings', { askEngine: 'cli' }]])
-  ui.emit('block', { kind: 'reply', key: 'b', text: 'Hello', error: 'claudeBudgetDenied' })
+  ui.emit('block', { kind: 'reply', key: 'b', text: 'Hello', error: { key: 'claudeBudgetDenied' } })
   ui.$('#m-b .error button').click()
   assert.ok(ui.$('#profile-editor').open)
   assert.equal(ui.posts.length, 1)
@@ -1554,4 +1556,184 @@ test('a string with values is one string with named placeholders, so a pack can 
   w.more('main #1').click()
   w.$('#dismiss').click()
   assert.equal(w.$('#dismiss-pending').textContent, 'cancelled <2x Fragen, 1 translation> pending')
+})
+
+const hebrewPack = { lang: 'he', dir: 'rtl', strings: JSON.parse(readFileSync(new URL('../server/packs/he.json', import.meta.url))) }
+const hePreferences = { settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' }, pack: hebrewPack }
+
+test('the visible window follows its settings pack live, falling back to English per key and per language', () => {
+  const ui = openUi()
+  const send = ui.$('#send')
+  ui.$('#input').value = 'draft'
+  ui.emit('block', { key: 'b', kind: 'reply', text: 'Hello' })
+  const { copy, ...partial } = hebrewPack.strings
+  for (const language of ['th', 'Klingon']) {
+    ui.emit('settings', { ...hePreferences, pack: { ...hebrewPack, strings: partial } })
+    assert.equal(ui.document.documentElement.lang, 'he')
+    assert.equal(ui.document.documentElement.dir, 'rtl')
+    assert.equal(send.textContent, 'שליחה')
+    assert.equal(ui.$('#settings-button').getAttribute('aria-label'), 'הגדרות')
+    assert.equal(ui.$('#profile-title').textContent, 'פרופילי מנועים')
+    assert.equal(ui.$('#language option[value=""]').textContent, 'שפה אחרת…')
+    assert.equal(ui.$('#m-b [data-copy]').textContent, 'Copy')
+    assert.match(ui.$('#m-b .who').textContent, /שיקוף/)
+    ui.emit('settings', { settings: { language }, target: { name: language }, pack: null })
+    assert.equal(ui.document.documentElement.lang, 'en')
+    assert.equal(ui.document.documentElement.dir, 'ltr')
+    assert.equal(send.textContent, 'Ask')
+    assert.equal(ui.$('#banner').textContent, '')
+    assert.equal(ui.$('#input').value, 'draft')
+  }
+})
+
+test('a quick Ask uses the snapshot pack for its label, question and language', () => {
+  const ui = openUi(hePreferences)
+  const chip = ui.$('[data-chip="risksChip"]')
+  assert.equal(chip.textContent, 'מה הסיכונים?')
+  chip.click()
+  const [path, body] = ui.posts.at(-1)
+  assert.equal(path, '/ask')
+  assert.equal(body.question, 'מה הסיכונים בשינוי הזה?')
+  assert.ok(!body.isEnglish)
+  ui.emit('settings', { settings: { language: 'th' }, target: { code: 'th' }, pack: null })
+  chip.click()
+  assert.equal(ui.posts.at(-1)[1].question, 'What are the risks of this change?')
+  assert.equal(ui.posts.at(-1)[1].isEnglish, true)
+})
+
+test('the Auto-mirror consent notice uses the current pack', () => {
+  const ui = openUi({ ...hePreferences, mirrorNotice: { key: 'autoConsent' } })
+  assert.match(ui.$('#banner').textContent, /השיקוף האוטומטי כבוי/)
+  assert.match(ui.$('#banner').textContent, /Claude.*API/)
+})
+
+test('a CLI notice already in the Ask thread follows a change of window language', () => {
+  const ui = openUi()
+  ui.emit('msg', { id: 'n', kind: 'notice', notice: { key: 'cliNotice' }, text: '', done: true })
+  assert.match(ui.$('#m-n').textContent, /own permissions/)
+  ui.emit('settings', hePreferences)
+  assert.match(ui.$('#m-n').textContent, /ההרשאות/)
+  assert.equal(ui.$('#m-n .body').closest('[dir]').dir, 'rtl')
+})
+
+test('Hebrew controls and footer labels read RTL while technical values stay isolated LTR', () => {
+  const ui = openUi({ ...hePreferences, engines: [{ id: 'x', label: 'API / 2.0', revision: 'r' }] })
+  ui.emit('block', { key: 'b', kind: 'reply', text: 'Fixed.',
+    translation: 'תוקן `run()`', lang: 'he', dir: 'rtl', meta: { engine: 'API / 2.0', latencyMs: 1200, claudeQuota: 2 } })
+  for (const sel of ['#m-b .actions', '#m-b .who', '#m-b .foot', '#m-b .badge']) {
+    assert.equal(ui.$(sel).closest('[dir]').dir, 'rtl', sel)
+  }
+  assert.match(ui.$('#m-b .foot [dir="ltr"]').textContent, /API \/ 2\.0 · 1\.2s/)
+  for (const sel of ['#m-b code', '#profile-model', '#profile-url', '#ask-engine option[value="x"]']) {
+    assert.equal(ui.$(sel).closest('[dir]').dir, 'ltr', sel)
+  }
+})
+
+test('paths and bare URLs inside Hebrew Markdown stay LTR and links keep their targets', () => {
+  const ui = openUi(hePreferences)
+  ui.emit('msg', { id: 'a', kind: 'answer', done: true, lang: 'he', dir: 'rtl',
+    text: 'ראו **src/app.mjs** וגם ../config או https://example.org/x?a=1&b=2 וכן [פרטים](https://example.org/help).' })
+  const body = ui.$('#m-a .body')
+  const isolated = [...body.querySelectorAll('[dir="ltr"]')].map(node => node.textContent)
+  for (const value of ['src/app.mjs', '../config', 'https://example.org/x?a=1&b=2']) {
+    assert.ok(isolated.includes(value), value)
+  }
+  assert.equal(body.querySelector('a').getAttribute('href'), 'https://example.org/help')
+  assert.equal(body.querySelector('a').textContent, 'פרטים')
+})
+
+test('window errors use the pack and interpolate diagnostics as text, while engine errors stay as received', () => {
+  const ui = openUi(hePreferences)
+  const report = (error) => ui.emit('block', { key: 'b', kind: 'reply', text: 'Hello', error })
+  report('settings')
+  assert.equal(ui.$('#m-b .error').textContent, 'שגיאה: settings')
+  report({ key: 'appleTranslationFailed', values: { message: '<unknown>' } })
+  assert.equal(ui.$('#m-b .error').textContent, 'שגיאה: התרגום של Apple נכשל: <unknown>')
+  assert.equal(ui.$('#m-b unknown'), null)
+})
+
+test('a replacement pack for the same language starts from English and relabels an in-flight Ask', () => {
+  const ui = openUi(hePreferences)
+  ui.emit('msg', { id: 'a', kind: 'answer', text: '...', done: false })
+  assert.equal(ui.$('#m-a .cancel').textContent, 'ביטול')
+  ui.emit('settings', { ...hePreferences, pack: { lang: 'he', dir: 'rtl', strings: { send: 'שאלו' } } })
+  assert.equal(ui.$('#send').textContent, 'שאלו')
+  assert.equal(ui.$('#m-a .cancel').textContent, 'Cancel')
+  assert.equal(ui.$('#profile-title').textContent, 'Engine profiles')
+})
+
+test('a Hebrew footer translates token counts and keeps the engine and latency together', () => {
+  const ui = openUi(hePreferences)
+  ui.emit('msg', { id: 'a', kind: 'answer', text: 'כן', done: true, meta: {
+    engine: 'API v2', latencyMs: 1700, tokens: { in: 8, out: 1, cached: 3 }, claudeQuota: 0,
+  } })
+  const foot = ui.$('#m-a .foot')
+  assert.equal(foot.querySelector('[dir="ltr"]').textContent, 'API v2 · 1.7s')
+  assert.match(foot.textContent, /קלט 8 · פלט 1 · מהמטמון 3/)
+})
+
+test('the open engine dialog relabels its status and keeps the draft when the window language changes', async () => {
+  const ui = openUi({ presets: { gemini: 'https://example.org' } })
+  ui.$('#profile-editor').showModal()
+  ui.change('#profile-preset', 'gemini')
+  ui.$('#profile-model').value = 'example/v2'
+  await ui.$('#list-models').onclick()
+  assert.equal(ui.$('#profile-status').textContent, 'Type a model ID manually.')
+  ui.emit('settings', hePreferences)
+  assert.equal(ui.$('#profile-status').textContent, 'יש להקליד את מזהה המודל ידנית.')
+  assert.equal(ui.$('#profile-model').value, 'example/v2')
+  assert.equal(ui.$('#profile-preset').value, 'gemini')
+})
+
+test('an open confirmation keeps its subject and relabels its explanation on a language switch', async () => {
+  const ui = openUi()
+  ui.$('#input').value = 'check'
+  await ui.$('#investigate').onclick()
+  ui.emit('settings', hePreferences)
+  assert.match(ui.$('#investigate-estimate').textContent, /טוקני הקלט.*42/)
+  ui.$('#investigate-dialog').close()
+  ui.$('#dismiss').click()
+  ui.emit('settings', { settings: { language: 'th' }, target: { code: 'th' }, pack: null })
+  assert.match(ui.$('#dismiss-title').textContent, /Dismiss sidechat · a/)
+  assert.equal(ui.$('#dismiss-pending').textContent, 'It has no pending work.')
+})
+
+test('a budget action isolates the alternative engine name inside its Hebrew label', () => {
+  const ui = openUi({ ...hePreferences, settings: { ...hePreferences.settings, askEngine: 'paid' }, engines: [
+    { id: 'paid', label: 'Claude', usesClaudeQuota: true },
+    { id: 'local', label: 'API / 2.0', isConfigured: true },
+  ] })
+  ui.emit('msg', { kind: 'answer', id: 'a', text: '', done: true, error: { key: 'claudeBudgetDenied' } })
+  const action = ui.$('[data-switch-ask]')
+  assert.equal(action.textContent, 'מעבר אל API / 2.0')
+  assert.equal(action.querySelector('[dir="ltr"]')?.textContent, 'API / 2.0')
+})
+
+test('the generic session label changes language while a branch named session keeps its name', () => {
+  const tabs = [
+    { ...stated('t1', 'session #2', 'live'), labelMessage: { key: 'numberedSession', values: { n: 2 } } },
+    stated('t2', 'session', 'live'),
+  ]
+  const ui = openUi(hePreferences, { tabs })
+  assert.equal(ui.$('[data-tab="t1"] .name').textContent, 'סשן מס׳ 2')
+  assert.match(ui.document.title, /סשן מס׳ 2/)
+  assert.equal(ui.$('[data-tab="t2"] .name').textContent, 'session')
+})
+
+test('a fenced code block in Hebrew stays LTR through a shorter or differently marked fence', () => {
+  const ui = openUi(hePreferences)
+  for (const delimiter of ['~~~~', '````']) {
+    const source = ['const x = 1;', delimiter.slice(1), delimiter[0] === '~' ? '```' : '~~~', 'x++'].join('\n')
+    ui.emit('msg', { id: 'a', kind: 'answer', text: ['קוד', delimiter + 'js', source, delimiter, 'סוף'].join('\n'), done: true, lang: 'he', dir: 'rtl' })
+    const code = ui.$('#m-a pre code')
+    assert.equal(code?.textContent, source)
+    assert.equal(code.closest('[dir]').dir, 'ltr')
+  }
+})
+
+test('direction isolation preserves a protected URL ending in an escaped character', () => {
+  const ui = openUi(hePreferences)
+  const url = 'https://example.org/query?x=1&'
+  ui.emit('msg', { id: 'a', kind: 'answer', done: true, text: url, dir: 'rtl', lang: 'he' })
+  assert.equal(ui.$('#m-a .body').textContent, url)
 })

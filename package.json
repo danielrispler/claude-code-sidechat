@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/server.test.mjs test/attachment.test.mjs test/daemon.test.mjs test/join.test.mjs test/session-scope.test.mjs test/clear-resume.test.mjs test/outside-review.test.mjs test/ui.test.mjs test/investigate-smoke.test.mjs test/space.test.mjs test/lease.test.mjs test/reconnect.test.mjs test/navigate.test.mjs test/visible-tab.test.mjs test/ended.test.mjs test/investigate-binding.test.mjs test/readme.test.mjs test/markdown.test.mjs test/kept-terms.test.mjs"
+    "test": "node --test test/server.test.mjs test/attachment.test.mjs test/daemon.test.mjs test/join.test.mjs test/session-scope.test.mjs test/clear-resume.test.mjs test/outside-review.test.mjs test/ui.test.mjs test/investigate-smoke.test.mjs test/space.test.mjs test/lease.test.mjs test/reconnect.test.mjs test/navigate.test.mjs test/visible-tab.test.mjs test/ended.test.mjs test/investigate-binding.test.mjs test/readme.test.mjs test/markdown.test.mjs test/kept-terms.test.mjs test/packs.test.mjs"
   },
   "devDependencies": {
     "happy-dom": "^21.0.4"

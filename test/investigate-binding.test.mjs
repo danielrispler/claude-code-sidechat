@@ -164,7 +164,7 @@ test('a confirmed Investigate waiting its turn never runs once its tab has moved
     const elsewhere = folder()
     assert.equal((await modPost(a, '/session', { session: 'session-a', cwd: elsewhere })).status, 204)
     assert.ok(await waitFor(() => investigation(w, a)?.done), w.raw())
-    assert.equal(investigation(w, a).error, 'staleInvestigate', 'a deliberate retry gets a fresh quote for the new folder')
+    assert.equal(investigation(w, a).error.key, 'staleInvestigate', 'a deliberate retry gets a fresh quote for the new folder')
     assert.ok(![cwdA, elsewhere].some(cwd => existsSync(join(cwd, 'invocation.json'))), 'it ran nowhere')
     await w.close()
   } finally {
@@ -194,7 +194,7 @@ test("a terminal that dies mid-Investigate kills only its own run, which ends In
     assert.ok(await waitFor(() => w.tabs().at(-1)?.find(e => e.tab === a.result.tab)?.state === 'ended'), w.raw())
     assert.ok(await waitFor(() => !isAlive(ofA)), "A's run died with its attachment")
     assert.ok(await waitFor(() => investigation(w, a)?.done), w.raw())
-    assert.match(investigation(w, a).error, /^Interrupted/, 'whether it finished is unknown, so it says so')
+    assert.equal(investigation(w, a).error.key, 'askInterrupted', 'whether it finished is unknown, so it says so')
     assert.equal(investigation(w, a).meta.claudeQuota, undefined, 'its usage is unknown, not zero')
     assert.ok(isAlive(ofB) && !investigation(w, b)?.done, "B's run is untouched")
     for (const path of ['/investigate', '/cancel']) {

@@ -218,7 +218,7 @@ test("a terminal killed mid-call ends its tab, interrupts its call for a deliber
       a.kill()
       assert.ok(await waitFor(() => answers(w, a.result.tab).length === 1), 'the answer settled')
       const [interrupted] = answers(w, a.result.tab)
-      assert.match(interrupted.error ?? '', /interrupted.*ask again/i, JSON.stringify(interrupted))
+      assert.equal(interrupted.error.key, 'askInterrupted', JSON.stringify(interrupted))
       const states = () => w.frames().filter(f => f.event === 'tabs').at(-1).data.map(x => [x.tab, x.state])
       assert.ok(await waitFor(() => states()[0][1] === 'ended'), 'the tab is Ended')
       assert.deepEqual(states(), [[a.result.tab, 'ended'], [b.result.tab, 'live']])

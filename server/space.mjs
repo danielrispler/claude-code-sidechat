@@ -48,6 +48,7 @@ export function labelSpaces(spaces) {
 export function sessionLabels() {
   const live = new Map() // key -> { space, base, n }
   const same = (space, base) => [...live.values()].filter(e => e.space === space && e.base === base)
+  const number = e => same(e.space, e.base).length > 1 || e.n > 1 ? e.n : undefined
   return {
     set(key, space, branch) {
       const base = branch || 'session'
@@ -60,10 +61,14 @@ export function sessionLabels() {
       live.set(key, { space, base, n })
     },
     remove: key => { live.delete(key) },
+    genericLabel(key) {
+      const n = number(live.get(key))
+      return n ? { key: 'numberedSession', values: { n } } : { key: 'session' }
+    },
     label(key) {
       const e = live.get(key)
       if (!e) return undefined
-      return same(e.space, e.base).length > 1 || e.n > 1 ? `${e.base} #${e.n}` : e.base
+      return number(e) ? `${e.base} #${e.n}` : e.base
     },
   }
 }

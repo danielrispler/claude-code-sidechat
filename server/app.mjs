@@ -100,7 +100,12 @@ export async function startApp({ startHelper, onEnd }) {
     const names = new Map(labelSpaces(spaces).map((label, i) => [spaces[i].id, label]))
     return entries.map(e => {
       const space = e.attachment.space()
-      return { tab: e.tab, title: e.attachment.title(), state: e.isEnded ? 'ended' : e.isLive ? 'live' : 'reconnecting', ...(space && { space: { id: space.id, label: names.get(space.id) }, label: labels.label(e.tab) }) }
+      const entry = { tab: e.tab, title: e.attachment.title(), state: e.isEnded ? 'ended' : e.isLive ? 'live' : 'reconnecting' }
+      if (!space) return entry
+      return {
+        ...entry, space: { id: space.id, label: names.get(space.id) }, label: labels.label(e.tab),
+        labelMessage: space.branch ? undefined : labels.genericLabel(e.tab),
+      }
     })
   }
   setInterval(() => {
