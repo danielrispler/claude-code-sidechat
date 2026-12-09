@@ -10,6 +10,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { cliCommand } from './cli.mjs'
 import { directionOf, isLanguage, normalizeLanguage, targetOf, LANGUAGES } from './language.mjs'
 import { investigate } from './investigate.mjs'
+import { keptTerms } from './kept-terms.mjs'
 import { keepsFences, keepsSpans, maskProtected, splitMarkdown } from './markdown.mjs'
 import { chatCompletion, PRESETS } from './openai.mjs'
 import { helperEnv, killTree, shimRefusal } from './platform.mjs'
@@ -649,21 +650,26 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     if (isCurrent()) { block.isTranslating = false; showBlock(block) }
   }
 
-  // Masks code, URLs and paths, translates the prose on device, and puts the masks
+  // Masks code, URLs, paths and kept terms, translates the prose on device, and puts the masks
   // back. A lost mask or a helper failure leaves the block as it was (English, the
   // first time) with the error, offering "Retry with Smart"; nothing is spent either way.
   async function translateFast(block, target, isCurrent) {
     const started = Date.now()
     // A card's prose is its header, question and option descriptions, in that order.
     const strings = block.kind === 'ask' ? block.questions.flatMap(q => [q.header, q.question, ...q.options.map(o => o.description)]) : [block.text]
-    const splits = strings.map(text => splitMarkdown(String(text ?? '')))
-    let out = null
-    let error = 'A masked span (code, a URL or a path) did not come back from translation.'
-    try {
+    const attempt = async keep => {
+      const splits = strings.map(text => splitMarkdown(String(text ?? ''), { keep }))
       const translated = await apple.translate(splits.flatMap(x => x.segments), SOURCE_LANG, target.code)
       let i = 0
       const rebuilt = splits.map(x => x.rebuild(translated.slice(i, (i += x.segments.length))))
-      if (!rebuilt.includes(null)) out = rebuilt
+      return rebuilt.includes(null) ? null : rebuilt
+    }
+    let out = null
+    let error = 'A masked span (code, a URL or a path) did not come back from translation.'
+    try {
+      // A kept term the translator dropped (often a verb, "commit the fix") costs
+      // one more pass without kept terms, never the whole block.
+      out = (await attempt(keptTerms(target.code))) ?? (await attempt())
     } catch (err) {
       error = `Apple translation failed: ${err.message}`
       log(`fast failed: ${err}`)
