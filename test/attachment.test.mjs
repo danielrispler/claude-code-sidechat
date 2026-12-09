@@ -24,11 +24,14 @@ function userScope() {
   const config = join(dir, 'config')
   mkdirSync(config)
   writeFileSync(join(config, 'settings.json'), JSON.stringify({
-    profiles: { test: { type: 'openai-compatible', label: 'Test API', baseUrl: api.url, model: 'test-model' } },
+    profiles: {
+      test: { type: 'openai-compatible', label: 'Test API', baseUrl: api.url, model: 'test-model' },
+      late: { type: 'openai-compatible', label: 'Late API', baseUrl: api.url, model: 'late-model' },
+    },
     cliProfiles: { hung: { command: process.execPath, args: [STUB_CLI, '--hang'], promptVia: 'stdin' } },
     cliNoticeShown: true,
   }))
-  writeFileSync(join(config, 'keys.json'), JSON.stringify({ test: 'test-key' }))
+  writeFileSync(join(config, 'keys.json'), JSON.stringify({ test: 'test-key', late: 'test-key' }))
   const store = profileStore(config)
   return { dir, user: createUserScope({ store, stored: store.settings(), log: () => {} }) }
 }
@@ -210,6 +213,55 @@ test('Asks queued behind a /clear settle as Interrupted when the attachment clos
     return all.length === 2 && all.every(m => m.done) && all
   }, 'both Asks to settle')
   for (const m of answers) assert.match(m.error, /^Interrupted: /)
+})
+
+// A free-text language and zh-TW have no code: the language is recorded as set.
+for (const [from, to] of [['he', 'ar'], ['zh-TW', 'Ladino in Hebrew letters']]) {
+  test(`after a switch from ${from} to ${to}, a turn translated into ${from} keeps it, translates again on request, and is skipped once in ${to}`, async () => {
+    const scope = userScope()
+    const a = attach(scope, 'session-a', { language: from, mirrorMode: 'smart', smartEngine: 'test' })
+    a.attachment.receiveMirror({ session: 'session-a', isOpening: true, blocks: [{ kind: 'reply', uuid: 'r1', index: 0, text: 'Done.' }] })
+    const block = () => a.attachment.snapshot().mirror.blocks[0]
+    const translate = () => a.attachment.translate({ keys: [block().key], engine: shown(a, 'test') })
+    translate()
+    await waitFor(() => block().translation !== undefined && !block().isTranslating, `the ${from} translation`)
+    const old = block().translation
+    assert.equal(block().translationLanguage, from)
+
+    a.attachment.updateSettings({ language: to })
+    assert.equal(block().translation, old, 'the old translation stays')
+    assert.equal(block().translationLanguage, from)
+
+    const before = api.requests.length
+    translate()
+    await waitFor(() => block().translationLanguage === to && !block().isTranslating, `the ${to} translation`)
+    assert.equal(api.requests.length - before, 1, 'one call for the new language')
+
+    translate()
+    assert.equal(block().isTranslating, false, 'a turn already in the current language is skipped')
+    assert.equal(api.requests.length - before, 1)
+  })
+}
+
+test('a translation queued under the old language never lands after a switch, and the next request goes out for the new one', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { language: 'he', mirrorMode: 'smart', smartEngine: 'late' })
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, blocks: [
+    { kind: 'reply', uuid: 'r1', index: 0, text: 'First.' },
+    { kind: 'reply', uuid: 'r2', index: 0, text: 'Second.' },
+  ] })
+  const [first, second] = a.attachment.snapshot().mirror.blocks
+  const before = api.requests.length
+  a.attachment.translate({ keys: [first.key, second.key], engine: shown(a, 'late') })
+  await waitFor(() => api.requests.length > before, 'the first block’s call')
+  a.attachment.updateSettings({ language: 'ar' })
+  // Queued behind the Hebrew call still running, so it ends after that call has come back.
+  a.attachment.translate({ keys: [second.key], engine: shown(a, 'late') })
+  await waitFor(() => second.lang === 'ar' && !second.isTranslating, 'the Arabic translation')
+  assert.equal(first.translation, undefined, 'the Hebrew call’s answer never lands')
+  assert.equal(first.isTranslating, false)
+  assert.deepEqual(api.requests.slice(before).map(r => r.body.messages.at(-1).content), ['First.', 'Second.'], 'the queued Hebrew call never went out')
+  assert.match(api.requests.at(-1).body.messages[0].content, /Arabic/)
 })
 
 test('Mirror translations still queued when the attachment closes are never sent', async () => {

@@ -1532,7 +1532,8 @@ test('switching settings restores the matching translation cache', async () => {
     await translated(win, 'cached')
     await post(s, '/settings', { language: 'es' })
     const block = (await snapshotOf(s)).mirror.blocks[0]
-    assert.equal(block.translation, undefined)
+    assert.equal(block.translation, 'Read me', 'the English stays until a Spanish one replaces it')
+    assert.equal(block.translationLanguage, 'en')
     const calls = () => s.lines.filter(l => l.type === 'haiku').length
     const before = calls()
     await post(s, '/translate', { keys: [block.key] })

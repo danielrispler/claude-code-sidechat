@@ -351,8 +351,8 @@ test('Translate and Retry post only when clicked; the retry label follows the mo
   const p = prompt('fix the bug')
   const r = reply('Looking.')
   const c = card('tu1', QUESTIONS)
-  const done = reply('Fixed.', { translation: 'תוקן.', via: 'smart', meta: { engine: 'Claude Haiku', latencyMs: 900, claudeQuota: 12 } })
-  const fast = reply('Tests pass.', { translation: 'הבדיקות עוברות.', via: 'fast' })
+  const done = reply('Fixed.', { translation: 'תוקן.', via: 'smart', translationLanguage: 'he', meta: { engine: 'Claude Haiku', latencyMs: 900, claudeQuota: 12 } })
+  const fast = reply('Tests pass.', { translation: 'הבדיקות עוברות.', via: 'fast', translationLanguage: 'he' })
   w.emit('snapshot', snapshot({ blocks: [p, r, c, done, fast] }))
   assert.equal(w.posts.length, 0, 'drawing spends nothing')
 
@@ -367,6 +367,23 @@ test('Translate and Retry post only when clicked; the retry label follows the mo
   for (const x of [p, r, c]) w.emit('block', { ...x, isTranslating: true })
   assert.equal(w.log.querySelector('[data-translate]'), null, 'no second Translate while the turn is translating')
   assert.match(w.log.querySelector('[data-kind="prompt"]').textContent, /Translating…/)
+})
+
+test('after a language switch, a turn translated into the old language shows that translation and a Translate action', () => {
+  const w = openWindow()
+  const p = block('prompt', { text: 'fix the bug', translation: 'תקן את הבאג', via: 'smart', translationLanguage: 'he', ...HE })
+  const r = reply('Fixed.', { translation: 'תוקן.', via: 'smart', translationLanguage: 'he', ...HE })
+  w.emit('snapshot', snapshot({ blocks: [p, r] }))
+  assert.equal(w.log.querySelector('[data-translate]'), null, 'a turn in the current language has nothing to translate')
+
+  w.emit('settings', { settings: { ...snapshot().settings, language: 'ar' }, target: { code: 'ar', dir: 'rtl' } })
+  assert.match(w.log.querySelector('[data-kind="reply"] .body').textContent, /תוקן\./, 'the old translation stays')
+  w.click(w.log.querySelector('[data-kind="reply"] [data-original]'))
+  assert.match(w.log.querySelector('[data-kind="reply"] .body').textContent, /^Fixed\.$/, 'Show Original shows the English')
+  const translate = w.log.querySelector('[data-translate]')
+  assert.ok(translate, 'the turn offers Translate into the new language')
+  w.click(translate)
+  assert.deepEqual(w.posts.at(-1), { path: '/translate', body: { engine: { id: 'api', revision: 'v1' }, keys: [p.key, r.key] } })
 })
 
 test('a turn the buffer joined mid-way gets its Translate on its first reply', () => {
