@@ -667,7 +667,7 @@ function updateCatchUp() {
   if (catchUp?.language !== settings.language) {
     catchUp?.observer?.disconnect()
     const turns = [...view.turns.keys()].filter(key => untranslated(key).length)
-    catchUp = { language: settings.language, older: new Set(turns.slice(0, -3)), rows: new Map() }
+    catchUp = { language: settings.language, older: new Set(turns.slice(0, -3)), seen: new Set(view.turns.keys()), rows: new Map() }
     const Observer = document.defaultView.IntersectionObserver
     if (Observer) catchUp.observer = new Observer((entries, observer) => {
       if (observer !== catchUp?.observer || settings.language !== catchUp.language || settings.mirrorMode !== 'fast') return
@@ -679,6 +679,12 @@ function updateCatchUp() {
       requestTurns([...visible], true)
     }, { root: $('log') })
     requestTurns(turns.slice(-3), true)
+  }
+  // Earlier turns that land later (the opening history, or a resume's) are requested as they come into view.
+  for (const [key, blocks] of view.turns) {
+    if (catchUp.seen.has(key)) continue
+    catchUp.seen.add(key)
+    if (blocks.some(b => b.isEarlier) && untranslated(key).length) catchUp.older.add(key)
   }
   // A redraw can keep a row, replace its element, or remove its whole turn.
   const { observer, older, rows } = catchUp
