@@ -122,13 +122,13 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   const chat = [] // Ask timeline: { id, seq, kind: 'user'|'answer'|'divider', text, meta, done }
   // Mirror turns, kept apart from the Ask thread. `blocks` come from the mod's
   // buffer (POST /mirror), each keyed by session, row uuid, block index and a
-  // hash of its content; `history` is earlier turns the buffer missed:
-  // untranslated, read-only, with no keys. A block's translation lives on the
+  // hash of its content. Earlier turns the buffer missed (the mod's `history`)
+  // become blocks too, ahead of the buffer's. A block's translation lives on the
   // block, in memory only: it survives window reloads and goes with the server.
   // `via` names the mirror mode that made it ('smart' until Fast lands), which
   // picks the retry label. An AskUserQuestion block carries its `questions`,
   // and its translation is their prose: [{ header, question, options: [description] }].
-  let mirror = { blocks: [], history: [] }
+  let mirror = { blocks: [] }
   let blockKeys = new Set()
   // The mod numbers its buffer's blocks (`n`) per session; the watermark is the
   // highest applied, so a block pushed again is skipped however it comes.
@@ -531,7 +531,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   // earlier originals: translatable by hand, never automatically.
   function receiveMirror({ session: next, cwd: nextCwd, blocks, history, isOpening, replayThrough }) {
     if (!observe(next, nextCwd)) return 409
-    if (Array.isArray(history) && history.length) mirror.history = history
+    receiveEarlier(list(history))
     for (const b of Array.isArray(blocks) ? blocks : []) {
       const n = Number.isSafeInteger(b?.n) ? b.n : undefined
       if (n !== undefined && n <= watermark) continue
@@ -550,6 +550,27 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       // ready for the target); otherwise it waits for Translate.
       if (settings.autoTranslate && !block.isEarlier && mirrorsWithoutTranslateClick(block, mirrorRoute())) translate(block, false, true)
     }
+  }
+
+  // Turns from before the mod's buffer, as Earlier turns at the start of the
+  // Mirror. The history ends where the buffer begins, so a turn's place counted
+  // from the end is stable: with its content, that keys it, and the same history
+  // sent again adds nothing. Its `seq` is that place, negative, so it sorts ahead
+  // of every block and Ask item. A tool entry ("<tool> <input>") is a tool step.
+  // Nothing translates an Earlier turn on its own.
+  function receiveEarlier(history) {
+    history.forEach((h, i) => {
+      if (!['prompt', 'reply', 'tool'].includes(h?.kind) || typeof h.text !== 'string') return
+      const place = history.length - i
+      const key = blockKey({ uuid: 'earlier', index: place, kind: h.kind, text: h.text })
+      if (blockKeys.has(key)) return
+      blockKeys.add(key)
+      const [tool, ...input] = h.text.split(' ')
+      const block = { ...(h.kind === 'tool' ? { kind: 'tool', tool, input: input.join(' ') } : { kind: h.kind, text: h.text }), key, seq: -place, isEarlier: true, isNew: false }
+      const at = mirror.blocks.findIndex(b => b.seq > block.seq)
+      mirror.blocks.splice(at < 0 ? mirror.blocks.length : at, 0, block)
+      showBlock(block)
+    })
   }
 
   // Translate and Retry from the window: blocks of this session only, and a
@@ -741,7 +762,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     sessionDirectory = undefined
     latestInput = pendingQuote = undefined
     messages = []
-    mirror = { blocks: [], history: [] }
+    mirror = { blocks: [] }
     blockKeys = new Set()
     watermark = 0
     chat.push({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new session', done: true })

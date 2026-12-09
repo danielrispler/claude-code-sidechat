@@ -274,7 +274,7 @@ test('after a gap, missed keyed blocks replay in order as earlier originals befo
       assert.ok(await waitFor(() => translated('r3')), w.raw())
       await sleep(200)
       assert.equal(api.requests.length, before + 1, 'only the live block was translated')
-      const order = w.tab(tab).filter(f => f.event === 'block' && f.data.uuid !== 'p1' && f.data.uuid !== 'r1').map(f => f.data.uuid)
+      const order = w.tab(tab).filter(f => f.event === 'block' && f.data.uuid !== undefined && f.data.uuid !== 'p1' && f.data.uuid !== 'r1').map(f => f.data.uuid)
       assert.deepEqual([...new Set(order)], ['p2', 'r2', 'r3'], 'the replay lands before the live block')
       for (const uuid of ['p2', 'r2']) {
         assert.equal(shown(uuid)[0].isEarlier, true, `${uuid} is an earlier original`)
@@ -298,9 +298,8 @@ test('after a gap, missed keyed blocks replay in order as earlier originals befo
       try {
         assert.ok(await waitFor(() => reopened.snapshot(tab)))
         const { mirror: m } = reopened.snapshot(tab)
-        assert.deepEqual(m.blocks.map(b => b.uuid), ['p1', 'r1', 'p2', 'r2', 'r3'])
+        assert.deepEqual(m.blocks.map(b => b.text), ['before the mod', 'first', 'live one', 'missed prompt', 'missed reply', 'live again'], 'the Earlier turn stays first, once')
         assert.equal(m.blocks.find(b => b.uuid === 'r1').translation, 'שלום `code`', 'the earlier translation stays')
-        assert.deepEqual(m.history, [{ kind: 'reply', text: 'before the mod' }], 'unkeyed history stays as it was')
       } finally { await reopened.close() }
     } finally { await w.close() }
   } finally { t.cleanup(); api.close() }
