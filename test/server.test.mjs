@@ -554,16 +554,16 @@ test('auto-mirror translates each live reply block once; the opening load and a 
     await modPost(s, '/mirror', { session: 'test-session', blocks: [
       prompt('p2', 'and the test'),
       { kind: 'tool', uuid: 't1', index: 0, toolUseId: 'tu1', tool: 'Bash', input: '{"command":"git status"}' },
-      reply('r2', 'The bug is fixed in `server.mjs`.'),
+      reply('r2', 'The bug is fixed.'),
     ] })
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.uuid === 'r2' && f.data.translation && !f.data.isTranslating)), 'the live reply is translated')
     assert.doesNotMatch(win.raw(), /\uFFFD/, 'no broken Hebrew characters')
     // The buffer is sent again (a second /sidechat): nothing new to translate.
-    await modPost(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.'), prompt('p2', 'and the test'), reply('r2', 'The bug is fixed in `server.mjs`.')] })
+    await modPost(s, '/mirror', { session: 'test-session', isOpening: true, blocks: [prompt('p1', 'fix the bug'), reply('r1', 'Looking.'), prompt('p2', 'and the test'), reply('r2', 'The bug is fixed.')] })
     await new Promise(r => setTimeout(r, 200))
     assert.equal(api.requests.length, before + 1, 'one translation in all')
     const sent = JSON.stringify(api.requests.at(-1).body.messages)
-    assert.match(sent, /The bug is fixed in `server\.mjs`\./)
+    assert.match(sent, /The bug is fixed\./)
     assert.doesNotMatch(sent, /git status|fix the bug|Looking/)
     win.close()
 
@@ -668,6 +668,46 @@ test('Translate and Retry spend only when clicked, and a block already translate
     assert.equal((await snapshotOf(s)).mirror.blocks.find(b => b.uuid === 'r2').translation, undefined, 'untouched turns stay English')
     win.close()
   } finally { s.parent.kill('SIGKILL') }
+})
+
+test('Smart keeps protected text: a changed path gets one placeholder retry, shown when it passes', async () => {
+  const s = await start({ settings: { smartEngine: 'test', language: 'he', mirrorMode: 'smart' } })
+  try {
+    const win = await openWindow(s)
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'See `src/a.js` now.')] })
+    const before = api.requests.length
+    await post(s, '/translate', { keys: [keyOf(await snapshotOf(s), 'r1')] })
+    const block = await translated(win, 'r1')
+    assert.equal(block.translation, 'ע:See `src/a.js` now.')
+    assert.equal(api.requests.length, before + 2, 'one first attempt, one retry')
+    assert.ok(!api.requests.at(-1).body.messages.at(-1).content.includes('src/a.js'), 'the retry never sees the path')
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('explain simply may drop a path: only code blocks are held to it', async () => {
+  const s = await start({ settings: { smartEngine: 'test', language: 'he', mirrorMode: 'smart', style: 'explain-simply' } })
+  try {
+    const win = await openWindow(s)
+    await modPost(s, '/mirror', { session: 'test-session', blocks: [reply('r1', 'See `src/a.js` now.')] })
+    const before = api.requests.length
+    await post(s, '/translate', { keys: [keyOf(await snapshotOf(s), 'r1')] })
+    assert.equal((await translated(win, 'r1')).translation, 'שלום `code`')
+    assert.equal(api.requests.length, before + 1)
+    win.close()
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('explain simply holds code blocks: a changed one is retried once, then rejected', async () => {
+  const s = await start({ settings: { language: 'es', mirrorMode: 'smart', style: 'explain-simply' } })
+  const win = await openWindow(s)
+  try {
+    await modPost(s, '/mirror', { blocks: [reply('r1', 'Run this:\n```sh\necho ok\n```')] })
+    await post(s, '/translate', { keys: [keyOf(await snapshotOf(s), 'r1')] })
+    assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'r1' && f.data.error)))
+    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 2)
+    assert.equal((await snapshotOf(s)).mirror.blocks[0].error, 'The translation changed code or a path.')
+  } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
 
 test('a failed translation leaves the block in English, so Translate can run again', async () => {
@@ -1402,7 +1442,7 @@ test('Retry with Smart on a Fast block that lost a mask translates it with the S
     const before = api.requests.length
     await post(s, '/translate', { keys: [failed.key], retry: true })
     assert.ok(await waitFor(() => win.frames().some(f => f.event === 'block' && f.data.key === failed.key && f.data.via === 'smart' && !f.data.isTranslating)))
-    assert.equal(api.requests.length, before + 1, 'one Smart call, on the click')
+    assert.equal(api.requests.length, before + 2, 'the click spends once, plus one placeholder retry when the fake engine drops a path')
   } finally { await win.close(); s.parent.kill('SIGKILL') }
 })
 
@@ -1448,14 +1488,14 @@ test('Smart retranslates the latest turn once and rejects changed fenced code', 
     await modPost(s, '/mirror', { blocks, isOpening: true })
     await post(s, '/settings', { mirrorMode: 'smart' })
     assert.ok(await waitFor(() => win.frames().some(f => f.data.uuid === 'r2' && f.data.error)))
-    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 1)
+    assert.equal(s.lines.filter(l => l.type === 'haiku').length, 2, 'the first attempt and one placeholder retry')
     const snapshot = await snapshotOf(s)
     assert.equal(snapshot.settings.autoTranslate, false)
     assert.equal(snapshot.mirror.blocks[0].translation, undefined)
     assert.equal(snapshot.mirror.blocks[1].translation, undefined)
     assert.equal(snapshot.mirror.blocks[2].translation, undefined, 'a paid prompt waits for Translate')
     assert.equal(snapshot.mirror.blocks[3].translation, undefined)
-    assert.match(snapshot.mirror.blocks[3].error, /code/i)
+    assert.equal(snapshot.mirror.blocks[3].error, 'The translation changed code or a path.')
     assert.equal(snapshot.mirror.blocks[3].via, 'smart')
     await post(s, '/translate', { keys: [snapshot.mirror.blocks[2].key] })
     assert.equal((await translated(win, 'p2')).translation, 'claude haiku answer')
@@ -1559,7 +1599,7 @@ test('Fast rejects a fence introduced by the translator and keeps English for Re
     const block = await fastBlock(s, win, REPLY)
     assert.equal(block.text, REPLY)
     assert.equal(block.translation, undefined)
-    assert.match(block.error, /fenced code/)
+    assert.equal(block.error, 'The translation changed code or a path.')
     assert.equal(block.via, 'fast')
     assert.equal(s.lines.filter(l => l.type === 'haiku').length, 0)
   } finally { await win.close(); s.parent.kill('SIGKILL') }

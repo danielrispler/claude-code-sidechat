@@ -16,6 +16,8 @@
 
 **Fast / Smart**: the two mirror modes. Fast is on-device translation; Smart is an LLM engine.
 
+**Protected text**: code blocks, inline code, file paths, identifiers, URLs and link targets. Every engine leaves it exactly as written, so it can be copied as-is. A translation that changes protected text is not shown; the block stays in English with a retry action. In *explain simply*, only code blocks are held to this, since a simplified rewrite may leave out a path or identifier.
+
 **Space**: one local repository copy including its linked worktrees, or one non-Git starting folder.
 
 **Session tab**: one main session's Mirror and Ask thread, shown in its space.
