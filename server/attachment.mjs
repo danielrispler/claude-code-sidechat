@@ -585,6 +585,7 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
 
   // A retry always uses Smart: "Retry with Smart" after Fast, "Retry" after Smart.
   function translate(block, { id = settings.smartEngine, forceSmart = false, automatic = false } = {}) {
+    if (block.sendId) return // Mirror uses the developer's original, even before the Accepted result arrives.
     if (block.isTranslating) return // queued or running: one call per click
     const { language, style } = settings
     const target = targetOf(language)

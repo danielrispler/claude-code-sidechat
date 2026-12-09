@@ -118,6 +118,8 @@
   "sendToSession": "Отправить в сессию",
   "sendPlaceholder": "Введите запрос для основной сессии…",
   "translateSend": "Перевести на английский",
+  "englishSent": "Отправленный текст на английском",
+  "editedBeforeSending": "Изменено перед отправкой",
   "englishDraft": "Текст на английском, который получит Claude",
   "edited": "Изменено",
   "discardDraft": "Удалить черновик",

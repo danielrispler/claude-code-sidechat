@@ -22,7 +22,8 @@ type Msg = { role: 'user' | 'assistant'; text: string; isPrompt: boolean; tools:
 type Server = { url: string; token: string }
 // The wire type of POST /mirror's blocks (server/attachment.mjs reads the same), less `n`.
 type Block =
-  | { kind: 'prompt' | 'reply'; uuid: string; index: number; text: string }
+  | { kind: 'prompt'; uuid: string; index: number; text: string; sendId?: string }
+  | { kind: 'reply'; uuid: string; index: number; text: string }
   | { kind: 'tool'; uuid: string; index: number; toolUseId: string; tool: string; input: string }
   | { kind: 'ask'; uuid: string; index: number; toolUseId: string; input: unknown }
   | { kind: 'tool-result'; uuid: string; index: number; toolUseId: string; text: string; isError: boolean }
@@ -88,10 +89,10 @@ const textOf = (blocks: ApiContentBlock[]) =>
   blocks.filter(b => b.type === 'text').map(b => String(b.text ?? '')).join('\n\n')
 
 // What the mirror keeps of one appended row; [] for a row it drops.
-function toBlocks(door: SessionAppendDoor, message: SessionAppendMessage, uuid: string): Block[] {
+function toBlocks(door: SessionAppendDoor, message: SessionAppendMessage, uuid: string, sendId?: string): Block[] {
   if (door === 'prompt') {
     const text = textOf(message.content)
-    return message.isMeta || !text.trim() ? [] : [{ kind: 'prompt', uuid, index: 0, text }]
+    return message.isMeta || !text.trim() ? [] : [{ kind: 'prompt', uuid, index: 0, text, sendId }]
   }
   if (door === 'response') {
     return message.content.flatMap((b, index): Block[] => {
@@ -212,9 +213,11 @@ async function runClaude($: EngineInterface, m: Line) {
   }
 }
 
-// Only expose the text for append matching once the destination is verified.
-type PendingSend = { text?: string; session: string; to: Server }
+type PendingSend = { session: string; to: Server }
 const pendingSends = new Map<string, PendingSend>()
+// A successful submit can return before its prompt row is appended. The text
+// goes in only once the destination is verified, so only then can a row match.
+const awaitingPrompt = new Map<string, string>() // Send id -> exact submitted text, in order
 
 type SendResult = { state: 'accepted'; uuid?: string } | { state: 'failed'; reason: 'dropped' | 'timeout' | 'stale-session' | 'session-ended' | 'error' }
 type StoredResult = { result: SendResult; to: Server; acknowledged: boolean }
@@ -237,7 +240,7 @@ function settleSend($: EngineInterface, id: string, result: SendResult) {
     if (result.state === 'failed') pendingSends.delete(id)
     if (result.state !== 'accepted' || !result.uuid) return
   }
-  if (result.state !== 'failed' || result.reason !== 'timeout' || pending.text === undefined) pendingSends.delete(id)
+  if (result.state !== 'failed' || result.reason !== 'timeout' || !awaitingPrompt.has(id)) pendingSends.delete(id)
   const stored = { result, to: pending.to, acknowledged: false }
   sendResults.set(id, stored)
   postSendResult($, id, stored)
@@ -256,10 +259,12 @@ async function submitSend($: EngineInterface, { id, text, session }: Line) {
       return settleSend($, id, { state: 'failed', reason: 'stale-session' })
     }
     if (!pendingSends.has(id)) return // Timed out or ended during the lookup.
-    pending.text = text
+    awaitingPrompt.set(id, text)
     const result = await $.prompt.submit({ text, asUser: true })
+    if ('drop' in result) awaitingPrompt.delete(id)
     settleSend($, id, 'drop' in result ? { state: 'failed', reason: 'dropped' } : { state: 'accepted' })
   } catch {
+    awaitingPrompt.delete(id)
     settleSend($, id, { state: 'failed', reason: 'error' })
   }
 }
@@ -354,18 +359,21 @@ export const register: Register = on => {
     // A slow append can finish after /clear and a new Send with the same text.
     const isSendPrompt = e.agentId === undefined && e.door === 'prompt' && e.origin.kind === 'plugin'
       && 'name' in e.origin && e.origin.name === $.plugin.name
-    const candidates = isSendPrompt ? [...pendingSends].filter(([, pending]) => pending.text !== undefined) : []
+    const candidates = isSendPrompt ? [...awaitingPrompt] : []
     const stored = await next(e)
     if (e.agentId === undefined && stored.deny === undefined) {
+      let sendId: string | undefined
       if (candidates.length) {
         const text = textOf(stored.message.content)
-        for (const [id, pending] of candidates) {
-          if (pending.text !== text || !pendingSends.has(id)) continue
+        for (const [id, submittedText] of candidates) {
+          if (submittedText !== text || awaitingPrompt.get(id) !== text) continue
+          sendId = id
+          awaitingPrompt.delete(id)
           settleSend($, id, { state: 'accepted', uuid: stored.uuid })
           break
         }
       }
-      record($, stored.uuid, toBlocks(e.door, stored.message, stored.uuid))
+      record($, stored.uuid, toBlocks(e.door, stored.message, stored.uuid, sendId))
     }
     return stored
   })
@@ -418,6 +426,7 @@ export const register: Register = on => {
         if (pending.session === e.sessionId) settleSend($, id, { state: 'failed', reason: 'session-ended' })
       }
     }
+    awaitingPrompt.clear()
     await observe($, `session.end ${e.reason}: ending ${e.sessionId}`)
     // Any end but a /clear or an in-place resume ends this terminal's attachment at once.
     if (e.reason !== 'clear' && e.reason !== 'resume') {

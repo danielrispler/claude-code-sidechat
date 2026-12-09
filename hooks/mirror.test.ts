@@ -319,6 +319,9 @@ test('a repeated Send submits once as the user and takes its uuid from the match
   resolveSubmit()
   await new Promise<void>(r => setTimeout(r, 50))
   expect(submitted).toEqual([[text, origin]])
+  expect(fake.mirror().flatMap(p => p.body.blocks).map(b => [b.uuid, b.sendId])).toEqual([
+    ['foreign', undefined], ['different', undefined], ['row-17', 'send-1'],
+  ])
   expect(fake.posts.filter(p => p.path === '/send-result').map(p => p.body)).toEqual([
     { id: 'send-1', state: 'accepted', uuid: 'row-17' },
   ])
@@ -339,6 +342,10 @@ test('without an append, the submit result reports acceptance or failure', async
   for (let i = 0; i < 20 && results().length < 2; i++) await new Promise<void>(r => setTimeout(r, 5))
   expect(results().find(x => x.id === 'ok')).toEqual({ id: 'ok', state: 'accepted' })
   expect(results().find(x => x.id === 'refused')).toEqual({ id: 'refused', state: 'failed', reason: 'dropped' })
+  await $.session.append({ uuid: 'late-row', door: 'prompt', origin: { kind: 'plugin', name: 'sidechat', asUser: true },
+    message: { type: 'user', content: [{ type: 'text', text: 'ok' }] } } as never)
+  await open($)
+  expect(fake.mirror().at(-1)?.body.blocks.find((b: Pushed) => b.uuid === 'late-row')?.sendId).toBe('ok')
   fake.release()
 })
 
@@ -440,6 +447,9 @@ test('a timed-out Send is corrected only when its matching prompt row arrives', 
     message: { type: 'user', content: [{ type: 'text', text: 'Review the diff.' }] } } as never)
   await waitFor(() => sendResults(fake).length >= 2)
   expect(sendResults(fake)).toEqual([timeout, { id: 'slow', state: 'accepted', uuid: 'late-row' }])
+  const lateBlock = () => fake.mirror().flatMap(p => p.body.blocks).find((b: Pushed) => b.uuid === 'late-row')
+  await waitFor(() => lateBlock() !== undefined)
+  expect(lateBlock()?.sendId).toBe('slow')
   expect(submits).toEqual(['Review the diff.'])
   fake.release()
 })
@@ -531,5 +541,8 @@ test('an append completing across a session boundary cannot accept a new Send wi
     { id: 'old', state: 'failed', reason: 'session-ended' },
     { id: 'fresh', state: 'accepted', uuid: 'new-row' },
   ])
+  const prompts = () => fake.mirror().flatMap(p => p.body.blocks).filter((b: any) => b.kind === 'prompt')
+  await waitFor(() => prompts().length === 2)
+  expect(prompts().map((b: any) => [b.uuid, b.sendId])).toEqual([['old-row', undefined], ['new-row', 'fresh']])
   fake.release()
 })
