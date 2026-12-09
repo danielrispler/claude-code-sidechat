@@ -302,7 +302,8 @@ test('only the owning mod settles its Send and its tab receives the result', asy
   const b = await start({ runtime: a.runtime })
   const window = await openWindow(a)
   try {
-    for (const result of [{ state: 'accepted', uuid: 'row-17' }, { state: 'failed', reason: 'error' }]) {
+    const failures = ['error', 'dropped', 'timeout', 'session-ended', 'stale-session']
+    for (const result of [{ state: 'accepted', uuid: 'row-17' }, ...failures.map(reason => ({ state: 'failed', reason }))]) {
       const draft = await (await post(a, '/send-draft', { original: 'Write tests' })).json()
       const approval = { draft, english: draft.english }
       assert.equal((await post(b, '/send-approve', approval)).status, 409)
@@ -318,6 +319,23 @@ test('only the owning mod settles its Send and its tab receives the result', asy
     assert.deepEqual((await snapshotOf(b)).sends, [])
     assert.ok(!b.lines.some(m => m.type === 'send'))
   } finally { await window.close(); a.parent.kill(); b.parent.kill() }
+})
+
+test('a late prompt row corrects a Send timeout, even if the timeout report arrives again', async () => {
+  const s = await start()
+  try {
+    const draft = await (await post(s, '/send-draft', { original: 'Review the patch.' })).json()
+    await post(s, '/send-approve', { draft, english: draft.english })
+    const timeout = { id: draft.id, state: 'failed', reason: 'timeout' }
+    const accepted = { id: draft.id, state: 'accepted', uuid: 'late-row' }
+    for (const report of [timeout, accepted, timeout]) {
+      assert.equal((await modPost(s, '/send-result', report)).status, 204)
+    }
+    const [item] = (await snapshotOf(s)).sends
+    assert.equal(item.state, 'accepted')
+    assert.equal(item.uuid, 'late-row')
+    assert.equal(item.reason, undefined)
+  } finally { s.parent.kill() }
 })
 
 test('Send protects a bare code identifier even when the tab explains simply', async () => {
