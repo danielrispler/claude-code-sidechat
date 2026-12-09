@@ -355,6 +355,9 @@ test('a reconnect holds Queued Sends through late turn reports and resumes idle'
       assert.ok(await waitFor(() => w.tab(tab).some(f => f.event === 'send' && f.data.state === 'queued')))
       x.socket.destroy()
       assert.ok(await waitFor(() => stateOf(w.tabs().at(-1), tab) === 'reconnecting'))
+      for (const path of ['/send-draft', '/send-approve', '/send-resend']) {
+        assert.equal((await browserPost(x, cookie, path, tab, { original: 'Later' })).status, 409, path)
+      }
       await turn('work', 'completed')
       await turn('away', 'started')
       const reopened = await openWindow(url, cookie)
@@ -380,6 +383,13 @@ test('a reconnect holds Queued Sends through late turn reports and resumes idle'
       await turn('second', 'started')
       await turn('second', 'completed')
       assert.deepEqual(await delivered(2), [third])
+
+      // A timed-out Send holds the next until a reconnect, after which the session counts as idle.
+      await modPost(x, '/send-result', { id: third, state: 'failed', reason: 'timeout' })
+      const fourth = await approve('Fourth')
+      assert.deepEqual(await delivered(3), [])
+      await resume()
+      assert.deepEqual(await delivered(3), [fourth])
     } finally { await w.close() }
   } finally { socket?.destroy(); t.cleanup() }
 })

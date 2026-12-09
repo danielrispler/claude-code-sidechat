@@ -3,9 +3,10 @@
 // It streams every tab to the window over one SSE stream, calls
 // OpenAI-compatible APIs directly (a plain model call: no tools, no files),
 // and hands each attachment's Claude calls to that terminal's bridge, which
-// long-polls for them. Each session's data and work live in its attachment
-// (attachment.mjs); what the OS user shares lives in the user scope
-// (user-scope.mjs).
+// long-polls for them. Through the same bridge it delivers an approved Send,
+// the one write to the main session (ADR 0001). Each session's data and work
+// live in its attachment (attachment.mjs); what the OS user shares lives in
+// the user scope (user-scope.mjs).
 //
 // Credentials: the browser holds a cookie got through a single-use launch
 // code; each attachment holds its own token (the `x-sidechat-token` header),
@@ -48,6 +49,8 @@ const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n
 const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/turn', '/boundary', '/send-result', '/model-result', '/reset', '/commands'])
 const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/send-draft', '/send-approve', '/send-cancel', '/send-resend', '/send-discard', '/new-chat', '/dismiss'])
 const userPosts = new Set(['/profiles', '/models', '/view'])
+// Tab posts a Reconnecting tab refuses: they start a Send it could not deliver.
+const livePosts = new Set(['/send-draft', '/send-approve', '/send-resend'])
 
 // Resolves { url, attach, setLive, detach, close } once it listens. `startHelper`
 // spawns a child the daemon owns; `onEnd(tab, why)` is told when a terminal
@@ -305,6 +308,7 @@ export async function startApp({ startHelper, onEnd }) {
         entry = tabs.get(url.searchParams.get('tab'))
         if (!entry) { res.writeHead(404).end(); return }
         if (entry.isEnded && !['/dismiss', '/send-discard'].includes(url.pathname)) { res.writeHead(410).end(); return }
+        if (!entry.isLive && livePosts.has(url.pathname)) { res.writeHead(409).end(); return }
       }
     } else { res.writeHead(404).end(); return }
 
@@ -357,11 +361,11 @@ export async function startApp({ startHelper, onEnd }) {
       case '/turn': result = attachment.reportTurn(body); break
       case '/boundary': result = attachment.boundary(body); break
       case '/translate': result = attachment.translate(body); break
-      case '/send-draft': result = entry.isLive ? await attachment.reviewSend(body) : 409; break
+      case '/send-draft': result = await attachment.reviewSend(body); break
       case '/send-cancel': result = attachment.cancelSend(body); break
-      case '/send-resend': result = entry.isLive ? attachment.resend(body) : 409; break
+      case '/send-resend': result = attachment.resend(body); break
       case '/send-discard': result = attachment.discardSend(body); break
-      case '/send-approve': result = entry.isLive ? attachment.approveSend(body) : 409; break
+      case '/send-approve': result = attachment.approveSend(body); break
       case '/investigate': result = attachment.investigate(body); break
       case '/ask': result = attachment.ask(body); break
       case '/cancel': result = attachment.cancel(body); break

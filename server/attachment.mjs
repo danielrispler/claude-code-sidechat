@@ -116,7 +116,8 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
   const sendQueue = []
   let activeTurn
   // Acceptance can precede turn.start, and completion can beat the result POST.
-  // Both must arrive before a second Send can enter the engine's queue.
+  // Both must arrive before a second Send can enter the engine's queue. A
+  // timeout leaves both awaited until the Send's late outcome.
   let awaitingSendResult, awaitingSendTurn
   const chat = [] // Ask timeline: { id, seq, kind: 'user'|'answer'|'divider', text, meta, done }
   // Mirror turns, kept apart from the Ask thread. `blocks` come from the mod's
@@ -865,11 +866,12 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
     }
   }
 
-  function approveSend({ draft, english, edited }) {
+  // Edited means the approved English differs from the reviewed draft; the window's own flag is not trusted.
+  function approveSend({ draft, english }) {
     if (sends.has(draft?.id)) return
     if (!draft || !str(english).trim()) return 400
     if (isWaiting || isClosed || draft.receipt !== reviewReceipt(draft)) return 409
-    queueSend(draft.id, draft, english, edited === true || english !== draft.english)
+    queueSend(draft.id, draft, english, english !== draft.english)
   }
 
   function queueSend(id, { original, lang, dir }, english, edited) {
@@ -903,8 +905,11 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
       if (item?.state !== 'failed') return 409
       discardFailed(item)
     },
+    // After a reconnect the session counts as idle. Only a dispatched Send's
+    // result is still awaited: the mod posts it again. A timed-out one's is not.
     reconnected() {
       activeTurn = undefined
+      if (sends.get(awaitingSendResult)?.reason === 'timeout') awaitingSendResult = undefined
       if (!awaitingSendResult) awaitingSendTurn = undefined
       dispatchNextSend()
     },
@@ -921,14 +926,23 @@ export function createAttachment({ user, session, cwd, env, token, defaults = {}
       const item = sends.get(id)
       if (!item) return 409
       if (state !== 'accepted' && !(state === 'failed' && ['error', 'dropped', 'timeout', 'session-ended', 'stale-session'].includes(reason))) return 400
-      const lateRow = item.reason === 'timeout' && state === 'accepted' && typeof uuid === 'string' && uuid.length > 0
-      if (item.state !== 'sending' && !lateRow) return
-      if (lateRow) delete item.reason
-      item.state = state
-      if (state === 'accepted' && typeof uuid === 'string') item.uuid = uuid
-      if (state === 'failed') item.reason = reason
-      send('send', item)
-      if (id === awaitingSendResult) {
+      const hasRow = state === 'accepted' && typeof uuid === 'string' && uuid.length > 0
+      const lateRow = item.reason === 'timeout' && hasRow
+      // The submit's return can accept a Send before its row names the uuid.
+      if (item.state === 'accepted' && !item.uuid && hasRow) {
+        item.uuid = uuid
+        send('send', item)
+      } else if (item.state === 'sending' || lateRow) {
+        if (lateRow) delete item.reason
+        item.state = state
+        if (state === 'accepted' && typeof uuid === 'string') item.uuid = uuid
+        if (state === 'failed') item.reason = reason
+        send('send', item)
+      }
+      // A timed-out Send may still be in the engine's queue (a submit during a
+      // permission prompt waits for the turn to end), so the next one waits for
+      // its late Accepted turn or a later failure.
+      if (id === awaitingSendResult && !(state === 'failed' && reason === 'timeout')) {
         awaitingSendResult = undefined
         if (state === 'failed') awaitingSendTurn = undefined
         dispatchNextSend()
