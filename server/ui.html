@@ -581,8 +581,10 @@ function message(id, englishHtml, translated, extra = '') {
 }
 const who = label => `<div class="who" dir="ltr">${esc(str('mirrorWho', { label }))}</div>`
 
-// The blocks a turn's Translate would send: translatable, untranslated and not already on their way.
-const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind) && x.translation === undefined && !x.isTranslating)
+// The blocks a turn's Translate would send: translatable, untranslated for the
+// target language (one in an old language keeps showing until replaced) and not already on their way.
+const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind)
+  && (x.translation === undefined || x.translationLanguage !== settings.language) && !x.isTranslating)
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
 const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, str('translate')) : '')
 const actions = b => (isReadOnly(tab) ? '' : retry(b) + turnAction(b)) + translating(b)
