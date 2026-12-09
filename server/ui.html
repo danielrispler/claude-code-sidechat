@@ -615,7 +615,7 @@ function untranslatedTurns() {
 const translateBatch = $('translate-batch')
 translateBatch.onclick = () => {
   const keys = untranslatedTurns().reverse().slice(0, BATCH_SIZE).flatMap(blocks => blocks.map(b => b.key))
-  if (keys.length) engineAction('/translate', 'smartEngine', { keys })
+  if (keys.length) engineAction('/translate', selectedEngine('smartEngine'), { keys })
 }
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
 const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, str('translate')) : '')
