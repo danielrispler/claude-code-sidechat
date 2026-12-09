@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Window } from 'happy-dom'
+import { LANGUAGES, targetOf } from '../server/language.mjs'
+import { windowPack } from '../server/packs.mjs'
 
 const UI = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
 
@@ -1720,6 +1722,22 @@ test('a string with values is one string with named placeholders, so a pack can 
 
 const hebrewPack = { lang: 'he', dir: 'rtl', strings: JSON.parse(readFileSync(new URL('../server/packs/he.json', import.meta.url))) }
 const hePreferences = { settings: { language: 'he', style: 'as-written' }, target: { code: 'he', dir: 'rtl' }, pack: hebrewPack }
+
+test('picking Arabic and then Japanese relabels the open window and updates its direction', () => {
+  const ui = openUi({ languages: LANGUAGES })
+  for (const [language, dir, send, settingsLabel] of [
+    ['ar', 'rtl', 'اسأل', 'الإعدادات'],
+    ['ja', 'ltr', '質問する', '設定'],
+  ]) {
+    ui.change('#language', language)
+    assert.deepEqual(ui.posts.at(-1), ['/settings', { language }])
+    ui.emit('settings', { settings: { language }, target: targetOf(language), pack: windowPack(language) })
+    assert.equal(ui.$('#send').textContent, send, language)
+    assert.equal(ui.$('#settings-button').getAttribute('aria-label'), settingsLabel, language)
+    assert.equal(ui.document.documentElement.lang, language)
+    assert.equal(ui.document.documentElement.dir, dir)
+  }
+})
 
 test('the visible window follows its settings pack live, falling back to English per key and per language', () => {
   const ui = openUi()

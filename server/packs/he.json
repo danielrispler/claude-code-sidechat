@@ -51,7 +51,7 @@
   "changedProtectedText": "התרגום שינה קוד או נתיב.",
   "maskedSpanLost": "קטע מוגן של קוד, כתובת או נתיב חסר בתרגום.",
   "appleTranslationFailed": "התרגום של Apple נכשל: {message}",
-  "askSessionChanged": "השאלה לא נשלחה כי הסשן השתנה לפני השליחה. אפשר לשאול שוב בסשן החדש.",
+  "askSessionChanged": "השאלה לא נשלחה כי הסשן השתנה (/clear או חידוש סשן) לפני השליחה. אפשר לשאול שוב בסשן החדש.",
   "askInterrupted": "הבקשה נקטעה כי המסוף נסגר לפני שהתקבלה תשובה. אפשר לשאול שוב.",
   "callTimeout": "תם הזמן שהוקצב לבקשה.",
   "cliTimeout": "תם הזמן שהוקצב ל־{engine} לאחר {seconds} שניות.",
