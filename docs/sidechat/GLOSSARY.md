@@ -1,10 +1,14 @@
 # sidechat glossary
 
-**Main session**: the Claude Code session the developer is working in. sidechat only reads it and never adds to its context.
+**Main session**: the Claude Code session the developer is working in. sidechat reads it and adds to its context only when the developer explicitly sends a prompt; Mirror, Ask and Investigate never add to it.
 
 **Mirror**: the window's running view of the main session, rendered in the target language and style.
 
 **Ask**: a side question about the main session, answered in the target language. Neither the question nor its answer enters the main session.
+
+**Send**: a prompt the developer writes in the target language for the main session. Sidechat translates it to English and shows the English draft to review and edit. It reaches the main session, as the developer's own words, only when the developer approves it. Mirror shows the developer's original wording for that turn, marked when the English was edited before sending. A Send is not part of the Ask thread.
+
+**Queued / Accepted / Failed**: the states of an approved Send. Queued: waiting for the main session to finish its current turn. Accepted: the main session has taken it as a turn. Failed: it did not reach the main session; it is sent again only when the developer asks.
 
 **Investigate**: an Ask whose answer may read the repository's files, without changing anything. It belongs to the Ask thread like any other Ask.
 
