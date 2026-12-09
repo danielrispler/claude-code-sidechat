@@ -38,7 +38,7 @@ test('with a window open, a terminal\'s /open selects its tab there, says which 
       assert.deepEqual(second.selected, { space: basename(realpathSync.native(cwd)), label: 'session #2' }, 'the non-Git folder, second session in it')
       assert.ok(await waitFor(() => selects(w).length === 1), w.raw())
       assert.deepEqual(selects(w), [b.result.tab])
-      assert.deepEqual(w.tabs().at(-1).find(e => e.tab === b.result.tab).labelMessage, { key: 'numberedSession', values: { n: 2 } })
+      assert.deepEqual(w.tabs().at(-1).find(e => e.tab === b.result.tab).keyedLabel, { key: 'numberedSession', values: { n: 2 } })
       assert.equal(t.launches().length, 1, 'no second window')
     } finally { await w.close() }
   } finally { t.cleanup() }

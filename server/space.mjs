@@ -61,7 +61,8 @@ export function sessionLabels() {
       live.set(key, { space, base, n })
     },
     remove: key => { live.delete(key) },
-    genericLabel(key) {
+    // Outside Git, the label as a window string key ("session", "session #2"), so a pack translates it.
+    keyedLabel(key) {
       const n = number(live.get(key))
       return n ? { key: 'numberedSession', values: { n } } : { key: 'session' }
     },

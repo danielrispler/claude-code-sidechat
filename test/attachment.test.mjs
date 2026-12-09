@@ -250,6 +250,19 @@ test('Asks queued behind a /clear settle as Interrupted when the attachment clos
   for (const m of answers) assert.equal(m.error.key, 'askInterrupted')
 })
 
+test('a keyed error reaches the next Ask’s engine as the English message, not the key', async () => {
+  const a = attach(userScope(''), 'session-a', { askEngine: 'test' })
+  ask(a, 'first')
+  assert.equal((await answer(a)).error.key, 'missingModel')
+  a.attachment.updateSettings({ askEngine: 'late' })
+  const before = api.requests.length
+  ask(a, 'second')
+  await waitFor(() => api.requests.length > before, 'the second Ask')
+  const turns = api.requests.at(-1).body.messages.map(m => m.content)
+  assert.ok(turns.includes('Error: The profile has no model ID.'), JSON.stringify(turns))
+  await a.attachment.close()
+})
+
 // A free-text language and zh-TW have no code: the language is recorded as set.
 for (const [from, to] of [['he', 'ar'], ['zh-TW', 'Ladino in Hebrew letters']]) {
   test(`after a switch from ${from} to ${to}, a turn translated into ${from} keeps it, translates again on request, and is skipped once in ${to}`, async () => {

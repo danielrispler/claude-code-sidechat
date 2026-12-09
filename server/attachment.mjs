@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { cliCommand } from './cli.mjs'
 import { directionOf, isLanguage, normalizeLanguage, targetOf, LANGUAGES } from './language.mjs'
-import { windowError, errorForWindow } from './window-error.mjs'
+import { windowError, errorForWindow, englishOf } from './window-error.mjs'
 import { windowPack } from './packs.mjs'
 import { investigate } from './investigate.mjs'
 import { keptTerms } from './kept-terms.mjs'
@@ -441,7 +441,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     chat.slice(start, end)
       .filter(m => (m.kind === 'user' || m.kind === 'answer') && m.done)
       .slice(-HISTORY_TURNS * 2)
-      .map(m => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.text || (m.error ? `Error: ${typeof m.error === 'string' ? m.error : JSON.stringify(m.error)}` : '') }))
+      .map(m => ({ role: m.kind === 'user' ? 'user' : 'assistant', content: m.text || (m.error ? `Error: ${englishOf(m.error)}` : '') }))
 
   // ---- actions -----------------------------------------------------------
   // What engine `id` is asked: the side chat, after the session context it needs.

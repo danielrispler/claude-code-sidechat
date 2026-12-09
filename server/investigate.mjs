@@ -1,8 +1,8 @@
-import { windowError } from './window-error.mjs'
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import { killTree } from './platform.mjs'
+import { windowError } from './window-error.mjs'
 
 // Resolve before spawn, on the PATH it runs with: on Windows a bare executable
 // can be taken from the child's cwd.
