@@ -6,7 +6,7 @@ Live translator, sidecar browser window, and zero-pollution Q&A assistant for Cl
 
 ![The Sidechat window with session tabs in the sidebar, a translated Mirror, and an Ask question and answer above the composer](docs/assets/sidechat-window.png)
 
-The `sidechat` plugin opens a side window for a live Claude Code session. It mirrors each turn in your own language (or in plain English) and answers follow-up questions about the session, without adding anything to the main session's context. RTL languages render right-to-left automatically.
+The `sidechat` plugin opens a side window for a live Claude Code session. It mirrors each turn in your own language (or in plain English) and answers follow-up questions about the session. **Send** is the only way Sidechat adds to the main session. Write a prompt in your language, then review and optionally edit the English draft. The main session receives the English only after you approve it. RTL languages render right-to-left automatically.
 
 **Status: v1 and v1.1 are shipped.** What you get:
 
@@ -36,13 +36,14 @@ Then, in Claude Code, run `/sidechat`. The window opens: pick your language in t
 - One daemon per user, started in the background by the first `/sidechat`. It serves the browser window on `127.0.0.1` only, holds every session's Mirror and Ask thread in memory, and keeps running after a terminal closes until every session has ended.
 - On macOS, a small Apple translation helper, started only when Fast is used.
 
-**What is sent, and to whom.** Session text goes only to the engines you select.
+**What is sent, and to whom.**
 
-| Feature | Receives | Engine |
+| Feature | What is sent | Recipient |
 | --- | --- | --- |
 | Mirror, Fast | the turn being translated | Apple on-device translation, on your Mac; nothing leaves it |
 | Mirror, Smart | the turn being translated | your Smart engine: Claude Haiku, or an OpenAI-compatible profile |
 | Ask | your question, recent Ask history and the session context (the latest turn and the first request, or the whole session) | your Ask engine: Claude Fork or Haiku (through your Claude Code login, using Claude quota), an OpenAI-compatible profile (sent to its base URL with its key), or a CLI profile (its command, with the prompt on stdin, in a file or as an argument) |
+| Send | your original prompt for translation (skipped when the target language is English), then the English prompt you approve | your Smart engine receives the original for translation, and the main session receives the approved English |
 | Investigate | the session, forked | a restricted `claude` run in the session's folder with read-only tools (Read, Grep, Glob); the repo files it reads go to Claude |
 
 An engine you have not selected receives nothing. The window itself loads no remote content.
