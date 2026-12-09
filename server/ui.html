@@ -552,7 +552,6 @@ function foot(meta) {
 const newView = () => ({
   chat: new Map(), // id -> Ask item
   blocks: new Map(), // key -> mirror block
-  history: [], // earlier turns the mod's buffer missed: English, read-only
   turns: new Map(), // key of a turn's first translatable block (its prompt, when buffered) -> the turn's blocks, for Translate
   open: new Set(), // tool groups the reader opened
   original: new Set(), // translated rows showing their English
@@ -600,8 +599,10 @@ function message(id, englishHtml, translated, extra = '') {
 }
 const who = label => `<div class="who" dir="ltr">${esc(str('mirrorWho', { label }))}</div>`
 
-// The blocks a turn's Translate would send: translatable, untranslated and not already on their way.
-const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind) && x.translation === undefined && !x.isTranslating)
+// The blocks a turn's Translate would send: translatable, untranslated for the
+// target language (one in an old language keeps showing until replaced) and not already on their way.
+const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind)
+  && (x.translation === undefined || x.translationLanguage !== settings.language) && !x.isTranslating)
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
 const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, str('translate')) : '')
 const actions = b => (isReadOnly(tab) ? '' : retry(b) + turnAction(b)) + translating(b)
@@ -656,12 +657,6 @@ function rows() {
       out.push(group = g)
     }
   }
-  view.history.forEach((h, i) => {
-    if (h.kind === 'tool') step(`h${i}`, { text: oneLine(h.text) })
-    else add({ id: `h${i}`, kind: h.kind, cls: 'mirror-row old', html: () => `${who(h.kind === 'prompt' ? str('youToClaude') : str('claude'))}${message(`h${i}`, md(String(h.text)))}` })
-  })
-  group = undefined
-
   const blocks = [...view.blocks.values()].sort((a, b) => a.seq - b.seq)
   const results = new Map(blocks.filter(b => b.kind === 'tool-result').map(b => [b.toolUseId, b]))
   view.turns = new Map()
@@ -1594,7 +1589,6 @@ function connect() {
     m.snap = rest
     m.view.chat = new Map(chat.map(x => [x.id, x]))
     m.view.blocks = new Map(mirror.blocks.map(b => [b.key, b]))
-    m.view.history = mirror.history
   }, s => {
     showSnapshot(s)
     showTitle()

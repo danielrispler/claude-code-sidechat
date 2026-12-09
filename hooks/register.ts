@@ -26,7 +26,8 @@ type Block =
   | { kind: 'tool'; uuid: string; index: number; toolUseId: string; tool: string; input: string }
   | { kind: 'ask'; uuid: string; index: number; toolUseId: string; input: unknown }
   | { kind: 'tool-result'; uuid: string; index: number; toolUseId: string; text: string; isError: boolean }
-// Earlier turns read from the session message list: untranslated, read-only, no keys.
+// Earlier turns read from the session message list, with no row ids: the daemon keys
+// them and shows them as Earlier turns ahead of the buffer's blocks.
 type HistoryBlock = { kind: 'prompt' | 'reply' | 'tool'; text: string }
 type Numbered = Block & { n: number }
 // `selected`: the space and tab label of this session in the window, once known.
@@ -154,7 +155,7 @@ function replayMissed($: EngineInterface) {
 }
 
 // Turns this buffer misses (the mod loaded after they happened, or they came
-// from a resume) read from the session message list, as plain history.
+// from a resume) read from the session message list, as history.
 async function earlierTurns($: EngineInterface): Promise<HistoryBlock[]> {
   const rows = await $.session.messages({ last: 4096 })
   if (!Array.isArray(rows)) return []

@@ -24,11 +24,14 @@ function userScope(model = 'test-model') {
   const config = join(dir, 'config')
   mkdirSync(config)
   writeFileSync(join(config, 'settings.json'), JSON.stringify({
-    profiles: { test: { type: 'openai-compatible', label: 'Test API', baseUrl: api.url, model } },
+    profiles: {
+      test: { type: 'openai-compatible', label: 'Test API', baseUrl: api.url, model },
+      late: { type: 'openai-compatible', label: 'Late API', baseUrl: api.url, model: 'late-model' },
+    },
     cliProfiles: { hung: { command: process.execPath, args: [STUB_CLI, '--hang'], promptVia: 'stdin' } },
     cliNoticeShown: true,
   }))
-  writeFileSync(join(config, 'keys.json'), JSON.stringify({ test: 'test-key' }))
+  writeFileSync(join(config, 'keys.json'), JSON.stringify({ test: 'test-key', late: 'test-key' }))
   const store = profileStore(config)
   return { dir, user: createUserScope({ store, stored: store.settings(), log: () => {} }) }
 }
@@ -179,6 +182,7 @@ test('a one-message retry accepts only a current mirror engine and spends once w
   assert.equal(retry(shown(a, 'test')), undefined, 'the chosen API engine is accepted')
   await waitFor(() => a.attachment.snapshot().mirror.blocks[0].translation, 'the chosen translation')
   assert.deepEqual(api.requests.slice(before).map(r => [r.body.model, r.authorization]), [['test-model', 'Bearer test-key']])
+  assert.equal(a.attachment.snapshot().mirror.blocks[0].translationLanguage, 'he', 'a one-message engine records the language too')
   assert.equal(a.commands.length, 0)
   assert.equal(a.attachment.snapshot().settings.smartEngine, 'claude-haiku')
 })
@@ -246,6 +250,55 @@ test('Asks queued behind a /clear settle as Interrupted when the attachment clos
   for (const m of answers) assert.match(m.error, /^Interrupted: /)
 })
 
+// A free-text language and zh-TW have no code: the language is recorded as set.
+for (const [from, to] of [['he', 'ar'], ['zh-TW', 'Ladino in Hebrew letters']]) {
+  test(`after a switch from ${from} to ${to}, a turn translated into ${from} keeps it, translates again on request, and is skipped once in ${to}`, async () => {
+    const scope = userScope()
+    const a = attach(scope, 'session-a', { language: from, mirrorMode: 'smart', smartEngine: 'test' })
+    a.attachment.receiveMirror({ session: 'session-a', isOpening: true, blocks: [{ kind: 'reply', uuid: 'r1', index: 0, text: 'Done.' }] })
+    const block = () => a.attachment.snapshot().mirror.blocks[0]
+    const translate = () => a.attachment.translate({ keys: [block().key], engine: shown(a, 'test') })
+    translate()
+    await waitFor(() => block().translation !== undefined && !block().isTranslating, `the ${from} translation`)
+    const old = block().translation
+    assert.equal(block().translationLanguage, from)
+
+    a.attachment.updateSettings({ language: to })
+    assert.equal(block().translation, old, 'the old translation stays')
+    assert.equal(block().translationLanguage, from)
+
+    const before = api.requests.length
+    translate()
+    await waitFor(() => block().translationLanguage === to && !block().isTranslating, `the ${to} translation`)
+    assert.equal(api.requests.length - before, 1, 'one call for the new language')
+
+    translate()
+    assert.equal(block().isTranslating, false, 'a turn already in the current language is skipped')
+    assert.equal(api.requests.length - before, 1)
+  })
+}
+
+test('a translation queued under the old language never lands after a switch, and the next request goes out for the new one', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { language: 'he', mirrorMode: 'smart', smartEngine: 'late' })
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, blocks: [
+    { kind: 'reply', uuid: 'r1', index: 0, text: 'First.' },
+    { kind: 'reply', uuid: 'r2', index: 0, text: 'Second.' },
+  ] })
+  const [first, second] = a.attachment.snapshot().mirror.blocks
+  const before = api.requests.length
+  a.attachment.translate({ keys: [first.key, second.key], engine: shown(a, 'late') })
+  await waitFor(() => api.requests.length > before, 'the first block’s call')
+  a.attachment.updateSettings({ language: 'ar' })
+  // Queued behind the Hebrew call still running, so it ends after that call has come back.
+  a.attachment.translate({ keys: [second.key], engine: shown(a, 'late') })
+  await waitFor(() => second.lang === 'ar' && !second.isTranslating, 'the Arabic translation')
+  assert.equal(first.translation, undefined, 'the Hebrew call’s answer never lands')
+  assert.equal(first.isTranslating, false)
+  assert.deepEqual(api.requests.slice(before).map(r => r.body.messages.at(-1).content), ['First.', 'Second.'], 'the queued Hebrew call never went out')
+  assert.match(api.requests.at(-1).body.messages[0].content, /Arabic/)
+})
+
 test('Mirror translations still queued when the attachment closes are never sent', async () => {
   const scope = userScope()
   const a = attach(scope, 'session-a', { language: 'he', mirrorMode: 'smart', smartEngine: 'test' })
@@ -260,4 +313,88 @@ test('Mirror translations still queued when the attachment closes are never sent
   await a.attachment.close()
   await waitFor(() => a.attachment.snapshot().mirror.blocks.every(b => !b.isTranslating), 'the queue to drain')
   assert.equal(api.requests.length - before, 1, 'only the call already in flight went out')
+})
+
+// Turns from before Sidechat joined, as the mod reads them from the session message list.
+const history = [
+  { kind: 'prompt', text: 'Before Sidechat.' },
+  { kind: 'reply', text: 'Earlier answer.' },
+  { kind: 'tool', text: 'Bash {"command":"ls"}' },
+]
+
+test('earlier history becomes keyed Earlier turn blocks ahead of the buffer, and an explicit Translate translates one', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { language: 'he', mirrorMode: 'smart', smartEngine: 'test' })
+  a.attachment.updateSettings({ autoTranslate: true })
+  const before = api.requests.length
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, history, blocks: [{ kind: 'prompt', uuid: 'p1', index: 0, text: 'In the buffer.', n: 1 }] })
+  const { mirror } = a.attachment.snapshot()
+  assert.equal('history' in mirror, false, 'no separate history list')
+  assert.deepEqual(mirror.blocks.map(b => [b.kind, b.text ?? `${b.tool} ${b.input}`]), [
+    ['prompt', 'Before Sidechat.'], ['reply', 'Earlier answer.'], ['tool', 'Bash {"command":"ls"}'], ['prompt', 'In the buffer.'],
+  ])
+  const earlier = mirror.blocks.slice(0, 3)
+  assert.ok(earlier.every(b => typeof b.key === 'string' && b.isEarlier === true && b.isNew === false), 'keyed Earlier turns')
+  assert.equal(new Set(mirror.blocks.map(b => b.key)).size, 4)
+  const shownOrder = a.events.filter(e => e.event === 'block').map(e => e.data.key)
+  assert.deepEqual(shownOrder, mirror.blocks.map(b => b.key), 'the window gets them in order')
+  assert.ok(mirror.blocks.every((b, i) => i === 0 || mirror.blocks[i - 1].seq < b.seq), 'they sort first in the timeline')
+
+  await new Promise(r => setTimeout(r, 200))
+  assert.equal(api.requests.length, before, 'nothing translates an Earlier turn on its own, even with paid Auto-mirror')
+  a.attachment.translate({ keys: [earlier[1].key], engine: shown(a, 'test') })
+  const done = await waitFor(() => a.attachment.snapshot().mirror.blocks.find(b => b.key === earlier[1].key).translation, 'the Earlier turn’s translation')
+  assert.equal(done, 'שלום `code`')
+  assert.equal(api.requests.length - before, 1)
+  assert.match(JSON.stringify(api.requests.at(-1).body.messages), /Earlier answer\./)
+  await a.attachment.close()
+})
+
+test('history sent again, or a replay after a reconnect, never duplicates an Earlier turn nor drops its translation', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { language: 'he', mirrorMode: 'smart', smartEngine: 'test' })
+  const p1 = { kind: 'prompt', uuid: 'p1', index: 0, text: 'In the buffer.', n: 1 }
+  const r1 = { kind: 'reply', uuid: 'r1', index: 0, text: 'Live.', n: 2 }
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, history, blocks: [p1] })
+  a.attachment.receiveMirror({ session: 'session-a', blocks: [r1] })
+  const reply = a.attachment.snapshot().mirror.blocks[1]
+  a.attachment.translate({ keys: [reply.key], engine: shown(a, 'test') })
+  await waitFor(() => a.attachment.snapshot().mirror.blocks[1].translation, 'the Earlier turn’s translation')
+
+  const shownBefore = a.events.length
+  // A second /sidechat sends its opening again; a reconnect replays the buffer.
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, history, blocks: [p1, r1] })
+  a.attachment.receiveMirror({ session: 'session-a', replayThrough: 2, blocks: [p1, r1] })
+  const { mirror } = a.attachment.snapshot()
+  assert.deepEqual(mirror.blocks.map(b => b.text ?? b.tool), ['Before Sidechat.', 'Earlier answer.', 'Bash', 'In the buffer.', 'Live.'])
+  assert.equal(mirror.blocks[1].translation, 'שלום `code`', 'the translation stays')
+  assert.equal(a.events.length, shownBefore, 'the window is shown nothing new')
+
+  // A longer history that ends at the same place (the mod's list reached further back) adds only the new turn, first.
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, history: [{ kind: 'prompt', text: 'Older still.' }, ...history], blocks: [] })
+  assert.deepEqual(a.attachment.snapshot().mirror.blocks.map(b => b.text ?? b.tool), ['Older still.', 'Before Sidechat.', 'Earlier answer.', 'Bash', 'In the buffer.', 'Live.'])
+  await a.attachment.close()
+})
+
+test('an Earlier turn records its translation language and follows the language-switch rules', async () => {
+  const scope = userScope()
+  const a = attach(scope, 'session-a', { language: 'he', mirrorMode: 'smart', smartEngine: 'test' })
+  a.attachment.receiveMirror({ session: 'session-a', isOpening: true, history, blocks: [] })
+  const block = () => a.attachment.snapshot().mirror.blocks[1]
+  const translate = () => a.attachment.translate({ keys: [block().key], engine: shown(a, 'test') })
+  translate()
+  await waitFor(() => block().translation !== undefined && !block().isTranslating, 'the Hebrew translation')
+  const old = block().translation
+  assert.equal(block().translationLanguage, 'he')
+
+  a.attachment.updateSettings({ language: 'ar' })
+  assert.equal(block().translation, old, 'the old translation stays')
+  const before = api.requests.length
+  translate()
+  await waitFor(() => block().translationLanguage === 'ar' && !block().isTranslating, 'the Arabic translation')
+  assert.equal(api.requests.length - before, 1, 'one call for the new language')
+  translate()
+  assert.equal(block().isTranslating, false, 'already in the current language: skipped')
+  assert.equal(api.requests.length - before, 1)
+  await a.attachment.close()
 })

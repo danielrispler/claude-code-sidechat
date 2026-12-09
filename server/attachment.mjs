@@ -39,6 +39,9 @@ const claudeQuotaOf = u => u ? Object.values(tokensOf(u)).reduce((a, b) => a + b
 // What an item written in the target language carries, so the window can show it:
 // it keeps its own language and direction when the setting changes later.
 const written = (target, text) => ({ lang: target.code, dir: directionOf(target, text) })
+// What a block's translation carries: also the language setting as set, never
+// the code, which zh-TW and a typed language lack. Another one is untranslated.
+const translatedFor = (language, target, text) => ({ ...written(target, text), translationLanguage: language })
 
 // ---- transcript views ------------------------------------------------------
 const render = list =>
@@ -74,7 +77,7 @@ function parseStrings(text, length) {
   } catch { return undefined }
 }
 function rejectTranslation(block, via, error = 'The translation changed code or a path.') {
-  Object.assign(block, { translation: undefined, meta: undefined, lang: undefined, dir: undefined, error, via })
+  Object.assign(block, { translation: undefined, meta: undefined, lang: undefined, dir: undefined, translationLanguage: undefined, error, via })
 }
 // Protected text (glossary) a Smart result must keep: in explain simply, only code blocks.
 const keepsProtected = (inputs, outputs, style) => keepsFences(inputs, outputs) && (style === 'explain-simply' || keepsSpans(inputs, outputs))
@@ -122,20 +125,20 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   const chat = [] // Ask timeline: { id, seq, kind: 'user'|'answer'|'divider', text, meta, done }
   // Mirror turns, kept apart from the Ask thread. `blocks` come from the mod's
   // buffer (POST /mirror), each keyed by session, row uuid, block index and a
-  // hash of its content; `history` is earlier turns the buffer missed:
-  // untranslated, read-only, with no keys. A block's translation lives on the
+  // hash of its content. Earlier turns the buffer missed (the mod's `history`)
+  // become blocks too, ahead of the buffer's. A block's translation lives on the
   // block, in memory only: it survives window reloads and goes with the server.
   // `via` names the mirror mode that made it ('smart' until Fast lands), which
   // picks the retry label. An AskUserQuestion block carries its `questions`,
   // and its translation is their prose: [{ header, question, options: [description] }].
-  let mirror = { blocks: [], history: [] }
+  let mirror = { blocks: [] }
   let blockKeys = new Set()
   // The mod numbers its buffer's blocks (`n`) per session; the watermark is the
   // highest applied, so a block pushed again is skipped however it comes.
   let watermark = 0
   const jobs = new WeakMap()
   const translationCache = new WeakMap()
-  let activeTranslationKey
+  let activeTranslation // { key, language }: what the blocks show now
   let mirrorQueue = Promise.resolve()
   // Counts the times this tab stopped being watched (`pause`): automatic work
   // queued before the latest is never dispatched, even once it is watched again.
@@ -233,9 +236,12 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     policy.route = route
     settings.autoTranslate = route.kind === 'free' ? policy.freeAuto : route.kind === 'paid' && policy.consentedSmartKey === route.token
   }
+  // Each route and language shows its own translations, and the work queued for
+  // the last is dropped. A translation into another language than the target
+  // stays shown, untranslated for it, until one for the target replaces it.
   function selectTranslations() {
     const key = JSON.stringify([smartRoute(), settings.mirrorMode, mirrorRoute().kind === 'paid'])
-    if (key === activeTranslationKey) return
+    if (key === activeTranslation?.key) return
     for (const block of mirror.blocks) {
       if (block.translation === undefined && !block.error && !block.isTranslating && !translationCache.has(block)) continue
       let cache = translationCache.get(block)
@@ -243,16 +249,18 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         cache = new Map()
         translationCache.set(block, cache)
       }
-      if (block.translation !== undefined && !block.error) {
-        const { translation, meta, via, lang, dir } = block
-        cache.set(activeTranslationKey, { translation, meta, via, lang, dir })
-      } else cache.delete(activeTranslationKey)
+      const { translation, meta, via, lang, dir, translationLanguage } = block
+      const shown = translation !== undefined && !block.error ? { translation, meta, via, lang, dir, translationLanguage } : undefined
+      // Only one made for the active language belongs to the active route.
+      if (shown?.translationLanguage === activeTranslation?.language) cache.set(activeTranslation?.key, shown)
+      else if (!shown) cache.delete(activeTranslation?.key)
       jobs.delete(block)
       Object.assign(block, { translation: undefined, meta: undefined, via: undefined, lang: undefined, dir: undefined,
-        error: undefined, isTranslating: false }, cache.get(key))
+        translationLanguage: undefined, error: undefined, isTranslating: false },
+      cache.get(key) ?? (shown?.translationLanguage !== settings.language ? shown : undefined))
       showBlock(block)
     }
-    activeTranslationKey = key
+    activeTranslation = { key, language: settings.language }
   }
   syncMirrorPolicy()
   selectTranslations()
@@ -531,7 +539,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   // earlier originals: translatable by hand, never automatically.
   function receiveMirror({ session: next, cwd: nextCwd, blocks, history, isOpening, replayThrough }) {
     if (!observe(next, nextCwd)) return 409
-    if (Array.isArray(history) && history.length) mirror.history = history
+    receiveEarlier(list(history))
     for (const b of Array.isArray(blocks) ? blocks : []) {
       const n = Number.isSafeInteger(b?.n) ? b.n : undefined
       if (n !== undefined && n <= watermark) continue
@@ -552,13 +560,34 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     }
   }
 
+  // Turns from before the mod's buffer, as Earlier turns at the start of the
+  // Mirror. The history ends where the buffer begins, so a turn's place counted
+  // from the end is stable: with its content, that keys it, and the same history
+  // sent again adds nothing. Its `seq` is that place, negative, so it sorts ahead
+  // of every block and Ask item. A tool entry ("<tool> <input>") is a tool step.
+  // Nothing translates an Earlier turn on its own.
+  function receiveEarlier(history) {
+    history.forEach((h, i) => {
+      if (!['prompt', 'reply', 'tool'].includes(h?.kind) || typeof h.text !== 'string') return
+      const place = history.length - i
+      const key = blockKey({ uuid: 'earlier', index: place, kind: h.kind, text: h.text })
+      if (blockKeys.has(key)) return
+      blockKeys.add(key)
+      const [tool, ...input] = h.text.split(' ')
+      const block = { ...(h.kind === 'tool' ? { kind: 'tool', tool, input: input.join(' ') } : { kind: h.kind, text: h.text }), key, seq: -place, isEarlier: true, isNew: false }
+      const at = mirror.blocks.findIndex(b => b.seq > block.seq)
+      mirror.blocks.splice(at < 0 ? mirror.blocks.length : at, 0, block)
+      showBlock(block)
+    })
+  }
+
   // Translate and Retry from the window: blocks of this session only, and a
   // translated one again only on Retry. Nothing else spends on the window's behalf.
   function translateKeys({ keys, retry, engine }) {
     if (keys?.length && (!VALID.smartEngine(engine?.id) || !matchesEngine(engine, engine.id))) return 409
     for (const key of list(keys)) {
       const block = mirror.blocks.find(b => b.key === key)
-      if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined)) {
+      if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined || block.translationLanguage !== settings.language)) {
         translate(block, { id: engine.id, forceSmart: retry === true || engine.id !== settings.smartEngine })
       }
     }
@@ -589,7 +618,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       if (!isCurrent() || (automatic && !isStillAutomatic())) return
       if (isPassThrough(target, style)) {
         const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: q.header, question: q.question, options: q.options.map(o => o.description) })) : block.text
-        Object.assign(block, { translation, via: 'pass-through', error: undefined, isTranslating: false }, written(target, ''))
+        Object.assign(block, { translation, via: 'pass-through', error: undefined, isTranslating: false }, translatedFor(language, target, ''))
         showBlock(block)
         return
       }
@@ -597,7 +626,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       if (isFast) {
         // A language change during a check chains another; wait for the last.
         while (fastCheck) await fastCheck
-        if (fast.state === 'ready' && fast.target === target.code && isCurrent() && (!automatic || isStillAutomatic())) await translateFast(block, target, isCurrent)
+        if (fast.state === 'ready' && fast.target === target.code && isCurrent() && (!automatic || isStillAutomatic())) await translateFast(block, language, target, isCurrent)
         return
       }
       const isSameEngine = () => engine === JSON.stringify([profiles[id]?.revision, user.credentialOf(id)])
@@ -610,7 +639,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         user.refresh()
         return isCurrent() && (!automatic || isStillAutomatic()) && isSameEngine()
       }
-      if (block.kind === 'ask') { await translateCard(block, id, target, style, isCurrent, mayRetry); return }
+      if (block.kind === 'ask') { await translateCard(block, id, language, target, style, isCurrent, mayRetry); return }
       // A failed call keeps what the block showed before (English, the first time), so Translate or Retry can run again.
       try {
         const r = await translateKeepingProtected([block.text], style, async ([text], isMasked) => {
@@ -619,7 +648,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         }, mayRetry)
         if (!isCurrent()) return
         if (r.isChanged) rejectTranslation(block, 'smart')
-        else Object.assign(block, { translation: r.out[0], error: undefined, meta: r.footer, via: 'smart' }, written(target, r.out[0]))
+        else Object.assign(block, { translation: r.out[0], error: undefined, meta: r.footer, via: 'smart' }, translatedFor(language, target, r.out[0]))
       } catch (err) {
         if (isCurrent()) Object.assign(block, { error: String(err.message ?? err), via: 'smart' })
       }
@@ -632,7 +661,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
 
   // A card's prose goes out as one JSON array and comes back the same shape;
   // anything else leaves the card in English.
-  async function translateCard(block, id, target, style, isCurrent, mayRetry) {
+  async function translateCard(block, id, language, target, style, isCurrent, mayRetry) {
     const strings = block.questions.flatMap(q => [q.header, q.question, ...q.options.map(o => o.description)])
     try {
       const r = await translateKeepingProtected(strings, style, async (sent, isMasked) => {
@@ -647,7 +676,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         const out = r.out
         let i = 0
         block.translation = block.questions.map(q => ({ header: out[i++], question: out[i++], options: q.options.map(() => out[i++]) }))
-        Object.assign(block, { meta: r.footer, via: 'smart', error: undefined }, written(target, out.join('\n')))
+        Object.assign(block, { meta: r.footer, via: 'smart', error: undefined }, translatedFor(language, target, out.join('\n')))
       }
     } catch (err) {
       if (isCurrent()) Object.assign(block, { error: String(err.message ?? err), via: 'smart' })
@@ -659,7 +688,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   // Masks code, URLs, paths and kept terms, translates the prose on device, and puts the masks
   // back. A lost mask or a helper failure leaves the block as it was (English, the
   // first time) with the error, offering "Retry with Smart"; nothing is spent either way.
-  async function translateFast(block, target, isCurrent) {
+  async function translateFast(block, language, target, isCurrent) {
     const started = Date.now()
     // A card's prose is its header, question and option descriptions, in that order.
     const strings = block.kind === 'ask' ? block.questions.flatMap(q => [q.header, q.question, ...q.options.map(o => o.description)]) : [block.text]
@@ -687,7 +716,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     else {
       let i = 0
       const translation = block.kind === 'ask' ? block.questions.map(q => ({ header: out[i++], question: out[i++], options: q.options.map(() => out[i++]) })) : out[0]
-      Object.assign(block, { translation, error: undefined, meta, via: 'fast' }, written(target, out.join('\n')))
+      Object.assign(block, { translation, error: undefined, meta, via: 'fast' }, translatedFor(language, target, out.join('\n')))
     }
     block.isTranslating = false
     showBlock(block)
@@ -747,7 +776,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
     sessionDirectory = undefined
     latestInput = pendingQuote = undefined
     messages = []
-    mirror = { blocks: [], history: [] }
+    mirror = { blocks: [] }
     blockKeys = new Set()
     watermark = 0
     chat.push({ id: randomUUID(), seq: ++seq, kind: 'divider', text: 'new session', done: true })

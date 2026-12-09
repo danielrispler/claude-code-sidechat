@@ -618,17 +618,15 @@ test('/sidechat new keeps the mirror; a new session id resets it and adds a divi
     await modPost(s, '/mirror', { session: 'test-session', isOpening: true, history, blocks: [prompt('p1', 'fix the bug')] })
     await modPost(s, '/reset', {})
     let win = await openWindow(s)
-    assert.deepEqual(win.snapshot().mirror.blocks.map(b => b.uuid), ['p1'], 'the mirror outlives a new Ask thread')
-    assert.deepEqual(win.snapshot().mirror.history, history, 'earlier turns are kept as read-only history')
-    assert.equal(win.snapshot().mirror.history[0].key, undefined, 'history has no dedup key')
+    assert.deepEqual(win.snapshot().mirror.blocks.map(b => b.text), ['before the mod loaded', 'fix the bug'], 'the mirror outlives a new Ask thread')
+    assert.equal(win.snapshot().mirror.blocks[0].isEarlier, true, 'an earlier turn is an Earlier turn block, ahead of the buffer')
 
     await modPost(s, '/mirror', { session: 'next-session', cwd: process.cwd(), blocks: [prompt('p1', 'fix the bug')] })
     assert.ok(await waitFor(() => win.snapshot().chat.some(m => m.kind === 'divider' && m.text === 'new session')), 'a new-session divider in the Ask thread')
     win.close()
     win = await openWindow(s)
     const { mirror } = win.snapshot()
-    assert.deepEqual(mirror.history, [], 'history went with the old session')
-    assert.deepEqual(mirror.blocks.map(b => b.uuid), ['p1'], 'the same row is new in the new session')
+    assert.deepEqual(mirror.blocks.map(b => b.uuid), ['p1'], 'Earlier turns went with the old session; the same row is new in the new session')
     win.close()
   } finally { s.parent.kill('SIGKILL') }
 })
@@ -1532,7 +1530,8 @@ test('switching settings restores the matching translation cache', async () => {
     await translated(win, 'cached')
     await post(s, '/settings', { language: 'es' })
     const block = (await snapshotOf(s)).mirror.blocks[0]
-    assert.equal(block.translation, undefined)
+    assert.equal(block.translation, 'Read me', 'the English stays until a Spanish one replaces it')
+    assert.equal(block.translationLanguage, 'en')
     const calls = () => s.lines.filter(l => l.type === 'haiku').length
     const before = calls()
     await post(s, '/translate', { keys: [block.key] })
