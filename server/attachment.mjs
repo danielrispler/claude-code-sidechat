@@ -536,7 +536,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   // translation or translates twice. Blocks of the opening load, blocks the mod
   // replays after a gap (numbered up to `replayThrough`), and blocks that land
   // while no window is open or the attachment is Reconnecting, stay untranslated
-  // earlier originals: translatable by hand, never automatically.
+  // earlier originals until a window requests them.
   function receiveMirror({ session: next, cwd: nextCwd, blocks, history, isOpening, replayThrough }) {
     if (!observe(next, nextCwd)) return 409
     receiveEarlier(list(history))
@@ -565,7 +565,6 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   // from the end is stable: with its content, that keys it, and the same history
   // sent again adds nothing. Its `seq` is that place, negative, so it sorts ahead
   // of every block and Ask item. A tool entry ("<tool> <input>") is a tool step.
-  // Nothing translates an Earlier turn on its own.
   function receiveEarlier(history) {
     history.forEach((h, i) => {
       if (!['prompt', 'reply', 'tool'].includes(h?.kind) || typeof h.text !== 'string') return
@@ -583,10 +582,10 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
 
   // Translate and Retry from the window: blocks of this session only, and a
   // translated one again only on Retry. Nothing else spends on the window's behalf.
-  function translateKeys({ keys, retry }) {
+  function translateKeys({ keys, retry }, automatic = false) {
     for (const key of list(keys)) {
       const block = mirror.blocks.find(b => b.key === key)
-      if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined || block.translationLanguage !== settings.language)) translate(block, retry === true)
+      if (block && TRANSLATABLE.has(block.kind) && (retry === true || block.translation === undefined || block.translationLanguage !== settings.language)) translate(block, retry === true, automatic)
     }
   }
 
@@ -835,6 +834,11 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       else if (old === sessionId) startOver(old)
     },
     translate(body) {
+      if (body.automatic === true) {
+        if (!isWatched() || !settings.autoTranslate || mirrorRoute().kind !== 'free') return
+        translateKeys({ keys: body.keys }, true)
+        return 202
+      }
       if (body.keys?.length && !matchesEngine(body.engine, settings.smartEngine)) return 409
       translateKeys(body)
     },

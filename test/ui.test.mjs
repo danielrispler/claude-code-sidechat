@@ -9,9 +9,10 @@ const UI = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
 
 // `tab` is the tab the launch named; `tabs` the first `tabs` list; `browserLanguages` the browser's language list;
 // `storage` stands in for the browser's localStorage: a Storage, or a function that throws as a refusing browser does.
-function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }], browserLanguages = ['en-US'], storage } = {}) {
+function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidechat · a' }, { tab: 't2', title: 'sidechat · b' }], browserLanguages = ['en-US'], storage, IntersectionObserver, automaticStatus = 202 } = {}) {
   const window = new Window({ url: 'http://127.0.0.1:1/?code=abc' })
   const { document } = window
+  if (IntersectionObserver) window.IntersectionObserver = IntersectionObserver
   if (storage) Object.defineProperty(window, 'localStorage', { configurable: true, get: typeof storage === 'function' ? storage : () => storage })
   document.write(UI.replace(/<script\b[^>]*>[\s\S]*<\/script>/, ''))
   // Each post's path, and the tab it named (`?tab=`) in `tabs`.
@@ -27,9 +28,10 @@ function openUi(snapshot, { tab = 't1', tabs: list = [{ tab: 't1', title: 'sidec
   }
   const fetch = async (path, init) => {
     const url = new URL(path, 'http://127.0.0.1:1')
-    posts.push([url.pathname, JSON.parse(init.body)])
+    const body = JSON.parse(init.body)
+    posts.push([url.pathname, body])
     tabs.push(url.searchParams.get('tab'))
-    return { ok: url.pathname !== '/models', json: async () => ({ estimate: 42, confirmation: 'current' }) }
+    return { ok: url.pathname !== '/models', status: body.automatic ? automaticStatus : 204, json: async () => ({ estimate: 42, confirmation: 'current' }) }
   }
   // The launch named `tab`, as the server writes it into the page.
   const navigator = { languages: browserLanguages }
@@ -303,6 +305,164 @@ const QUESTIONS = [{ header: 'Storage', question: 'Where should the session be k
   { label: 'Per-port cookie', description: 'Servers never overwrite each other.' },
   { label: 'localStorage', description: 'Simpler, readable by page scripts.' },
 ] }]
+
+function catchUpSnapshot(blocks, preferences = {}) {
+  const s = snapshot({ blocks })
+  return { ...s, settings: { ...s.settings, mirrorMode: 'fast', autoTranslate: true, ...preferences },
+    fast: { state: 'ready', target: 'he' }, mirrorRoute: { kind: 'free' } }
+}
+const translationPosts = ui => ui.posts.filter(([path]) => path === '/translate').map(([, body]) => body)
+const watched = async ui => {
+  ui.emit('hello', { stream: 'reader' })
+  await new Promise(resolve => setImmediate(resolve))
+}
+
+test('opening Fast catch-up posts only the last three untranslated turns in one automatic request', async () => {
+  const [old, a, b, c] = ['Old', 'First', 'Second', 'Third'].map(prompt)
+  const r = reply('Answer')
+  const done = block('prompt', { text: 'Already read', translation: 'נקרא', translationLanguage: 'he' })
+  const busy = block('prompt', { text: 'Queued elsewhere', isTranslating: true })
+  const ui = openUi(catchUpSnapshot([old, a, b, c, r, done, busy]))
+  assert.deepEqual(translationPosts(ui), [], 'the daemon has yet to acknowledge the watched tab')
+  await watched(ui)
+  const expected = [{ automatic: true, keys: [a.key, b.key, c.key, r.key] }]
+  assert.deepEqual(translationPosts(ui), expected)
+  ui.emit('block', { ...a, isTranslating: true })
+  ui.emit('block', { ...a, translation: 'א', translationLanguage: 'he' })
+  assert.deepEqual(translationPosts(ui), expected, 'redraws do not request another batch')
+})
+
+test('opening with Smart, paid consent, or Auto-mirror off posts no catch-up', async () => {
+  for (const [mode, route, auto] of [['smart', 'paid', true], ['smart', 'free', true], ['fast', 'paid', true], ['fast', 'free', false]]) {
+    const s = catchUpSnapshot([prompt('Unread')], { mirrorMode: mode, autoTranslate: auto })
+    s.mirrorRoute = { kind: route }
+    const ui = openUi(s)
+    await watched(ui)
+    assert.deepEqual(translationPosts(ui), [], [mode, route, auto].join(' '))
+  }
+})
+
+test('Fast catch-up requests the last three untranslated turns again for each new target language', async () => {
+  const [old, a, b, c] = ['Old', 'First', 'Second', 'Third'].map(prompt)
+  const s = catchUpSnapshot([old, a, b, c])
+  const ui = openUi(s)
+  await watched(ui)
+  ui.emit('block', { ...a, translation: 'ראשון', translationLanguage: 'he' })
+  const target = (language, route) => ui.emit('settings', { settings: { ...s.settings, language, autoTranslate: route === 'free' },
+    target: { code: language }, mirrorRoute: { kind: route }, fast: { state: route === 'free' ? 'ready' : 'checking', target: language } })
+  const batch = { automatic: true, keys: [a.key, b.key, c.key] }
+  target('en', 'free') // pass-through is ready immediately
+  assert.deepEqual(translationPosts(ui), [batch, batch])
+  target('de', 'checking')
+  assert.deepEqual(translationPosts(ui), [batch, batch])
+  target('de', 'free')
+  target('de', 'free')
+  assert.deepEqual(translationPosts(ui), [batch, batch, batch])
+})
+
+// happy-dom has no layout. Deliver the visibility changes a browser would report
+// for these rows, including callbacks already queued when a redraw happens.
+function intersections() {
+  const observers = []
+  class Observer {
+    constructor(callback) { this.callback = callback; this.targets = new Set(); observers.push(this) }
+    observe(el) { this.targets.add(el) }
+    unobserve(el) { this.targets.delete(el) }
+    disconnect() { this.targets.clear() }
+  }
+  return { Observer, change(el, isIntersecting = true) {
+    const listeners = observers.filter(o => o.targets.has(el))
+    return () => listeners.forEach(o => o.callback([{ target: el, isIntersecting }], o))
+  } }
+}
+
+test('an older turn scrolling into view is requested once across redraws, skipping translated and queued blocks', async () => {
+  const older = prompt('Older')
+  const r = reply('Older answer')
+  const done = prompt('Translated while scrolling')
+  const queued = prompt('Queued while scrolling')
+  const recent = ['One', 'Two', 'Three'].map(prompt)
+  const io = intersections()
+  const ui = openUi(catchUpSnapshot([older, r, done, queued, ...recent]), { IntersectionObserver: io.Observer })
+  await watched(ui)
+  const row = b => ui.document.getElementById('m-' + b.key)
+  const enterDone = io.change(row(done))
+  const enterQueued = io.change(row(queued))
+  ui.emit('block', { ...queued, isTranslating: true })
+  ui.emit('block', { ...done, translation: 'סיום', translationLanguage: 'he' })
+  enterDone()
+  enterQueued()
+  io.change(row(older), false)()
+  io.change(row(r))()
+  io.change(row(older))()
+  ui.emit('msg', { kind: 'user', id: 'q', text: 'What changed?', seq: ++n })
+  io.change(row(r))()
+  assert.deepEqual(translationPosts(ui), [
+    { automatic: true, keys: recent.map(b => b.key) },
+    { automatic: true, keys: [older.key, r.key] },
+  ])
+})
+
+test('a queued visibility callback cannot translate in a reconnecting tab', async () => {
+  const blocks = ['Old', 'One', 'Two', 'Three'].map(prompt)
+  const io = intersections()
+  const ui = openUi(catchUpSnapshot(blocks), { IntersectionObserver: io.Observer })
+  await watched(ui)
+  const enter = io.change(ui.document.getElementById('m-' + blocks[0].key))
+  ui.emit('tabs', [{ tab: 't1', title: 'sidechat', state: 'reconnecting' }])
+  enter()
+  assert.equal(translationPosts(ui).length, 1)
+})
+
+test('Translate and Fast catch-up share queued turns before the attachment echoes their blocks', async () => {
+  const [older, a, b, c] = ['Older', 'One', 'Two', 'Three'].map(prompt)
+  const io = intersections()
+  const ui = openUi(catchUpSnapshot([older, a, b, c]), { IntersectionObserver: io.Observer })
+  await watched(ui)
+  const row = block => ui.document.getElementById('m-' + block.key)
+  const enterOlder = io.change(row(older))
+  row(older).querySelector('[data-translate]').click()
+  enterOlder()
+  row(c).querySelector('[data-translate]')?.click()
+  assert.deepEqual(translationPosts(ui), [
+    { automatic: true, keys: [a.key, b.key, c.key] },
+    { engine: { id: 'api', revision: 'v1' }, keys: [older.key] },
+  ])
+})
+
+test('choosing a new target waits for its free route even if blocks redraw during the settings save', async () => {
+  const p = prompt('Unread')
+  const s = catchUpSnapshot([p])
+  const ui = openUi(s)
+  await watched(ui)
+  ui.change('#language', 'en')
+  ui.emit('block', { ...p, translation: 'נקרא', translationLanguage: 'he' })
+  assert.equal(translationPosts(ui).length, 1, 'the displayed free route still belongs to Hebrew')
+  ui.emit('settings', { ...s, settings: { ...s.settings, language: 'en' }, target: { code: 'en' } })
+  assert.equal(translationPosts(ui).length, 2)
+})
+
+test('an explicit Translate queued before the view acknowledgment is skipped by the opening batch', async () => {
+  const [a, b, c, d] = ['One', 'Two', 'Three', 'Four'].map(prompt)
+  const ui = openUi(catchUpSnapshot([a, b, c, d]))
+  ui.document.getElementById('m-' + c.key).querySelector('[data-translate]').click()
+  await watched(ui)
+  assert.deepEqual(translationPosts(ui), [
+    { engine: { id: 'api', revision: 'v1' }, keys: [c.key] },
+    { automatic: true, keys: [a.key, b.key, d.key] },
+  ])
+})
+
+test('a catch-up the attachment ignores leaves manual Translate available', async () => {
+  const p = prompt('Unread')
+  const ui = openUi(catchUpSnapshot([p]), { automaticStatus: 204 })
+  await watched(ui)
+  ui.$('[data-translate]')?.click()
+  assert.deepEqual(translationPosts(ui), [
+    { automatic: true, keys: [p.key] },
+    { engine: { id: 'api', revision: 'v1' }, keys: [p.key] },
+  ])
+})
 
 test('a turn reads in order: divider, reply, collapsed tool steps, a side question where it was asked, then the card', () => {
   const w = openWindow()

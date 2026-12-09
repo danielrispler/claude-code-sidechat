@@ -583,8 +583,68 @@ const who = label => `<div class="who" dir="ltr">${esc(str('mirrorWho', { label 
 
 // The blocks a turn's Translate would send: translatable, untranslated for the
 // target language (one in an old language keeps showing until replaced) and not already on their way.
+// SSE replaces the block object when the attachment queues or finishes it.
+const pendingTranslation = new WeakMap() // block -> language posted before that echo
 const untranslated = key => (view.turns.get(key) ?? []).filter(x => TRANSLATABLE.has(x.kind)
-  && (x.translation === undefined || x.translationLanguage !== settings.language) && !x.isTranslating)
+  && (x.translation === undefined || x.translationLanguage !== settings.language) && !x.isTranslating
+  && pendingTranslation.get(x) !== settings.language)
+
+let watchedTab
+let catchUp
+function updateCatchUp() {
+  const model = models.get(shown)
+  if (watchedTab !== shown || !model?.snap?.settings || model.entry.state === 'reconnecting' || isReadOnly(shown)
+      || !settings.autoTranslate || settings.mirrorMode !== 'fast' || displayedRoute?.kind !== 'free'
+      || settings.language !== shownLanguage) {
+    catchUp?.observer?.disconnect()
+    catchUp = undefined
+    return
+  }
+  if (catchUp?.language !== settings.language) {
+    catchUp?.observer?.disconnect()
+    const turns = [...view.turns.keys()].filter(key => untranslated(key).length)
+    catchUp = { language: settings.language, older: new Set(turns.slice(0, -3)), rows: new Map() }
+    const Observer = document.defaultView.IntersectionObserver
+    if (Observer) catchUp.observer = new Observer((entries, observer) => {
+      if (observer !== catchUp?.observer || settings.language !== catchUp.language || settings.mirrorMode !== 'fast') return
+      const visible = new Set()
+      for (const { target, isIntersecting } of entries) {
+        const key = catchUp.rows.get(target)
+        if (isIntersecting && catchUp.older.has(key)) visible.add(key)
+      }
+      requestTurns([...visible], true)
+    }, { root: $('log') })
+    requestTurns(turns.slice(-3), true)
+  }
+  // A redraw can keep a row, replace its element, or remove its whole turn.
+  const { observer, older, rows } = catchUp
+  if (!observer) return
+  const next = new Map()
+  for (const key of older) {
+    if (!untranslated(key).length) continue
+    for (const block of view.turns.get(key)) {
+      const row = document.getElementById('m-' + block.key)
+      if (row) next.set(row, key)
+    }
+  }
+  for (const row of rows.keys()) if (!next.has(row)) observer.unobserve(row)
+  for (const row of next.keys()) if (!rows.has(row)) observer.observe(row)
+  catchUp.rows = next
+}
+async function requestTurns(turns, automatic = false) {
+  const blocks = turns.flatMap(untranslated)
+  if (!blocks.length) return
+  const language = settings.language
+  for (const b of blocks) pendingTranslation.set(b, language)
+  for (const key of turns) catchUp?.older.delete(key)
+  const keys = blocks.map(b => b.key)
+  const ok = automatic ? await post('/translate', { automatic: true, keys }).then(r => r.status === 202, () => false)
+    : await engineAction('/translate', 'smartEngine', { keys })
+  if (!ok) {
+    for (const b of blocks) if (pendingTranslation.get(b) === language) pendingTranslation.delete(b)
+    paint()
+  }
+}
 // Translate sits on the turn's first translatable block: its divider, or its first reply or card when the buffer began mid-turn.
 const turnAction = b => (untranslated(b.key).length ? button('data-translate', b.key, str('translate')) : '')
 const actions = b => (isReadOnly(tab) ? '' : retry(b) + turnAction(b)) + translating(b)
@@ -694,6 +754,7 @@ function paint() {
   }
   if (!list.length) log.innerHTML = `<div class="empty">${str('empty')}</div>`
   if (atBottom) log.scrollTop = log.scrollHeight
+  updateCatchUp()
 }
 
 $('log').addEventListener('click', e => {
@@ -705,7 +766,7 @@ $('log').addEventListener('click', e => {
     const patch = b.dataset.switchAsk ? { askEngine: b.dataset.switchAsk } : { smartEngine: b.dataset.switchSmart }
     post('/settings', patch).then(r => { if (!r.ok) banner(str('down')) }).catch(() => banner(str('down')))
   } else if (b.dataset.translate !== undefined) {
-    engineAction('/translate', 'smartEngine', { keys: untranslated(b.dataset.translate).map(x => x.key) })
+    requestTurns([b.dataset.translate])
   } else if (b.dataset.retry !== undefined) engineAction('/translate', 'smartEngine', { keys: [b.dataset.retry], retry: true })
   else if (b.dataset.original !== undefined) {
     const id = b.dataset.original
@@ -1241,7 +1302,7 @@ function select(id, { focus } = {}) {
   if (m) picked.set(spaceKey(m.entry), id)
   renderNav(focus)
   showTitle()
-  if (shown === id) return
+  if (shown === id) { updateCatchUp(); return }
   shown = id
   reportView()
   view = m?.view ?? newView()
@@ -1265,7 +1326,17 @@ function select(id, { focus } = {}) {
 let streamName
 let reports = 0
 function reportView() {
-  if (streamName && !isStopped) post('/view', { stream: streamName, tab: shown ?? '', visible: document.visibilityState === 'visible', n: ++reports }).catch(() => {})
+  watchedTab = undefined
+  updateCatchUp()
+  if (!streamName || isStopped) return
+  const n = ++reports
+  const visible = document.visibilityState === 'visible'
+  post('/view', { stream: streamName, tab: shown ?? '', visible, n }).then(r => {
+    if (r.ok && n === reports && visible) {
+      watchedTab = shown
+      updateCatchUp()
+    }
+  }).catch(() => {})
 }
 document.addEventListener('visibilitychange', reportView)
 

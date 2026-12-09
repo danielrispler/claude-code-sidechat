@@ -40,14 +40,14 @@ function userScope() {
 const apple = { check: async () => ({ state: 'ready' }), translate: async texts => texts.map(t => `T:${t}`) }
 
 // An attachment with a window open, recording what it sends, the model commands it delivers and the helpers it starts.
-function attach({ dir, user }, session, defaults = {}) {
+function attach({ dir, user }, session, defaults = {}, isWatched = () => true) {
   const events = []
   const commands = []
   const children = []
   const attachment = createAttachment({
     user, session, cwd: dir, defaults, dir,
     send: (event, data) => events.push({ event, data: structuredClone(data) }),
-    isWatched: () => true,
+    isWatched,
     deliver: command => commands.push(command),
     startHelper: (...args) => { const child = spawnHelper(...args); children.push(child); return child },
     apple, log: () => {},
@@ -286,6 +286,47 @@ const history = [
   { kind: 'reply', text: 'Earlier answer.' },
   { kind: 'tool', text: 'Bash {"command":"ls"}' },
 ]
+
+test('automatic catch-up translates an Earlier turn on Fast and pass-through while watched with Auto-mirror on', async () => {
+  for (const [language, via] of [['he', 'fast'], ['en', 'pass-through']]) {
+    const { attachment } = attach(userScope(), 'session-a', { language })
+    attachment.windowOpened()
+    await waitFor(() => attachment.snapshot().fast.state === 'ready', 'Fast ready')
+    attachment.receiveMirror({ session: 'session-a', history })
+    const block = attachment.snapshot().mirror.blocks[0]
+    assert.equal(attachment.translate({ automatic: true, keys: [block.key] }), 202)
+    await waitFor(() => block.translation !== undefined, 'automatic catch-up')
+    assert.deepEqual([block.via, block.translationLanguage], [via, language])
+    await attachment.close()
+  }
+})
+
+test('automatic catch-up ignores paid consent, Auto-mirror off, an unwatched tab and a route still checking', async () => {
+  let watched = true
+  const { attachment, events } = attach(userScope(), 'session-a', { language: 'he', smartEngine: 'test' }, () => watched)
+  attachment.receiveMirror({ session: 'session-a', history: [history[0]] })
+  const block = attachment.snapshot().mirror.blocks[0]
+  const before = api.requests.length
+  const ignored = reason => {
+    const start = events.length
+    assert.equal(attachment.translate({ automatic: true, keys: [block.key], engine: shown({ attachment }, 'test'), retry: true }), undefined)
+    assert.equal(events.slice(start).some(e => e.event === 'block'), false, reason)
+  }
+  ignored('checking')
+  attachment.windowOpened()
+  await waitFor(() => attachment.snapshot().fast.state === 'ready', 'Fast ready')
+  watched = false
+  ignored('unwatched')
+  watched = true
+  attachment.updateSettings({ autoTranslate: false })
+  ignored('Auto-mirror off')
+  attachment.updateSettings({ mirrorMode: 'smart' })
+  attachment.updateSettings({ autoTranslate: true })
+  assert.equal(attachment.snapshot().settings.autoTranslate, true)
+  ignored('paid with consent')
+  assert.equal(api.requests.length, before)
+  await attachment.close()
+})
 
 test('earlier history becomes keyed Earlier turn blocks ahead of the buffer, and an explicit Translate translates one', async () => {
   const scope = userScope()
