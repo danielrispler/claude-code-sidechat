@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { packLanguage } from '../server/language.mjs'
+import { windowPack } from '../server/packs.mjs'
 
 const directory = new URL('../server/packs/', import.meta.url)
 const ui = readFileSync(new URL('../server/ui.html', import.meta.url), 'utf8')
@@ -22,10 +22,25 @@ test('every shipped window pack has the English keys and named placeholders, wit
   }
 })
 
-test('the saved language selects the intended regional pack entry', () => {
+test('window packs preserve commands, configuration literals, and product names', () => {
+  const literals = [
+    '/sidechat', '/clear', 'xcode-select --install', '"command"', '.exe', 'node.exe', '"promptVia": "stdin"',
+    'Sidechat', 'Claude', 'Claude Code', 'macOS', 'Apple', 'Xcode', 'Gemini', 'Google', 'Enter', 'Shift+Enter',
+  ]
+  for (const file of readdirSync(directory).filter(name => name.endsWith('.json'))) {
+    const strings = JSON.parse(readFileSync(new URL(file, directory), 'utf8'))
+    for (const [key, source] of Object.entries(english)) {
+      for (const literal of literals.filter(value => source.includes(value))) {
+        assert.ok(strings[key].includes(literal), `${file}: ${key} must keep ${literal}`)
+      }
+    }
+  }
+})
+
+test('each supported saved language loads its intended window pack', () => {
   for (const [typed, lang] of Object.entries({
     he: 'he', ar: 'ar', de: 'de', es: 'es', fr: 'fr', ja: 'ja', ko: 'ko', ru: 'ru',
     zh: 'zh-CN', 'zh-CN': 'zh-CN', 'zh-TW': 'zh-TW', pt: 'pt-BR', 'pt-BR': 'pt-BR',
     th: undefined, Klingon: undefined,
-  })) assert.equal(packLanguage(typed), lang, typed)
+  })) assert.equal(windowPack(typed)?.lang, lang, typed)
 })
