@@ -2,6 +2,8 @@
 
 Use the installed `ticket-routing` skill for tier and effort decisions. Keep the skill's default risk areas.
 
+Load the `ticket-routing` skill and make its worker choice before launching any implementer. The table below only maps tiers to models; it does not replace that choice.
+
 | Tier | Claude Code | Codex | Antigravity (`agy`) |
 | --- | --- | --- | --- |
 | strong | `opus` | `gpt-6.2-astra` | `gemini-4-neon-<effort>` |
