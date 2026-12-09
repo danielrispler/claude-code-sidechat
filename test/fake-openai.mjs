@@ -39,7 +39,7 @@ export function startFakeOpenAI() {
       const frame = o => `data: ${JSON.stringify(o)}\n\n`
       if (json.model === 'slow-model') { res.write(frame({ choices: [{ delta: { content: 'PARTIAL' } }] })); return }
       res.write(frame({ choices: [{ delta: { role: 'assistant', reasoning_content: 'SECRET-THOUGHT', reasoning: 'SECRET-REASONING' } }] }))
-      const bytes = Buffer.from(frame({ choices: [{ delta: { content: answerTo(json.messages.at(-1)?.content) } }] }))
+      const bytes = Buffer.from(frame({ choices: [{ delta: { content: json.model === 'rename-path' ? 'Fix src/app.jsx' : answerTo(json.messages.at(-1)?.content) } }] }))
       // Split inside the first Hebrew letter (2 bytes in UTF-8).
       const cut = bytes.findIndex(b => b >= 0x80) + 1
       res.write(bytes.subarray(0, cut))

@@ -4,7 +4,7 @@
 // another attachment's data. What the user shares (engine profiles, keys and
 // saved defaults) comes in as `user`.
 
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { cliCommand } from './cli.mjs'
@@ -17,7 +17,7 @@ import { keepsFences, keepsSpans, maskProtected, splitMarkdown } from './markdow
 import { chatCompletion, PRESETS } from './openai.mjs'
 import { helperEnv, killTree, shimRefusal } from './platform.mjs'
 import { lookupSpace } from './space.mjs'
-import { cardPrompt, isPassThrough, mirrorPrompt, STYLES, tutorPrompt } from './prompts.mjs'
+import { cardPrompt, isPassThrough, mirrorPrompt, sendPrompt, STYLES, tutorPrompt } from './prompts.mjs'
 
 const CALL_TIMEOUT_MS = 120_000
 const HISTORY_TURNS = 6
@@ -70,21 +70,21 @@ function rejectTranslation(block, via, error = { key: 'changedProtectedText' }) 
   Object.assign(block, { translation: undefined, meta: undefined, lang: undefined, dir: undefined, translationLanguage: undefined, error, via })
 }
 // Protected text (glossary) a Smart result must keep: in explain simply, only code blocks.
-const keepsProtected = (inputs, outputs, style) => keepsFences(inputs, outputs) && (style === 'explain-simply' || keepsSpans(inputs, outputs))
+const keepsProtected = (inputs, outputs, style, includeIdentifiers) => keepsFences(inputs, outputs) && (style === 'explain-simply' || keepsSpans(inputs, outputs, includeIdentifiers))
 
 // `ask(strings, isMasked)` gives `{ out, footer }`, `out` the engine's strings or null.
 // A result that changed protected text gets one retry with it masked, while
 // `mayRetry()` holds; `isChanged` marks a result that failed both. A retry's footer
 // counts both calls, so the block shows all it spent.
-async function translateKeepingProtected(strings, style, ask, mayRetry) {
+async function translateKeepingProtected(strings, style, ask, mayRetry, { includeIdentifiers = false } = {}) {
   const first = await ask(strings, false)
-  if (!first.out || keepsProtected(strings, first.out, style)) return first
+  if (!first.out || keepsProtected(strings, first.out, style, includeIdentifiers)) return first
   if (!mayRetry()) return { ...first, out: null, isChanged: true }
-  const masks = strings.map(text => maskProtected(text, { isCodeOnly: style === 'explain-simply' }))
+  const masks = strings.map(text => maskProtected(text, { isCodeOnly: style === 'explain-simply', includeIdentifiers }))
   const second = await ask(masks.map(m => m.masked), true)
   const footer = bothCalls(first.footer, second.footer)
   const out = second.out?.map((text, i) => masks[i].restore(text))
-  return out && !out.includes(null) && keepsProtected(strings, out, style) ? { out, footer } : { out: null, footer, isChanged: true }
+  return out && !out.includes(null) && keepsProtected(strings, out, style, includeIdentifiers) ? { out, footer } : { out: null, footer, isChanged: true }
 }
 const add = (a, b) => (a == null && b == null ? undefined : (a ?? 0) + (b ?? 0))
 function bothCalls(a, b) {
@@ -101,7 +101,7 @@ const sameRoute = (a, b) => a?.kind === b.kind && a.token === b.token
 // With `env` (its terminal's PATH and Claude config folder), each child runs
 // with those in place of the daemon's own.
 // `moved()` is told when the session's space or branch changed.
-export function createAttachment({ user, session, cwd, env, defaults = {}, dir, send, isWatched, deliver, startHelper: spawnChild, apple, log, moved = () => {} }) {
+export function createAttachment({ user, session, cwd, env, token, defaults = {}, dir, send, isWatched, deliver, startHelper: spawnChild, apple, log, moved = () => {} }) {
   const { profiles } = user
   const PROJECT = basename(cwd)
   let sessionId = session
@@ -112,6 +112,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
   // One order for mirror blocks and Ask items, so the window shows them as one timeline.
   let seq = 0
   let threadStart = 0
+  const sends = new Map() // approved Sends, in this tab only
   const chat = [] // Ask timeline: { id, seq, kind: 'user'|'answer'|'divider', text, meta, done }
   // Mirror turns, kept apart from the Ask thread. `blocks` come from the mod's
   // buffer (POST /mirror), each keyed by session, row uuid, block index and a
@@ -268,7 +269,7 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
       smartUsesCredit: !isPassThrough(target, settings.style),
     }
   }
-  const snapshot = () => ({ chat, mirror, engines: user.engines(), presets: PRESETS, languages: LANGUAGES, languageChosen: user.languageChosen(), usage, title, ...preferences() })
+  const snapshot = () => ({ chat, mirror, sends: [...sends.values()], engines: user.engines(), presets: PRESETS, languages: LANGUAGES, languageChosen: user.languageChosen(), usage, title, ...preferences() })
   // The shared engine list changed: fall back from a removed engine and drop consent for a changed destination.
   const unwatch = user.watch(() => {
     if (!Object.hasOwn(profiles, settings.smartEngine)) settings.smartEngine = 'claude-haiku'
@@ -799,10 +800,62 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
 
   const matchesEngine = (shown, id) => shown?.id === id && shown.revision === profiles[id].revision
 
+  // The reviewed draft stays in the window. Authenticate its text and session
+  // with this attachment's credential so approval needs no daemon draft store.
+  function reviewReceipt({ id, original, english, lang, dir }) {
+    return createHmac('sha256', token).update(JSON.stringify([epoch, sessionId, id, original, english, lang, dir])).digest('hex')
+  }
+
+  async function reviewSend({ original, engine }) {
+    if (!str(original).trim()) return 400
+    if (isWaiting || isClosed) return 409
+    const target = targetOf(settings.language)
+    const draft = { id: randomUUID(), original, english: original, ...written(target, original) }
+    if (target.code !== 'en') {
+      const id = settings.smartEngine
+      if (!matchesEngine(engine, id)) return 409
+      const period = epoch
+      const credential = user.credentialOf(id)
+      const isCurrent = () => !isClosed && period === epoch && id === settings.smartEngine && matchesEngine(engine, id) && user.credentialOf(id) === credential
+      try {
+        const r = await translateKeepingProtected([original], 'as-written', async ([text], masked) => {
+          const reply = await chatWith(id, { system: sendPrompt(target, masked), messages: [{ role: 'user', content: text }] })
+          return { out: [reply.text], footer: reply.footer }
+        }, () => { user.refresh(); return isCurrent() }, { includeIdentifiers: true })
+        if (!isCurrent()) return 409
+        if (r.isChanged) return { json: { error: { key: 'changedProtectedText' } } }
+        draft.english = r.out[0]
+      } catch (err) { return { json: { error: errorForWindow(err) } } }
+    }
+    return { json: { ...draft, receipt: reviewReceipt(draft) } }
+  }
+
+  function approveSend({ draft, english, edited }) {
+    if (sends.has(draft?.id)) return
+    if (!draft || !str(english).trim()) return 400
+    if (isWaiting || isClosed || draft.receipt !== reviewReceipt(draft)) return 409
+    const { id, original, lang, dir } = draft
+    const item = { id, original, lang, dir, english, edited: edited === true || english !== draft.english, state: 'sending', seq: ++seq }
+    sends.set(id, item)
+    send('send', item)
+    deliver({ type: 'send', id, session: sessionId, text: english })
+  }
+
   // ---- what the server routes here -----------------------------------------
   // Each returns an HTTP status when the answer is not 204, or { json } for a body.
   return {
     snapshot,
+    reviewSend, approveSend,
+    receiveSendResult({ id, state, reason, uuid }) {
+      const item = sends.get(id)
+      if (!item) return 409
+      if (state !== 'accepted' && !(state === 'failed' && reason === 'error')) return 400
+      if (item.state !== 'sending') return
+      item.state = state
+      if (state === 'accepted' && typeof uuid === 'string') item.uuid = uuid
+      if (state === 'failed') item.reason = reason
+      send('send', item)
+    },
     title: () => title,
     space: () => space,
     // Settles once the space and branch read so far are known.

@@ -45,8 +45,8 @@ const readJson = req =>
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 
-const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/boundary', '/model-result', '/reset', '/commands'])
-const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/new-chat', '/dismiss'])
+const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/boundary', '/send-result', '/model-result', '/reset', '/commands'])
+const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/send-draft', '/send-approve', '/new-chat', '/dismiss'])
 const userPosts = new Set(['/profiles', '/models', '/view'])
 
 // Resolves { url, attach, setLive, detach, close } once it listens. `startHelper`
@@ -143,7 +143,7 @@ export async function startApp({ startHelper, onEnd }) {
     const entry = { tab: randomBytes(16).toString('hex'), token: randomBytes(32).toString('hex'), outbox: [], seq: 0, poll: undefined, isLive: true, isWatched: false }
     entry.attachment = createAttachment({
       // The saved defaults as they are now: each join snapshots them.
-      user, session, cwd, env, defaults: store.settings(), dir,
+      user, session, cwd, env, token: entry.token, defaults: store.settings(), dir,
       send: (event, data) => broadcast(frame(event, { tab: entry.tab, data })),
       // A Reconnecting attachment starts no automatic work.
       isWatched: () => isWatched(entry),
@@ -350,6 +350,8 @@ export async function startApp({ startHelper, onEnd }) {
       case '/session': result = attachment.observe(body); break
       case '/boundary': result = attachment.boundary(body); break
       case '/translate': result = attachment.translate(body); break
+      case '/send-draft': result = entry.isLive ? await attachment.reviewSend(body) : 409; break
+      case '/send-approve': result = entry.isLive ? attachment.approveSend(body) : 409; break
       case '/investigate': result = attachment.investigate(body); break
       case '/ask': result = attachment.ask(body); break
       case '/cancel': result = attachment.cancel(body); break
@@ -357,6 +359,7 @@ export async function startApp({ startHelper, onEnd }) {
       case '/new-chat':
       case '/reset': result = attachment.newThread(); break
       // Only the attachment that issued a call takes its result, and only once.
+      case '/send-result': result = attachment.receiveSendResult(body); break
       case '/model-result': result = attachment.receiveModelResult(body) ? undefined : 409; break
       case '/launch-code':
         res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end(launchUrl(base, entry.tab))

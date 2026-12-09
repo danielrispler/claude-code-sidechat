@@ -3,8 +3,7 @@ import type { ApiContentBlock, EngineInterface, Register, SessionAppendDoor, Ses
 // The first bare /sidechat joins this terminal to the user's one local daemon
 // through a bridge (server/bridge.mjs); the mod then feeds the daemon this
 // session after each main turn, and runs the Claude-side model calls it asks
-// of this terminal. Every command answer is display-only, so nothing
-// here reaches the main session's requests.
+// of this terminal. An approved Send is the only write to the main session.
 //
 // It also keeps the mirror's buffer: the main conversation's append events
 // from session start, filtered to what the mirror shows, whether or not a
@@ -32,7 +31,7 @@ type HistoryBlock = { kind: 'prompt' | 'reply' | 'tool'; text: string }
 type Numbered = Block & { n: number }
 // `selected`: the space and tab label of this session in the window, once known.
 type Opened = { state: 'already-open' | 'app' | 'browser' | 'failed'; url: string; selected?: { space: string; label: string } }
-type Line = { type?: string; url?: string; token?: string; id?: string; prompt?: string; system?: string; session?: string }
+type Line = { type?: string; url?: string; token?: string; id?: string; text?: string; prompt?: string; system?: string; session?: string }
 
 const clip = (s: string) =>
   s.length > TOOL_TEXT_CAP ? `${s.slice(0, TOOL_TEXT_CAP)}\n…[cut ${s.length - TOOL_TEXT_CAP} chars]` : s
@@ -212,6 +211,31 @@ async function runClaude($: EngineInterface, m: Line) {
   }
 }
 
+// Keep the submission id after settlement. The bridge can repeat a command.
+const submitted = new Set<string>()
+type PendingSend = { text: string; to: Server }
+const pendingSends = new Map<string, PendingSend>()
+
+function settleSend($: EngineInterface, id: string, result: { state: 'accepted'; uuid?: string } | { state: 'failed'; reason: 'error' }) {
+  const pending = pendingSends.get(id)
+  if (!pending) return
+  pendingSends.delete(id)
+  void post($, '/send-result', { id, ...result }, pending.to).catch(() => undefined)
+}
+
+async function submitSend($: EngineInterface, { id, text, session }: Line) {
+  if (!server || !id || !text?.trim() || submitted.has(id)) return
+  submitted.add(id)
+  pendingSends.set(id, { text, to: server })
+  try {
+    if (session !== await $.session.id()) throw Error('Session changed')
+    const result = await $.prompt.submit({ text, asUser: true })
+    settleSend($, id, 'text' in result ? { state: 'accepted' } : { state: 'failed', reason: 'error' })
+  } catch {
+    settleSend($, id, { state: 'failed', reason: 'error' })
+  }
+}
+
 // This terminal's bridge to the user's one daemon (server/bridge.mjs). It
 // attaches, prints the window's address and this attachment's own credential,
 // then prints each Claude call the daemon asks of this terminal. Started once,
@@ -242,6 +266,7 @@ function startBridge($: EngineInterface): Promise<BridgeLine | undefined> {
             if (m.type === 'attached' || m.type === 'failed') resolve(m)
             if (m.type === 'daemon-lost') observed.push('the daemon went away')
             if (m.type === 'reconnected') replayMissed($)
+            if (m.type === 'send') void submitSend($, m)
             if (m.type === 'fork' || m.type === 'haiku') void runClaude($, m)
           }
         }
@@ -294,7 +319,17 @@ export const register: Register = on => {
 
   on('session.append', async ($, e, next) => {
     const stored = await next(e)
-    if (e.agentId === undefined && stored.deny === undefined) record($, stored.uuid, toBlocks(e.door, stored.message, stored.uuid))
+    if (e.agentId === undefined && stored.deny === undefined) {
+      if (e.door === 'prompt' && e.origin.kind === 'plugin' && 'name' in e.origin && e.origin.name === $.plugin.name) {
+        const text = textOf(stored.message.content)
+        for (const [id, pending] of pendingSends) {
+          if (pending.text !== text) continue
+          settleSend($, id, { state: 'accepted', uuid: stored.uuid })
+          break
+        }
+      }
+      record($, stored.uuid, toBlocks(e.door, stored.message, stored.uuid))
+    }
     return stored
   })
 

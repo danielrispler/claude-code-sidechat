@@ -20,6 +20,9 @@
     --accent-ink: #1e110b;
     --accent-soft: #422e25;
     --mirror: #322c28;
+    --send-accent: #6fb6c9;
+    --send-surface: #1d3035;
+    --send-ink: #0b1c21;
     --ok: #8bd5a0;
     --warn: #e6b35c;
     --warn-bg: #3d2a17;
@@ -172,8 +175,8 @@
   #mode { min-inline-size: 0; max-inline-size: 100%; }
   #fast { flex: none; }
   #smart { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #mode button[aria-pressed="true"], #send { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
-  #mode button[aria-pressed="true"]:enabled:hover, #send:enabled:hover { background: #e68a6c; }
+  #mode button[aria-pressed="true"], #ask-action { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  #mode button[aria-pressed="true"]:enabled:hover, #ask-action:enabled:hover { background: #e68a6c; }
 
   #translate-batch { align-self: flex-start; margin-block-start: 8px;
     margin-inline: max(16px, calc((100% - var(--timeline)) / 2)); }
@@ -252,6 +255,20 @@
   .composer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px;
     max-inline-size: var(--timeline); margin-inline: auto; padding: 8px;
     background: var(--bg-2); border-radius: var(--r3); }
+  .composer [hidden] { display: none !important; }
+  .composer:has(#mode-send[aria-pressed="true"]) { background: var(--send-surface); border: 2px solid var(--send-accent); }
+  @supports not selector(:has(*)) {
+    .composer.send-mode { background: var(--send-surface); border: 2px solid var(--send-accent); }
+  }
+  .send-card { border: 1px solid var(--send-accent); background: var(--send-surface); }
+  .send-card .body { white-space: pre-wrap; }
+  .send-card .badge { border-radius: var(--r1); background: var(--send-accent); color: var(--send-ink); padding: 2px 6px; }
+  .composer-modes { justify-self: start; flex-wrap: wrap; }
+  .composer-modes button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+  #mode-send[aria-pressed="true"], #approve-send, #translate-send { background: var(--send-accent); color: var(--send-ink); font-weight: 600; }
+  .composer-panel { display: grid; gap: 6px; min-inline-size: 0; }
+  #send-original, #send-english { inline-size: 100%; resize: vertical; padding: 6px 8px; }
+  #send-edited { font-size: .85em; color: var(--send-accent); }
   .chips { display: flex; gap: 6px; overflow-x: auto; }
   .chips button { flex: none; color: var(--dim); font-size: 12.5px; padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
   .chips button:focus-visible { outline-offset: -2px; }
@@ -364,17 +381,36 @@
 <div id="retry-menu" popover="manual" role="menu" data-str-label="retranslateWith" hidden></div>
 <footer class="composer-dock">
   <div class="composer">
-    <div class="chips">
-      <button data-str="explainSimply" data-chip="explainChip"></button>
-      <button data-str="risks" data-chip="risksChip"></button>
-      <button data-str="diff" data-chip="diffChip"></button>
-      <button data-str="next" data-chip="nextChip"></button>
+    <div class="composer-modes seg">
+      <button id="mode-ask" data-str="askSidechat" aria-pressed="true" aria-controls="ask-panel"></button>
+      <button id="mode-send" data-str="sendToSession" aria-pressed="false" aria-controls="send-panel" disabled></button>
     </div>
-    <textarea id="input" rows="2" dir="ltr" data-str-label="question" data-str-placeholder="placeholder" aria-describedby="composer-hint"></textarea>
-    <div class="composer-bar">
-      <span id="composer-hint" class="composer-hint" data-str="composerHint"></span>
-      <button id="investigate" data-str-label="investigate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><span class="label-wide" data-str="investigateAction"></span></button>
-      <button id="send" data-str="send"></button>
+    <div id="ask-panel" class="composer-panel">
+      <div class="chips">
+        <button data-str="explainSimply" data-chip="explainChip"></button>
+        <button data-str="risks" data-chip="risksChip"></button>
+        <button data-str="diff" data-chip="diffChip"></button>
+        <button data-str="next" data-chip="nextChip"></button>
+      </div>
+      <textarea id="input" rows="2" dir="ltr" data-str-label="question" data-str-placeholder="placeholder" aria-describedby="composer-hint"></textarea>
+      <div class="composer-bar">
+        <span id="composer-hint" class="composer-hint" data-str="composerHint"></span>
+        <button id="investigate" data-str-label="investigate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><span class="label-wide" data-str="investigateAction"></span></button>
+        <button id="ask-action" data-str="askAction"></button>
+      </div>
+    </div>
+    <div id="send-panel" class="composer-panel" hidden>
+      <textarea id="send-original" autocomplete="off" rows="2" data-str-label="sendToSession" data-str-placeholder="sendPlaceholder"></textarea>
+      <div id="send-review" hidden>
+        <label for="send-english" data-str="englishDraft"></label> <span id="send-edited" data-str="edited" hidden></span>
+        <textarea id="send-english" autocomplete="off" rows="3" dir="ltr" lang="en"></textarea>
+      </div>
+      <div id="send-status" role="status"></div>
+      <div class="composer-bar">
+        <button id="discard-send" data-str="discardDraft" hidden></button>
+        <button id="translate-send" data-str="translateSend"></button>
+        <button id="approve-send" data-str="sendToSession" hidden></button>
+      </div>
     </div>
   </div>
 </footer>
@@ -479,7 +515,10 @@ const STR = {
   savedTurn: 'Based on the session up to its last saved turn.',
   askEngine: 'Ask engine', smartEngine: 'Smart engine', addEngine: 'Add engine…', auto: 'Auto-mirror', newChat: 'New thread',
   claudeGroup: 'Claude (uses Claude quota)', apiGroup: 'Your API (no Claude quota)', cliGroup: 'Your CLI (no Claude quota)',
-  question: 'Question', placeholder: 'Ask about the session…', send: 'Ask', askSettings: 'Ask',
+  question: 'Question', placeholder: 'Ask about the session…', askAction: 'Ask', askSettings: 'Ask',
+  sending: 'Sending', accepted: 'Accepted', failed: 'Failed',
+  askSidechat: 'Ask Sidechat', sendToSession: 'Send to session', sendPlaceholder: 'Write a prompt for the main session…',
+  translateSend: 'Translate to English', englishDraft: 'English Claude will receive', edited: 'Edited', discardDraft: 'Discard draft',
   composerHint: 'Enter to send · Shift+Enter for a new line',
   empty: 'Ask a question about the session, or turn on Auto-mirror.',
   user: 'You', answer: 'Answer', thinking: 'Thinking…', queued: 'Queued', mirror: 'Mirror', divider: 'New session', notice: 'Notice',
@@ -596,6 +635,7 @@ function foot(meta) {
 // ---- the timeline: mirror rows and Ask items in one order (the server's `seq`)
 // Each tab has its own; `view` is the shown tab's.
 const newView = () => ({
+  sends: new Map(), // id -> approved Send
   chat: new Map(), // id -> Ask item
   blocks: new Map(), // key -> mirror block
   turns: new Map(), // key of a turn's first translatable block (its prompt, when buffered) -> the turn's blocks, for Translate
@@ -770,6 +810,14 @@ const askHtml = m => {
 // A language the server doesn't know: the input follows what was last written in it.
 const followDirection = (it, text) => { if (!it.lang && !it.error && text && !target.dir) setInputDirection(it.dir) }
 
+function sendHtml(item) {
+  const edited = item.edited ? ` · ${esc(str('edited'))}` : ''
+  const reason = item.reason ? ` · ${esc(str(item.reason))}` : ''
+  return `<div class="tag">${esc(str('sendToSession'))} <span class="badge">${esc(str(item.state))}</span>${edited}${reason}</div>`
+    + `<div class="body" dir="${dirOf(item)}"${langAttr(item)}>${esc(item.original)}</div>`
+    + `<div class="body" dir="ltr" lang="en">${esc(item.english)}</div>`
+}
+
 // What the timeline shows, in order: { id, kind, cls, html(), cancel? }. Consecutive tool steps share one collapsed row.
 function rows() {
   const out = []
@@ -792,8 +840,12 @@ function rows() {
     if (!turn && TRANSLATABLE.has(b.kind)) view.turns.set(b.key, turn = [])
     turn?.push(b)
   }
-  const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values()].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
+  const items = [...blocks.filter(b => b.kind !== 'tool-result'), ...view.chat.values(), ...view.sends.values()].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0))
   for (const x of items) {
+    if (view.sends.has(x.id)) {
+      add({ id: x.id, kind: 'send', cls: 'mirror-row send-card', html: () => sendHtml(x) })
+      continue
+    }
     if (x.key === undefined) {
       add({ id: x.id, kind: x.kind, cls: `msg ${x.kind}`, html: () => askHtml(x), cancel: x.kind === 'answer' && !x.queued && !x.done ? x.id : undefined })
       continue
@@ -1305,7 +1357,7 @@ $('investigate').onclick = async () => {
     if (!investigateDialog.open) investigateDialog.showModal()
   } catch { banner(str('down')) } finally { $('investigate').disabled = false }
 }
-$('send').onclick = async () => {
+$('ask-action').onclick = async () => {
   const q = $('input').value
   const origin = tab
   if (await ask(q)) clearDraft(origin, q)
@@ -1313,7 +1365,103 @@ $('send').onclick = async () => {
 $('input').onkeydown = e => {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return
   e.preventDefault()
-  $('send').click()
+  $('ask-action').click()
+}
+// Send drafts belong to this window's tab model. A request that finishes
+// after a tab switch updates the same draft it started with.
+function showComposer() {
+  const m = models.get(tab)
+  const sending = !!m?.sendMode
+  const d = m?.sendDraft
+  $('mode-ask').setAttribute('aria-pressed', !sending)
+  $('mode-send').setAttribute('aria-pressed', sending)
+  if (!document.defaultView.CSS?.supports('selector(:has(*))')) {
+    $('mode-send').closest('.composer').classList.toggle('send-mode', sending)
+  }
+  $('ask-panel').hidden = sending
+  $('send-panel').hidden = !sending
+  const locked = !m || isStopped || ['reconnecting', 'ended'].includes(m.entry.state)
+  $('mode-send').disabled = locked
+  $('send-original').value = d?.original ?? ''
+  $('send-original').lang = d?.review?.lang ?? target?.code ?? ''
+  $('send-original').dir = d?.review?.dir ?? target?.dir ?? 'auto'
+  $('send-original').readOnly = !!(d?.review || d?.busy)
+  $('send-original').disabled = locked
+  $('send-review').hidden = !d?.review
+  $('send-english').value = d?.english ?? ''
+  $('send-english').disabled = locked || !!d?.busy
+  $('send-edited').hidden = !d?.edited
+  $('discard-send').hidden = !d?.review
+  $('discard-send').disabled = !!d?.busy
+  const error = d?.error
+  $('send-status').textContent = d?.busy && !d.review ? str('translating') : error?.key ? str(error.key, error.values) : error ?? ''
+  $('translate-send').textContent = str(error ? 'retry' : 'translateSend')
+  $('translate-send').hidden = !!d?.review
+  $('translate-send').disabled = locked || !!d?.busy || !d?.original.trim()
+  $('approve-send').hidden = !d?.review
+  $('approve-send').disabled = locked || !!d?.busy || !d?.review || !d.english.trim()
+}
+function setComposerMode(sendMode) {
+  const m = models.get(tab)
+  if (!m) return
+  m.sendMode = sendMode
+  showComposer()
+  $(sendMode ? (m.sendDraft?.review ? 'send-english' : 'send-original') : 'input').focus()
+}
+$('mode-ask').onclick = () => setComposerMode(false)
+$('mode-send').onclick = () => setComposerMode(true)
+$('send-original').oninput = () => {
+  models.get(tab).sendDraft = { original: $('send-original').value }
+  showComposer()
+}
+$('send-english').oninput = () => {
+  Object.assign(models.get(tab).sendDraft, { english: $('send-english').value, edited: true })
+  showComposer()
+}
+$('discard-send').onclick = () => {
+  models.get(tab).sendDraft = undefined
+  setComposerMode(true)
+}
+$('translate-send').onclick = async () => {
+  const origin = tab
+  const m = models.get(origin)
+  const d = m?.sendDraft
+  if (!d || $('translate-send').disabled) return
+  d.busy = true
+  showComposer()
+  try {
+    const res = await post('/send-draft', { original: d.original, engine: selectedEngine('smartEngine') }, origin)
+    if (!res.ok) throw Error(str(res.status === 409 ? 'engineChanged' : 'down'))
+    const review = await res.json()
+    if (review.error) d.error = review.error
+    else Object.assign(d, { review, english: review.english, error: undefined })
+  } catch (err) { d.error = err.message }
+  finally {
+    d.busy = false
+    if (origin === tab) {
+      showComposer()
+      if (m.sendMode && d.review && m.sendDraft === d) $('send-english').focus()
+    }
+  }
+}
+$('approve-send').onclick = async () => {
+  const origin = tab
+  const m = models.get(origin)
+  const d = m?.sendDraft
+  if (!d?.review || $('approve-send').disabled) return
+  d.busy = true
+  showComposer()
+  try {
+    const res = await post('/send-approve', { draft: d.review, english: d.english, edited: !!d.edited }, origin)
+    if (!res.ok) throw Error(str('down'))
+    m.sendDraft = undefined
+    m.sendMode = false
+    if (origin === tab) $('mode-ask').focus()
+  } catch (err) { d.error = err.message }
+  finally {
+    d.busy = false
+    if (origin === tab) showComposer()
+  }
 }
 // Cancel ends the running answer; the next queued question starts at once.
 $('log').addEventListener('click', e => {
@@ -1332,7 +1480,7 @@ function banner(text) {
 // An ended tab is read-only: its timeline stays, with Copy and Show Original,
 // but nothing that would ask the daemon to act. Dismiss stays until the daemon
 // stops. Fast, Smart and Auto-mirror get their own state back from showPreferences.
-const CONTROLS = ['input', 'send', 'investigate', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']
+const CONTROLS = ['input', 'ask-action', 'investigate', 'language', 'language-other', 'style', 'scope-last', 'scope-full', 'ask-engine', 'smart-engine']
 const isReadOnly = tabId => isStopped || models.get(tabId)?.entry.state === 'ended'
 function applyTabActionState(tabId) {
   $('new-chat').disabled = isReadOnly(tabId)
@@ -1341,6 +1489,7 @@ function applyTabActionState(tabId) {
 function applyReadOnly() {
   const locked = isReadOnly(tab)
   applyTabActionState(menuFor ?? tab)
+  showComposer()
   for (const id of CONTROLS) $(id).disabled = locked
   if (locked) for (const id of ['fast', 'smart', 'auto']) $(id).disabled = true
   if (locked) translateBatch.hidden = true
@@ -1755,10 +1904,11 @@ function connect() {
   // (`boundary`) start it over, unread. Any other is the stream coming back:
   // the tab stays as unread as it was, and activity it missed meanwhile marks it.
   on('snapshot', (m, s) => {
-    const { chat, mirror, boundary, ...rest } = s
+    const { chat, mirror, sends = [], boundary, ...rest } = s
     if (boundary || !m.snap) m.unread = false
     else if (chat.some(x => isNewAnswer(m, x)) || mirror.blocks.some(b => isNewBlock(m, b))) m.unread = true
     m.snap = rest
+    m.view.sends = new Map(sends.map(x => [x.id, x]))
     m.view.chat = new Map(chat.map(x => [x.id, x]))
     m.view.blocks = new Map(mirror.blocks.map(b => [b.key, b]))
   }, s => {
@@ -1800,6 +1950,7 @@ function connect() {
     showScope()
     paint()
   })
+  on('send', (m, x) => m.view.sends.set(x.id, x), paint)
   on('msg', (m, x) => {
     if (isNewAnswer(m, x)) m.unread = true
     m.view.chat.set(x.id, x)
