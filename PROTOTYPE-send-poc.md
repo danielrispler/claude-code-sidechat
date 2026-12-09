@@ -59,3 +59,40 @@ Throwaway runtime probe for the Sidechat "Send" feature. Not for merge.
 - The types do not say that the user's Esc drops queued plugin prompts with `{drop}`.
 - The types do not say that a submit pending at session end never settles.
 - The types do not say that the submitting plugin's own `prompt.submit` hook never hears its own submit (re-entry skip).
+
+## Addendum (ticket #103): `submit` while a tool permission prompt is open
+
+Claude Code **2.1.332**, model Haiku 5.5, macOS, 2026-12-09. Same probe plugin (copied unchanged to a scratch folder so the log is separate), loaded with `claude --plugin-dir --permission-mode default`, driven through tmux, in a scratch folder with a harmless `touch <file>` prompt. The user's settings were not changed (only the folder trust answer; the prompt options "always allow" and "switch to auto mode" were never chosen).
+
+Method: in the composer run `/poc later 30000 Reply with only the word SIDE<X>`, then ask the model to run `touch .../touched-<X>.txt`, which opens a Bash permission prompt. The submit fires about 26 s later while the prompt is still unanswered, and the prompt is answered about 30 s after the submit. One fresh session per case.
+
+### Result — VERIFIED (one run each)
+- **While the prompt is open the submit is queued, not rejected and not landed.** `SUBMIT#1 call` is logged, then nothing: no `session.append door:prompt`, no `turn.start`, no resolve or reject for 30 s. The permission prompt stays on screen, unchanged.
+- **The call stays pending** until the main turn ends. It resolves in the same millisecond the plugin's prompt enters and its own turn starts, with `{"text":...,"origin":{"kind":"plugin","name":"send-poc","asUser":true}}`.
+- **Approve, deny and Esc all behave the same for the submit:** the tool prompt resolves, the main turn finishes, then the queued prompt runs as its own turn and the model answers `SIDE<X>`. It is not dropped and not rejected.
+- Differences are only in the main turn: approve ran the tool (`touched-A.txt` exists); deny ("No") and Esc both ended the tool call as `[Request interrupted by user for tool use]` (UI: `Interrupted · What should Claude do instead?`) and no file was made. `touched-B.txt` and `touched-C.txt` do not exist.
+
+| case | answered | submit call | submit resolved | main turn.complete |
+|---|---|---|---|---|
+| A approve (Enter on "1. Yes") | 13:50:13 | 13:49:43.640 | 13:50:15.753 | 13:50:15.711 |
+| B deny ("4. No") | 13:51:40 | 13:51:14.426 | 13:51:40.976 | 13:51:40.935 |
+| C Esc | 13:52:58 | 13:52:39.197 | 13:52:58.393 | 13:52:58.343 |
+
+Log evidence (case A; B and C have the same shape, see the table). Nothing is logged between the call and the answer:
+```
+13:49:17.752 turn.start {"text":"Run this exact bash command and nothing else: touch ..."}
+13:49:43.640 SUBMIT#1 call {"text":"Reply with only the word SIDEA","asUser":true,"runningTurn":"38161a8d-..."}
+   (permission prompt open, no log lines for 30 s)
+13:50:14.269 session.append {"door":"tool-result","origin":{"kind":"tool","tool":"Bash"}}
+13:50:15.711 turn.complete {"turnId":"38161a8d-..."}
+13:50:15.748 session.append {"door":"prompt","origin":{"kind":"plugin","name":"send-poc","asUser":true},...,"text":"Reply with only the word SIDEA"}
+13:50:15.753 turn.start {"turnId":"6b93edbf-...","text":"Reply with only the word SIDEA"}
+13:50:15.753 SUBMIT#1 resolved {"text":"Reply with only the word SIDEA","origin":{"kind":"plugin","name":"send-poc","asUser":true}}
+```
+Case B and C: `session.append {"door":"note",...,"text":"[Request interrupted by user for tool use]"}` then `turn.complete`, then the plugin prompt `session.append`, `turn.start`, `SUBMIT#1 resolved` (B 13:51:40.914 to .976; C 13:52:58.322 to .393). Screen after B and C: `Interrupted · What should Claude do instead?`, then `› Prompt from the send-poc plugin`, `❯ Reply with only the word SIDEB`, `⏺ SIDEB`.
+
+### What it means for Send
+- A Send made during a permission prompt is just "queued": it is pending, same as the mid-turn case in section 2. It runs after the tool is approved, denied or dismissed, and the main turn ends. Sidechat cannot tell the permission prompt apart from a running turn through `submit`, and it does not need to.
+- The queued Send waits as long as the user leaves the prompt open (30 s here, no timeout was seen). The window should show Queued, not Failed, in that time.
+- The user's decision on the tool is not affected by the queued prompt, and the prompt does not auto-answer it.
+- Not tested: a permission prompt answered by the user typing feedback ("No, and tell Claude what to do instead"), Tab to amend, auto mode, and other permission dialogs (plan approval, AskUserQuestion). Single run per case, so timing variance is UNVERIFIED.
