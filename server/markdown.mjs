@@ -45,6 +45,28 @@ const PROTECTED = new RegExp([
   /(?<![\w/.~-])[\w@-][\w.@-]*(?:\/[\w.@-]+)*\/[\w@-]+\.[A-Za-z]\w*/.source,
 ].join('|'), 'g')
 const HAS_LETTER = /\p{L}/u
+
+// The protected spans of prose outside fences, as the text a reader copies: inline
+// code without its backticks, a link's target without its brackets, no trailing period.
+function spans(text) {
+  const found = []
+  for (const { line, fenced } of fenceLines(text)) {
+    if (fenced) continue
+    for (const [m] of line.matchAll(PROTECTED)) {
+      const span = m.startsWith('`') ? m.slice(1, -1) : m.startsWith('](') ? m.slice(2, -1) : m.replace(/[.,;:!?]+$/, '')
+      if (span) found.push(span)
+    }
+  }
+  return found
+}
+const occurrences = (text, span) => text.split(span).length - 1
+
+// Every protected span of each input appears in its output as often, with the same text.
+export const keepsSpans = (inputs, outputs) => inputs.length === outputs.length &&
+  inputs.every((text, i) => {
+    const wanted = spans(text)
+    return wanted.every(span => occurrences(outputs[i], span) >= wanted.filter(s => s === span).length)
+  })
 // Placeholders survive Apple Translation unchanged in every form fanyi tried; ⟦ ⟧ never occur in prose.
 const placeholder = i => `⟦${i}⟧`
 const PLACEHOLDER = /⟦\s*(\d+)\s*⟧/g
@@ -102,4 +124,25 @@ export function splitMarkdown(text) {
   }
 
   return { segments, rebuild }
+}
+
+// For an LLM's second try: each code block and protected span becomes a placeholder
+// the model can't change. `restore(out)` puts them back, or gives null when one
+// didn't come back exactly once.
+export function maskProtected(text) {
+  const kept = []
+  const keep = m => { kept.push(m); return placeholder(kept.length - 1) }
+  const lines = []
+  let block = null
+  for (const { line, fenced } of fenceLines(text)) {
+    if (!fenced) { block = null; lines.push(line.replace(PROTECTED, keep)); continue }
+    if (block) { block.push(line); continue }
+    block = [line]
+    lines.push(keep(block))
+  }
+  const masked = lines.join('\n')
+  const restore = out => keepsMask(out, kept)
+    ? out.replace(PLACEHOLDER, (_, i) => (Array.isArray(kept[i]) ? kept[i].join('\n') : kept[i]))
+    : null
+  return { masked, restore }
 }

@@ -5,7 +5,8 @@
 //   no-usage      never reports usage
 //   slow-model    streams one piece, then holds the stream open until the client goes
 //   late-model    answers like any model, a second late: time to change something meanwhile
-// A JSON array of strings (a card's prose) comes back as the same array, each string marked `ע:`.
+// A JSON array of strings (a card's prose) comes back as the same array, each string marked `ע:`;
+// text holding placeholders (⟦0⟧) comes back marked `ע:`, placeholders kept.
 import { createServer } from 'node:http'
 
 const answerTo = content => {
@@ -13,6 +14,7 @@ const answerTo = content => {
     const list = JSON.parse(content)
     if (Array.isArray(list)) return JSON.stringify(list.map(s => `ע:${s}`))
   } catch {}
+  if (content.includes('⟦')) return `ע:${content}`
   return 'שלום `code`'
 }
 

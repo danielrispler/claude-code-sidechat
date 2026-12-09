@@ -10,7 +10,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { cliCommand } from './cli.mjs'
 import { directionOf, isLanguage, normalizeLanguage, targetOf, LANGUAGES } from './language.mjs'
 import { investigate } from './investigate.mjs'
-import { keepsFences, splitMarkdown } from './markdown.mjs'
+import { keepsFences, keepsSpans, maskProtected, splitMarkdown } from './markdown.mjs'
 import { chatCompletion, PRESETS } from './openai.mjs'
 import { helperEnv, killTree, shimRefusal } from './platform.mjs'
 import { lookupSpace } from './space.mjs'
@@ -72,8 +72,23 @@ function parseStrings(text, length) {
     return Array.isArray(out) && out.length === length && out.every(x => typeof x === 'string') ? out : undefined
   } catch { return undefined }
 }
-function rejectTranslation(block, via, error = 'The translation changed fenced code.') {
+function rejectTranslation(block, via, error = 'The translation changed code or a path.') {
   Object.assign(block, { translation: undefined, meta: undefined, lang: undefined, dir: undefined, error, via })
+}
+// Protected text (glossary) a Smart result must keep: in explain simply, only code blocks.
+const keepsProtected = (inputs, outputs, style) => keepsFences(inputs, outputs) && (style === 'explain-simply' || keepsSpans(inputs, outputs))
+
+// `ask(strings, isMasked)` gives `{ out, footer }`, `out` the engine's strings or null.
+// A result that changed protected text gets one retry with it masked, while
+// `mayRetry()` holds; `isChanged` marks a result that failed both.
+async function keepingProtected(strings, style, ask, mayRetry) {
+  const first = await ask(strings, false)
+  if (!first.out || keepsProtected(strings, first.out, style)) return first
+  if (!mayRetry()) return { ...first, out: null, isChanged: true }
+  const masks = strings.map(maskProtected)
+  const second = await ask(masks.map(m => m.masked), true)
+  const out = second.out?.map((text, i) => masks[i].restore(text))
+  return out && !out.includes(null) && keepsProtected(strings, out, style) ? { ...second, out } : { ...second, out: null, isChanged: true }
 }
 const sameRoute = (a, b) => a?.kind === b.kind && a.token === b.token
 
@@ -578,13 +593,18 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
         Object.assign(block, { error: 'engineChanged', via: 'smart' })
         return
       }
-      if (block.kind === 'ask') { await translateCard(block, id, target, style, isCurrent); return }
+      // The retry spends under the first call's consent, so it needs that consent still.
+      const mayRetry = () => isCurrent() && (!automatic || isStillAutomatic()) && engine === JSON.stringify([profiles[id]?.revision, user.credentialOf(id)])
+      if (block.kind === 'ask') { await translateCard(block, id, target, style, isCurrent, mayRetry); return }
       // A failed call keeps what the block showed before (English, the first time), so Translate or Retry can run again.
       try {
-        const r = await chatWith(id, { system: mirrorPrompt(target, style), messages: [{ role: 'user', content: block.text }] })
+        const r = await keepingProtected([block.text], style, async ([text], isMasked) => {
+          const reply = await chatWith(id, { system: mirrorPrompt(target, style, isMasked), messages: [{ role: 'user', content: text }] })
+          return { out: [reply.text], footer: reply.footer }
+        }, mayRetry)
         if (!isCurrent()) return
-        if (!keepsFences([block.text], [r.text])) rejectTranslation(block, 'smart')
-        else Object.assign(block, { translation: r.text, error: undefined, meta: r.footer, via: 'smart' }, written(target, r.text))
+        if (r.isChanged) rejectTranslation(block, 'smart')
+        else Object.assign(block, { translation: r.out[0], error: undefined, meta: r.footer, via: 'smart' }, written(target, r.out[0]))
       } catch (err) {
         if (isCurrent()) Object.assign(block, { error: String(err.message ?? err), via: 'smart' })
       }
@@ -597,14 +617,19 @@ export function createAttachment({ user, session, cwd, env, defaults = {}, dir, 
 
   // A card's prose goes out as one JSON array and comes back the same shape;
   // anything else leaves the card in English.
-  async function translateCard(block, id, target, style, isCurrent) {
+  async function translateCard(block, id, target, style, isCurrent, mayRetry) {
     const strings = block.questions.flatMap(q => [q.header, q.question, ...q.options.map(o => o.description)])
     try {
-      const r = await chatWith(id, { system: cardPrompt(target, style), messages: [{ role: 'user', content: JSON.stringify(strings) }] })
-      const out = parseStrings(r.text, strings.length)
-      if (!out) log(`card ${block.key}: the translation did not come back as ${strings.length} strings`)
-      else if (isCurrent() && !keepsFences(strings, out)) rejectTranslation(block, 'smart')
-      else if (isCurrent()) {
+      const r = await keepingProtected(strings, style, async (sent, isMasked) => {
+        const reply = await chatWith(id, { system: cardPrompt(target, style, isMasked), messages: [{ role: 'user', content: JSON.stringify(sent) }] })
+        const out = parseStrings(reply.text, sent.length)
+        if (!out) log(`card ${block.key}: the translation did not come back as ${sent.length} strings`)
+        return { out, footer: reply.footer }
+      }, mayRetry)
+      if (!isCurrent() || (!r.out && !r.isChanged)) { /* stays English */ }
+      else if (r.isChanged) rejectTranslation(block, 'smart')
+      else {
+        const out = r.out
         let i = 0
         block.translation = block.questions.map(q => ({ header: out[i++], question: out[i++], options: q.options.map(() => out[i++]) }))
         Object.assign(block, { meta: r.footer, via: 'smart', error: undefined }, written(target, out.join('\n')))
