@@ -19,6 +19,8 @@
   "asks": "{n} perguntas",
   "translation1": "{n} tradução",
   "translations": "{n} traduções",
+  "queuedSend1": "{n} envio na fila",
+  "queuedSends": "{n} envios na fila",
   "reconnectingNote": "Reconectando ao terminal… As tarefas automáticas estão pausadas.",
   "endedNote": "Esta sessão terminou. Você ainda pode ler a linha do tempo até dispensar a aba.",
   "profiles": "Perfis de mecanismo",

@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { bootstrapSecret, handshake, paths, sendLine } from '../server/discovery.mjs'
-import { cookieOf, isAlive, modPost, openWindow, terminals, waitFor } from './clients.mjs'
+import { browserPost, cookieOf, isAlive, modPost, openWindow, terminals, waitFor } from './clients.mjs'
 import { startFakeOpenAI } from './fake-openai.mjs'
 
 const HEARTBEAT = 250
@@ -324,4 +324,62 @@ test('only live blocks reach the window as new activity: the opening load and a 
       assert.equal(r1.isEarlier, true, 'a tab no window shows keeps live blocks as earlier originals (#54), yet they are new activity')
     } finally { await w.close() }
   } finally { t.cleanup() }
+})
+
+test('a reconnect holds Queued Sends through late turn reports and resumes idle', async () => {
+  const t = terminals()
+  let socket
+  try {
+    const a = await t.start()
+    const x = await playBridge(t)
+    const { tab, token, generation, url } = x.result
+    const cookie = await cookieOf(a)
+    const w = await openWindow(url, cookie)
+    try {
+      const turn = (turnId, state) => modPost(x, '/turn', { session: 'session-x', turnId, state })
+      const resume = async () => {
+        const back = await handshake(x.p.endpoint, x.secret, { resume: { tab, token, generation } })
+        socket = back.socket
+      }
+      const approve = async original => {
+        const draft = await (await browserPost(x, cookie, '/send-draft', tab, { original })).json()
+        assert.equal((await browserPost(x, cookie, '/send-approve', tab, { draft, english: draft.english })).status, 204)
+        return draft.id
+      }
+      const delivered = async after => {
+        const poll = await modPost(x, '/commands', { after, waitMs: 100 })
+        return (await poll.json()).commands.map(c => c.command.id)
+      }
+      await turn('work', 'started')
+      const first = await approve('After reconnect')
+      assert.ok(await waitFor(() => w.tab(tab).some(f => f.event === 'send' && f.data.state === 'queued')))
+      x.socket.destroy()
+      assert.ok(await waitFor(() => stateOf(w.tabs().at(-1), tab) === 'reconnecting'))
+      await turn('work', 'completed')
+      await turn('away', 'started')
+      const reopened = await openWindow(url, cookie)
+      try {
+        assert.ok(await waitFor(() => reopened.snapshot(tab)))
+        assert.equal(reopened.snapshot(tab).sends[0].state, 'queued')
+      } finally { await reopened.close() }
+      await resume()
+      assert.deepEqual(await delivered(0), [first])
+
+      const second = await approve('Second')
+      await turn('during-reconnect', 'started')
+      // The replacement can authenticate before the daemon notices the old socket broke.
+      await resume()
+      await modPost(x, '/send-result', { id: first, state: 'failed', reason: 'error' })
+      assert.deepEqual(await delivered(1), [second])
+
+      const third = await approve('Third')
+      await resume()
+      // Acceptance of the delivered Send can still precede its turn start.
+      await modPost(x, '/send-result', { id: second, state: 'accepted', uuid: 'row-2' })
+      assert.deepEqual(await delivered(2), [])
+      await turn('second', 'started')
+      await turn('second', 'completed')
+      assert.deepEqual(await delivered(2), [third])
+    } finally { await w.close() }
+  } finally { socket?.destroy(); t.cleanup() }
 })

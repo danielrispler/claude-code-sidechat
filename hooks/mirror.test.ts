@@ -304,6 +304,8 @@ test('a repeated Send submits once as the user and takes its uuid from the match
     await held
     return { text: e.text }
   })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await open($)
   deliver(line + line)
@@ -324,6 +326,14 @@ test('a repeated Send submits once as the user and takes its uuid from the match
   ])
   expect(fake.posts.filter(p => p.path === '/send-result').map(p => p.body)).toEqual([
     { id: 'send-1', state: 'accepted', uuid: 'row-17' },
+  ])
+  await $.turn.start({ turnId: 'one', text } as never)
+  await $.turn.complete({ turnId: 'one', answer: 'Done' } as never)
+  await $.turn.start({ turnId: 'two', text: 'Another turn' } as never)
+  await $.turn.complete({ turnId: 'two', answer: 'Done' } as never)
+  expect(fake.posts.filter(p => p.path === '/turn' && p.body.state === 'completed').map(p => p.body)).toEqual([
+    { session: 's1', cwd: '/repo', turnId: 'one', state: 'completed', sendId: 'send-1' },
+    { session: 's1', cwd: '/repo', turnId: 'two', state: 'completed' },
   ])
   fake.release()
 })
@@ -434,6 +444,8 @@ test('a timed-out Send is corrected only when its matching prompt row arrives', 
   const finish = deferred<void>()
   const submits: string[] = []
   on('prompt.submit', async (_, e) => { submits.push(e.text); await finish.promise; return { text: e.text } })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await open($)
   line.resolve(sendLine('slow'))
@@ -451,6 +463,10 @@ test('a timed-out Send is corrected only when its matching prompt row arrives', 
   await waitFor(() => lateBlock() !== undefined)
   expect(lateBlock()?.sendId).toBe('slow')
   expect(submits).toEqual(['Review the diff.'])
+  // The daemon stopped awaiting this Send at the timeout, so its turn names no Send.
+  await $.turn.start({ turnId: 'late', text: 'Review the diff.' } as never)
+  await $.turn.complete({ turnId: 'late', answer: 'Done' } as never)
+  expect(fake.posts.filter(p => p.path === '/turn' && p.body.state === 'completed').map(p => p.body.sendId)).toEqual([undefined])
   fake.release()
 })
 
@@ -544,5 +560,22 @@ test('an append completing across a session boundary cannot accept a new Send wi
   const prompts = () => fake.mirror().flatMap(p => p.body.blocks).filter((b: any) => b.kind === 'prompt')
   await waitFor(() => prompts().length === 2)
   expect(prompts().map((b: any) => [b.uuid, b.sendId])).toEqual([['old-row', undefined], ['new-row', 'fresh']])
+  fake.release()
+})
+
+test('only main-session turns report their start and completion to the daemon', async ($, on) => {
+  const fake = fakeServer(on)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  await $.turn.start({ turnId: 'main', text: 'begin' } as never)
+  await $.turn.start({ turnId: 'child', text: 'help', agentId: 'a' } as never)
+  await $.turn.complete({ answer: 'done', turnId: 'child', agentId: 'a' } as never)
+  await $.turn.complete({ answer: 'done', turnId: 'main' } as never)
+  expect(fake.posts.filter(p => p.path === '/turn').map(p => p.body)).toEqual([
+    { session: 's1', cwd: '/repo', turnId: 'main', state: 'started' },
+    { session: 's1', cwd: '/repo', turnId: 'main', state: 'completed' },
+  ])
   fake.release()
 })

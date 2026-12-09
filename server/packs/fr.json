@@ -19,6 +19,8 @@
   "asks": "{n} demandes",
   "translation1": "{n} traduction",
   "translations": "{n} traductions",
+  "queuedSend1": "{n} envoi en attente",
+  "queuedSends": "{n} envois en attente",
   "reconnectingNote": "Reconnexion au terminal… Les tâches automatiques sont en pause.",
   "endedNote": "Cette session est terminée. Sa chronologie reste lisible jusqu’à la fermeture de l’onglet.",
   "profiles": "Profils de moteur",

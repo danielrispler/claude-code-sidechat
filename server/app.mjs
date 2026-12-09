@@ -45,8 +45,8 @@ const readJson = req =>
 const escapeHtml = s => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 
-const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/boundary', '/send-result', '/model-result', '/reset', '/commands'])
-const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/send-draft', '/send-approve', '/new-chat', '/dismiss'])
+const modPosts = new Set(['/launch-code', '/open', '/end', '/transcript', '/mirror', '/session', '/turn', '/boundary', '/send-result', '/model-result', '/reset', '/commands'])
+const tabPosts = new Set(['/ask', '/investigate', '/cancel', '/settings', '/translate', '/send-draft', '/send-approve', '/send-cancel', '/new-chat', '/dismiss'])
 const userPosts = new Set(['/profiles', '/models', '/view'])
 
 // Resolves { url, attach, setLive, detach, close } once it listens. `startHelper`
@@ -147,6 +147,7 @@ export async function startApp({ startHelper, onEnd }) {
       send: (event, data) => broadcast(frame(event, { tab: entry.tab, data })),
       // A Reconnecting attachment starts no automatic work.
       isWatched: () => isWatched(entry),
+      isLive: () => entry.isLive && !entry.isEnded,
       deliver: command => {
         entry.outbox.push({ seq: ++entry.seq, command })
         if (entry.isLive) answerPoll(entry)
@@ -169,13 +170,18 @@ export async function startApp({ startHelper, onEnd }) {
   }
 
   // Reconnecting (not live) or back: the window shows it, and held commands go out.
-  function setLive(tab, isLive) {
+  function setLive(tab, isLive, { resumed = false } = {}) {
     const entry = tabs.get(tab)
-    if (!entry || entry.isLive === isLive) return
-    entry.isLive = isLive
-    rewatch()
-    broadcast(frame('tabs', tabList()))
-    if (isLive && entry.outbox.length) answerPoll(entry)
+    if (!entry || (entry.isLive === isLive && !resumed)) return
+    if (entry.isLive !== isLive) {
+      entry.isLive = isLive
+      rewatch()
+      broadcast(frame('tabs', tabList()))
+    }
+    if (isLive) {
+      entry.attachment.reconnected()
+      if (entry.outbox.length) answerPoll(entry)
+    }
   }
 
   // Ends one attachment: its credential stops working at once, then its work
@@ -348,9 +354,11 @@ export async function startApp({ startHelper, onEnd }) {
       case '/transcript': result = attachment.receiveTranscript(body); break
       case '/mirror': result = attachment.receiveMirror(body); break
       case '/session': result = attachment.observe(body); break
+      case '/turn': result = attachment.reportTurn(body); break
       case '/boundary': result = attachment.boundary(body); break
       case '/translate': result = attachment.translate(body); break
       case '/send-draft': result = entry.isLive ? await attachment.reviewSend(body) : 409; break
+      case '/send-cancel': result = attachment.cancelSend(body); break
       case '/send-approve': result = entry.isLive ? attachment.approveSend(body) : 409; break
       case '/investigate': result = attachment.investigate(body); break
       case '/ask': result = attachment.ask(body); break

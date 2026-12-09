@@ -119,6 +119,8 @@ function resume(socket, { tab, generation: of, proof } = {}, nonce, peerNonce, s
   socket.setTimeout(0)
   const old = attachment.socket
   attachment.socket = socket
+  // A replacement can arrive while its old connection still looks live.
+  app.setLive(tab, true, { resumed: true })
   setHeld(hold(socket, tab, leases.resume(tab)))
   old?.destroy()
   sendLine(socket, attached(tab, { resumed: true }))

@@ -66,6 +66,14 @@ async function post($: EngineInterface, path: string, body: unknown, to = server
   })
 }
 
+async function reportTurn($: EngineInterface, turnId: string, state: 'started' | 'completed', sendId?: string) {
+  const to = server
+  if (!to) return
+  const [session, cwd] = await Promise.all([$.session.id(), $.session.cwd()])
+  await post($, '/turn', { session, cwd, turnId, state, sendId }, to)
+    .catch(err => $.ui.log(`sidechat: turn report failed: ${err}`, { to: 'debug' }))
+}
+
 // A row the person typed: user text, not a tool result.
 const isPrompt = (m: SessionMessage) => m.role === 'user' && m.text.trim() !== '' && !m.toolResults?.length
 
@@ -215,6 +223,9 @@ async function runClaude($: EngineInterface, m: Line) {
 
 type PendingSend = { session: string; to: Server }
 const pendingSends = new Map<string, PendingSend>()
+// The result POST can reach the daemon after the turn report. Name the Send
+// on its completion so a racing terminal turn cannot release the queue.
+let acceptedThisTurn: string | undefined
 // A successful submit can return before its prompt row is appended. The text
 // goes in only once the destination is verified, so only then can a row match.
 const awaitingPrompt = new Map<string, string>() // Send id -> exact submitted text, in order
@@ -239,6 +250,9 @@ function settleSend($: EngineInterface, id: string, result: SendResult) {
   if (sendResults.has(id)) {
     if (result.state === 'failed') pendingSends.delete(id)
     if (result.state !== 'accepted' || !result.uuid) return
+  } else if (result.state === 'accepted' && pending.to === server) {
+    // Only a first result names the turn: the daemon stopped awaiting a corrected Send.
+    acceptedThisTurn = id
   }
   if (result.state !== 'failed' || result.reason !== 'timeout' || !awaitingPrompt.has(id)) pendingSends.delete(id)
   const stored = { result, to: pending.to, acknowledged: false }
@@ -378,9 +392,17 @@ export const register: Register = on => {
     return stored
   })
 
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) await reportTurn($, e.turnId, 'started')
+    return next(e)
+  })
+
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId === undefined) {
+      const sendId = acceptedThisTurn
+      acceptedThisTurn = undefined
+      await reportTurn($, e.turnId, 'completed', sendId)
       await pushTranscript($).catch(err => $.ui.log(`sidechat: transcript push failed: ${err}`, { to: 'debug' }))
     }
     return done
@@ -420,6 +442,7 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    acceptedThisTurn = undefined
     if (e.reason === 'clear' || e.reason === 'resume') {
       endedSessions.add(e.sessionId)
       for (const [id, pending] of pendingSends) {

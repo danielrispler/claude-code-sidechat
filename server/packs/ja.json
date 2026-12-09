@@ -19,6 +19,8 @@
   "asks": "{n} 件の質問",
   "translation1": "{n} 件の翻訳",
   "translations": "{n} 件の翻訳",
+  "queuedSend1": "送信待ち {n} 件",
+  "queuedSends": "送信待ち {n} 件",
   "reconnectingNote": "ターミナルに再接続しています… 自動処理は一時停止中です。",
   "endedNote": "このセッションは終了しました。閉じるまでタイムラインは読めます。",
   "profiles": "エンジンプロファイル",
