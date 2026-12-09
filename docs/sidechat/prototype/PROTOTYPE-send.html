@@ -1,0 +1,178 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway (spec #101). Three variants of the Send UI, switchable via ?variant=A|B|C or the bottom bar / ←→ keys.
+     Question: how should Send look beside Ask (separation, draft review, where Sends appear in Mirror, their states)? All data is fake. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send prototype</title>
+<style>
+  :root { --bg-0:#161514; --bg-1:#1e1d1b; --bg-2:#272624; --bg-3:#31302d; --bg-4:#3c3b37; --text:#efede6; --dim:#a8a49b; --faint:#7d796f;
+    --accent:#d97757; --accent-ink:#1e110b; --accent-soft:#422e25; --mirror:#322c28; --ok:#8bd5a0; --warn:#e6b35c; --warn-bg:#3d2a17;
+    --send:#6fb6c9; --send-ink:#0b1c21; --send-soft:#1d3035; --bad:#f0a08a; --bad-bg:#3d1f19; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg-0); color: var(--text); font: 15px/1.6 -apple-system, "SF Pro Text", "Segoe UI", Arial, sans-serif; }
+  button { font: inherit; color: inherit; background: var(--bg-3); border: 1px solid var(--bg-4); border-radius: 8px; padding: 4px 12px; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  textarea { font: inherit; color: inherit; width: 100%; resize: vertical; background: transparent; border: 0; outline: 0; }
+  code { background: var(--bg-3); border-radius: 4px; padding: 0 4px; font-size: .9em; }
+  .app { max-width: 760px; margin: 0 auto; padding: 16px 16px 260px; }
+  .top { display: flex; justify-content: space-between; align-items: center; color: var(--dim); font-size: 13px; margin-bottom: 12px; }
+  .turn { border-radius: 12px; padding: 10px 14px; margin: 10px 0; }
+  .turn.prompt { background: var(--mirror); border-inline-start: 3px solid var(--accent); }
+  .turn.reply { background: var(--bg-1); }
+  .who { font-size: 12px; color: var(--faint); margin: 0 0 4px; direction: ltr; }
+  .ask { background: var(--bg-2); border: 1px dashed var(--bg-4); }
+  .send-card { border: 1px solid var(--send); background: var(--send-soft); border-radius: 12px; padding: 10px 14px; margin: 10px 0; }
+  .send-card.accepted { background: var(--mirror); border: 0; border-inline-start: 3px solid var(--send); }
+  .send-card.failed { border-color: var(--bad); background: var(--bad-bg); }
+  .badge { display: inline-block; font-size: 12px; border-radius: 999px; padding: 0 8px; margin-inline-end: 6px; direction: ltr; }
+  .b-queued { background: var(--warn-bg); color: var(--warn); } .b-sending { background: var(--bg-3); color: var(--dim); }
+  .b-failed { background: var(--bad); color: var(--bad-ink, #1e0b07); } .b-edited { background: var(--warn); color: #1e1408; font-weight: 600; }
+  .b-sent { background: var(--send); color: var(--send-ink); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; direction: ltr; }
+  .en { direction: ltr; font-size: 14px; color: var(--dim); }
+  details summary { cursor: pointer; font-size: 13px; color: var(--dim); direction: ltr; }
+  .dock { position: fixed; left: 0; right: 0; bottom: 56px; }
+  .dock-in { max-width: 760px; margin: 0 auto; padding: 0 16px; }
+  .composer { background: var(--bg-2); border: 1px solid var(--bg-4); border-radius: 18px; padding: 10px 12px; }
+  .composer.send-mode { border: 2px solid var(--send); background: var(--send-soft); }
+  .seg { display: inline-flex; background: var(--bg-1); border-radius: 999px; padding: 2px; margin-bottom: 6px; }
+  .seg button { border: 0; background: transparent; border-radius: 999px; padding: 2px 12px; font-size: 13px; }
+  .seg button[aria-pressed=true].ask-b { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  .seg button[aria-pressed=true].send-b { background: var(--send); color: var(--send-ink); font-weight: 600; }
+  .primary-ask { background: var(--accent); color: var(--accent-ink); border: 0; font-weight: 600; }
+  .primary-send { background: var(--send); color: var(--send-ink); border: 0; font-weight: 600; }
+  .chips { display: flex; gap: 6px; font-size: 12.5px; color: var(--dim); }
+  .chips span { border: 1px solid var(--bg-4); border-radius: 999px; padding: 0 10px; }
+  .draft { border-top: 1px dashed var(--send); margin-top: 8px; padding-top: 6px; }
+  .draft label { font-size: 12px; color: var(--send); direction: ltr; display: block; }
+  .draft textarea { direction: ltr; background: var(--bg-1); border-radius: 8px; padding: 6px 8px; }
+  .hint { font-size: 12px; color: var(--dim); direction: ltr; }
+  .term { font-family: ui-monospace, Menlo, monospace; }
+  /* B: a separate terminal-like dock */
+  .bdock { background: #0f1517; border: 2px solid var(--send); border-radius: 12px; padding: 8px 12px; margin-bottom: 8px; }
+  .bdock .label { font-size: 12px; color: var(--send); direction: ltr; }
+  .sim { position: fixed; top: 8px; right: 8px; width: 230px; background: var(--bg-1); border: 1px dashed var(--faint); border-radius: 10px; padding: 8px; font-size: 12px; }
+  .sim button { font-size: 12px; padding: 2px 6px; margin: 2px 0; width: 100%; text-align: left; }
+  .sim pre { white-space: pre-wrap; font-size: 11px; color: var(--dim); max-height: 220px; overflow: auto; }
+  .switcher { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); background: #fff; color: #111; border-radius: 999px; padding: 4px 8px; display: flex; gap: 10px; align-items: center; box-shadow: 0 6px 24px #000a; font-size: 13px; z-index: 10; }
+  .switcher button { background: #eee; color: #111; border: 0; border-radius: 999px; padding: 2px 10px; }
+  @media (max-width: 1100px) { .sim { position: static; width: auto; margin: 8px 16px; } }
+</style>
+</head>
+<body>
+<div class="sim" id="sim"></div>
+<div class="app"><div class="top"><span>sidechat · claude-code-sidechat · main</span><span id="live"></span></div><div id="timeline"></div></div>
+<div class="dock"><div class="dock-in" id="dock"></div></div>
+<div class="switcher"><button id="prev">←</button><span id="vlabel"></span><button id="next">→</button></div>
+<script>
+const VARIANTS = { A: 'Mode toggle in the composer', B: 'Separate session dock', C: 'Draft lands in the timeline' }
+const ORIGINAL = 'תוסיף בדיקה ב-`test/server.test.mjs` שמוודאת שטוקן לא תקף מחזיר 401'
+const ENGLISH = 'Add a test in `test/server.test.mjs` that checks an invalid token returns 401'
+const S = { variant: new URLSearchParams(location.search).get('variant') || 'A', mode: 'ask', busy: true, live: true,
+  draft: { original: ORIGINAL, english: null, englishEdited: false, translating: false }, sends: [], nextId: 1 }
+
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+const md = s => esc(s).replace(/`([^`]+)`/g, '<code dir="ltr">$1</code>')
+const $ = id => document.getElementById(id)
+
+function sendCard(x) {
+  if (x.state === 'accepted') return `<div class="send-card accepted"><p class="who">you · sent from Sidechat ${x.edited ? '<span class="badge b-edited">Edited before sending</span>' : ''}</p>
+    <div dir="rtl" lang="he">${md(x.original)}</div>
+    <details><summary>English sent</summary><div class="en">${md(x.english)}</div></details></div>`
+  const badge = { queued: '<span class="badge b-queued">Queued · runs when Claude finishes</span>', sending: '<span class="badge b-sending">Sending…</span>',
+    failed: `<span class="badge b-failed">Failed</span><span class="hint">${esc(x.reason)}</span>` }[x.state]
+  const actions = x.state === 'queued' ? `<button data-cancel="${x.id}">Cancel</button>` : x.state === 'failed' ? `<button class="primary-send" data-resend="${x.id}">Resend</button><button data-discard="${x.id}">Discard</button>` : ''
+  return `<div class="send-card ${x.state}"><p class="who">Send to session ${x.edited ? '<span class="badge b-edited">Edited</span>' : ''}</p>
+    <div dir="rtl" lang="he">${md(x.original)}</div><div class="en">→ ${md(x.english)}</div><div class="row">${badge}${actions}</div></div>`
+}
+
+function timeline() {
+  const draftCard = S.variant === 'C' && S.mode === 'send' && S.draft.english !== null
+    ? `<div class="send-card"><p class="who">Draft · not sent yet</p><div dir="rtl" lang="he">${md(S.draft.original)}</div>${draftEditor()}
+       <div class="row"><button class="primary-send" data-approve ${S.live ? '' : 'disabled'}>Send to session</button><button data-clear>Discard draft</button></div></div>` : ''
+  return `
+    <div class="turn prompt"><p class="who">you · typed in the terminal</p><div dir="rtl" lang="he">תסביר לי איך עובד ה-bridge</div></div>
+    <div class="turn reply"><p class="who">Claude · translated</p><div dir="rtl" lang="he">ה-bridge הוא תהליך קטן שכל טרמינל מפעיל. הוא מתחבר ל-daemon ומעביר את הפקודות שלו.</div></div>
+    <div class="turn ask"><p class="who">Ask · side question, not in the session</p><div dir="rtl" lang="he">מה זה daemon? — תהליך רקע אחד לכל משתמש.</div></div>
+    ${S.busy ? '<div class="turn reply"><p class="who">Claude · working…</p><div class="hint">Running tests (3 tool steps)</div></div>' : ''}
+    ${S.sends.map(sendCard).join('')}${draftCard}`
+}
+
+function draftEditor() {
+  if (S.draft.translating) return '<div class="hint">Translating with Claude Haiku…</div>'
+  if (S.draft.english === null) return ''
+  return `<div class="draft"><label>English that Claude will receive — edit if needed ${S.draft.englishEdited ? '<span class="badge b-edited">Edited</span>' : ''}</label>
+    <textarea id="en" rows="2">${esc(S.draft.english)}</textarea><div class="hint">Code and paths were kept exactly as written.</div></div>`
+}
+
+function original(rows = 2) { return `<textarea id="orig" dir="rtl" lang="he" rows="${rows}" placeholder="${S.mode === 'send' ? 'כתוב הוראה ל-Claude Code…' : 'שאל שאלה על הסשן…'}">${esc(S.mode === 'send' ? S.draft.original : '')}</textarea>` }
+
+function sendButtons() {
+  if (S.draft.english === null) return `<button class="primary-send" data-translate ${S.draft.translating ? 'disabled' : ''}>Translate to English</button>`
+  return `<button class="primary-send" data-approve ${S.live ? '' : 'disabled'}>Send to session</button><button data-clear>Discard draft</button>${S.live ? '' : '<span class="hint">Tab is Reconnecting</span>'}`
+}
+
+function dock() {
+  const askRow = `<div class="chips"><span>Explain the last reply</span><span>What changed?</span></div><div class="row"><span class="hint">Ask · Claude Fork · not added to the session</span><span style="flex:1"></span><button>Investigate</button><button class="primary-ask">Ask</button></div>`
+  if (S.variant === 'A') {
+    const send = S.mode === 'send'
+    return `<div class="composer ${send ? 'send-mode' : ''}"><div class="seg" dir="ltr"><button class="ask-b" data-mode="ask" aria-pressed="${!send}">Ask Sidechat</button><button class="send-b" data-mode="send" aria-pressed="${send}">Send to session ↗</button></div>
+      ${original()}${send ? draftEditor() + `<div class="row"><span class="hint">Goes into the Claude Code session as your words</span><span style="flex:1"></span>${sendButtons()}</div>` : askRow}</div>`
+  }
+  if (S.variant === 'B') {
+    const panel = S.mode === 'send' ? `<div class="bdock"><div class="label term">❯ Claude Code session · write in your language</div>${original(2)}${draftEditor()}
+      <div class="row"><button data-mode="ask">Close</button><span style="flex:1"></span>${sendButtons()}</div></div>`
+      : `<div class="row" style="justify-content:flex-end;margin-bottom:6px"><button class="primary-send term" data-mode="send">❯ Write to session</button></div>`
+    const S0 = S.mode; S.mode = 'ask'; const ask = `<div class="composer">${original()}${askRow}</div>`; S.mode = S0
+    return panel + ask
+  }
+  const send = S.mode === 'send'
+  return `<div class="composer ${send ? 'send-mode' : ''}"><div class="seg" dir="ltr"><button class="ask-b" data-mode="ask" aria-pressed="${!send}">Ask</button><button class="send-b" data-mode="send" aria-pressed="${send}">Send ↗</button></div>
+    ${original()}${send ? `<div class="row"><span class="hint">The draft appears in the timeline where it will land</span><span style="flex:1"></span>${S.draft.english === null ? sendButtons() : ''}</div>` : askRow}</div>`
+}
+
+function render() {
+  $('timeline').innerHTML = timeline(); $('dock').innerHTML = dock()
+  $('live').textContent = S.live ? '● live' : '◌ Reconnecting'
+  $('vlabel').textContent = `${S.variant} (${VARIANTS[S.variant]})`
+  $('sim').innerHTML = `<b>Simulate (prototype only)</b>
+    <button data-sim="busy">Claude is ${S.busy ? 'busy → finish turn' : 'idle → start a turn'}</button>
+    <button data-sim="live">${S.live ? 'Lose the daemon (Reconnecting)' : 'Reconnect'}</button>
+    <button data-sim="esc">Esc in terminal (drops the queued Send)</button>
+    <button data-sim="reset">Reset</button><pre>${esc(JSON.stringify({ mode: S.mode, busy: S.busy, live: S.live, draft: S.draft, sends: S.sends.map(x => ({ id: x.id, state: x.state, edited: x.edited })) }, null, 1))}</pre>`
+  const en = $('en'); if (en) en.oninput = e => { S.draft.englishEdited = e.target.value !== S.draft.translated; S.draft.english = e.target.value; const l = en.previousElementSibling; l.querySelector('.badge')?.remove(); if (S.draft.englishEdited) l.insertAdjacentHTML('beforeend', '<span class="badge b-edited">Edited</span>') }
+  const o = $('orig'); if (o && S.mode === 'send') o.oninput = e => { S.draft.original = e.target.value }
+}
+
+function pump() { // the daemon hands the next Queued Send over once the session is idle and live
+  if (S.busy || !S.live || S.sends.some(x => x.state === 'sending')) return
+  const next = S.sends.find(x => x.state === 'queued'); if (!next) return
+  next.state = 'sending'; render()
+  setTimeout(() => { next.state = 'accepted'; S.busy = true; render() }, 700)
+}
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t) return
+  const d = t.dataset
+  if (d.mode) { S.mode = d.mode }
+  else if ('translate' in d) { S.draft.translating = true; render(); setTimeout(() => { Object.assign(S.draft, { translating: false, english: ENGLISH, translated: ENGLISH, englishEdited: false }); render() }, 600); return }
+  else if ('approve' in d) { S.sends.push({ id: S.nextId++, original: S.draft.original, english: S.draft.english, edited: S.draft.englishEdited, state: 'queued' }); S.draft = { original: '', english: null, englishEdited: false, translating: false }; S.mode = 'ask'; pump() }
+  else if ('clear' in d) { S.draft = { original: '', english: null, englishEdited: false, translating: false } }
+  else if (d.cancel) { S.sends = S.sends.filter(x => x.id !== +d.cancel) }
+  else if (d.discard) { S.sends = S.sends.filter(x => x.id !== +d.discard) }
+  else if (d.resend) { const x = S.sends.find(x => x.id === +d.resend); S.sends = S.sends.filter(y => y !== x); S.sends.push({ ...x, id: S.nextId++, state: 'queued', reason: undefined }); pump() }
+  else if (d.sim === 'busy') { S.busy = !S.busy; pump() }
+  else if (d.sim === 'live') { S.live = !S.live; pump() }
+  else if (d.sim === 'esc') { const x = S.sends.find(x => x.state === 'queued' || x.state === 'sending'); if (x) Object.assign(x, { state: 'failed', reason: 'Dropped in the terminal (Esc) before it ran.' }) }
+  else if (d.sim === 'reset') { location.reload(); return }
+  render()
+})
+function go(dir) { const k = Object.keys(VARIANTS); S.variant = k[(k.indexOf(S.variant) + dir + k.length) % k.length]; history.replaceState(null, '', `?variant=${S.variant}`); render() }
+$('prev').onclick = () => go(-1); $('next').onclick = () => go(1)
+addEventListener('keydown', e => { if (e.target.closest('textarea, input, [contenteditable]')) return; if (e.key === 'ArrowLeft') go(-1); if (e.key === 'ArrowRight') go(1) })
+render()
+</script>
+</body>
+</html>
