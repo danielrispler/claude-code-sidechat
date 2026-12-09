@@ -44,15 +44,19 @@ const PROTECTED = new RegExp([
   /(?<![\w/.~-])(?:~|\.{1,2})?\/[\w.@-]+(?:\/[\w.@-]+)*/.source,
   /(?<![\w/.~-])[\w@-][\w.@-]*(?:\/[\w.@-]+)*\/[\w@-]+\.[A-Za-z]\w*/.source,
 ].join('|'), 'g')
+// Bare identifiers in developer instructions can also be recognized by their
+// casing or underscores. Inline code is already covered by PROTECTED.
+const IDENTIFIER = /\b(?:[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+|[A-Za-z]*[a-z][A-Z][A-Za-z0-9]*|[A-Z]{2,}[a-z][A-Za-z0-9]*)\b/
+const SEND_PROTECTED = new RegExp(PROTECTED.source + '|' + IDENTIFIER.source, 'g')
 const HAS_LETTER = /\p{L}/u
 
 // The protected spans of prose outside fences, as the text a reader copies: inline
 // code without its backticks, a link's target without its brackets, no trailing period.
-function spans(text) {
+function spans(text, pattern) {
   const found = []
   for (const { line, fenced } of fenceLines(text)) {
     if (fenced) continue
-    for (const [m] of line.matchAll(PROTECTED)) {
+    for (const [m] of line.matchAll(pattern)) {
       const span = m.startsWith('`') ? m.slice(1, -1) : m.startsWith('](') ? m.slice(2, -1) : m.replace(/[.,;:!?]+$/, '')
       if (span) found.push(span)
     }
@@ -62,9 +66,24 @@ function spans(text) {
 const occurrences = (text, span) => text.split(span).length - 1
 
 // Every protected span of each input appears in its output as often, with the same text.
-export const keepsSpans = (inputs, outputs) => inputs.length === outputs.length &&
+export const keepsSpans = (inputs, outputs, includeIdentifiers = false) => inputs.length === outputs.length &&
   inputs.every((text, i) => {
-    const wanted = spans(text)
+    const wanted = spans(text, includeIdentifiers ? SEND_PROTECTED : PROTECTED)
+    if (includeIdentifiers) {
+      // A sent path or identifier must be a whole span: src/app.jsx contains
+      // src/app.js as a substring but names a different file.
+      const actual = spans(outputs[i], SEND_PROTECTED)
+      // Added or dropped backticks are fine. A literal like `npm test`
+      // can also appear in ordinary prose, outside any other protected span.
+      const prose = fenceLines(outputs[i]).filter(line => !line.fenced)
+        .map(({ line }) => line.replace(SEND_PROTECTED, ' ')).join('\n')
+      return wanted.every(span => {
+        const marked = actual.filter(s => s === span).length
+        const parts = text.includes('`' + span + '`') ? prose.split(span) : []
+        const plain = parts.slice(1).filter((tail, n) => !/^\w/.test(tail) && !/\w$/.test(parts[n])).length
+        return marked + plain >= wanted.filter(s => s === span).length
+      })
+    }
     return wanted.every(span => occurrences(outputs[i], span) >= wanted.filter(s => s === span).length)
   })
 // Placeholders survive Apple Translation unchanged in every form fanyi tried; ⟦ ⟧ never occur in prose.
@@ -133,13 +152,13 @@ export function splitMarkdown(text, { keep } = {}) {
 // For an LLM's second try: each code block and protected span becomes a placeholder
 // the model can't change. `restore(out)` puts them back, or gives null when one
 // didn't come back exactly once. `isCodeOnly` (explain simply) masks code blocks only.
-export function maskProtected(text, { isCodeOnly = false } = {}) {
+export function maskProtected(text, { isCodeOnly = false, includeIdentifiers = false } = {}) {
   const kept = []
   const keep = m => { kept.push(m); return placeholder(kept.length - 1) }
   const lines = []
   let block = null
   for (const { line, fenced } of fenceLines(text)) {
-    if (!fenced) { block = null; lines.push(isCodeOnly ? line : line.replace(PROTECTED, keep)); continue }
+    if (!fenced) { block = null; lines.push(isCodeOnly ? line : line.replace(includeIdentifiers ? SEND_PROTECTED : PROTECTED, keep)); continue }
     if (block) { block.push(line); continue }
     block = [line]
     lines.push(keep(block))

@@ -245,6 +245,113 @@ const SESSION = [
   { role: 'assistant', text: 'NEWEST-PART done', isPrompt: false, tools: [] },
 ]
 
+test('an English Send is reviewed privately, then approved once in its own tab', async () => {
+  const s = await start()
+  try {
+    await post(s, '/settings', { language: 'en', style: 'explain-simply' })
+    const original = '  Review the patch.\n'
+    const review = await post(s, '/send-draft', { original })
+    assert.equal(review.status, 200)
+    const draft = await review.json()
+    assert.equal(draft.english, original)
+    assert.ok(draft.id)
+    assert.deepEqual((await snapshotOf(s)).sends, [])
+    assert.ok(!s.lines.some(m => ['send', 'haiku', 'fork'].includes(m.type)))
+    const approval = { draft, english: 'Review only the tests.', edited: true }
+    assert.equal((await post(s, '/send-approve', { ...approval, english: '  ' })).status, 400)
+    assert.equal((await post(s, '/send-approve', approval)).status, 204)
+    assert.equal((await post(s, '/send-approve', { ...approval, english: 'Different' })).status, 204)
+    assert.ok(await waitFor(() => s.lines.some(m => m.type === 'send')))
+    assert.deepEqual(s.lines.filter(m => m.type === 'send'), [
+      { type: 'send', id: draft.id, session: 'test-session', text: approval.english },
+    ])
+    const { sends, chat } = await snapshotOf(s)
+    assert.deepEqual(chat, [])
+    assert.equal(sends.length, 1)
+    assert.deepEqual([sends[0].original, sends[0].english, sends[0].edited, sends[0].state],
+      [original, approval.english, true, 'sending'])
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('Send uses Smart on demand and refuses a draft that loses Protected text twice', async () => {
+  const s = await start({ settings: {} })
+  try {
+    await post(s, '/settings', { language: 'he', style: 'explain-simply', mirrorMode: 'fast', autoTranslate: false })
+    const original = 'תקן את `fooBar` ב-src/app.js'
+    const engine = { id: 'claude-haiku', revision: (await snapshotOf(s)).engines.find(e => e.id === 'claude-haiku').revision }
+    const failure = await (await post(s, '/send-draft', { original, engine })).json()
+    const calls = s.lines.filter(m => m.type === 'haiku')
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].prompt, original)
+    assert.match(calls[0].system, /English/)
+    assert.match(calls[1].prompt, /⟦0⟧/)
+    assert.deepEqual(failure, { error: { key: 'changedProtectedText' } })
+    assert.equal((await post(s, '/send-approve', { draft: failure, english: 'Do it.' })).status, 409)
+    await post(s, '/settings', { smartEngine: 'test' })
+    const profile = (await snapshotOf(s)).engines.find(e => e.id === 'test')
+    const retried = await (await post(s, '/send-draft', { original, engine: profile })).json()
+    assert.ok(retried.english, JSON.stringify(retried))
+    assert.match(retried.english, /fooBar/)
+    assert.match(retried.english, /src\/app.js/)
+    assert.equal(api.requests.at(-1).body.model, 'test-model')
+  } finally { s.parent.kill('SIGKILL') }
+})
+
+test('only the owning mod settles its Send and its tab receives the result', async () => {
+  const a = await start()
+  const b = await start({ runtime: a.runtime })
+  const window = await openWindow(a)
+  try {
+    for (const result of [{ state: 'accepted', uuid: 'row-17' }, { state: 'failed', reason: 'error' }]) {
+      const draft = await (await post(a, '/send-draft', { original: 'Write tests' })).json()
+      const approval = { draft, english: draft.english }
+      assert.equal((await post(b, '/send-approve', approval)).status, 409)
+      await post(a, '/send-approve', approval)
+      const body = { id: draft.id, ...result }
+      assert.equal((await post(a, '/send-result', body)).status, 403)
+      assert.equal((await modPost(b, '/send-result', body)).status, 409)
+      assert.equal((await modPost(a, '/send-result', body)).status, 204)
+      assert.ok(await waitFor(() => window.frames().some(f => f.event === 'send' && f.data.id === draft.id && f.data.state === result.state)))
+      const send = (await snapshotOf(a)).sends.at(-1)
+      for (const [key, value] of Object.entries(body)) assert.equal(send[key], value)
+    }
+    assert.deepEqual((await snapshotOf(b)).sends, [])
+    assert.ok(!b.lines.some(m => m.type === 'send'))
+  } finally { await window.close(); a.parent.kill(); b.parent.kill() }
+})
+
+test('Send protects a bare code identifier even when the tab explains simply', async () => {
+  const s = await start({ settings: { language: 'es', style: 'explain-simply', smartEngine: 'test' } })
+  try {
+    const original = 'Revisa parseConfig y MAX_RETRIES'
+    const { id, revision } = (await snapshotOf(s)).engines.find(e => e.id === 'test')
+    const draft = await (await post(s, '/send-draft', { original, engine: { id, revision } })).json()
+    assert.ok(draft.english?.includes('parseConfig') && draft.english.includes('MAX_RETRIES'), JSON.stringify(draft))
+    assert.match(api.requests.at(-1).body.messages.at(-1).content, /⟦0⟧.*⟦1⟧/)
+  } finally { s.parent.kill() }
+})
+
+test('a Send translation that extends a protected path cannot be approved', async () => {
+  const s = await start({ settings: { language: 'de', smartEngine: 'rename', profiles: {
+    rename: { type: 'openai-compatible', baseUrl: api.url, model: 'rename-path' },
+  } } })
+  try {
+    const engine = (await snapshotOf(s)).engines.find(e => e.id === 'rename')
+    const result = await (await post(s, '/send-draft', { original: 'Repariere src/app.js', engine })).json()
+    assert.deepEqual(result, { error: { key: 'changedProtectedText' } })
+  } finally { s.parent.kill() }
+})
+
+test('removing backticks while preserving their contents needs no Send retry', async () => {
+  const s = await start({ settings: { language: 'es' } })
+  try {
+    // The stand-in Haiku replies "claude haiku answer".
+    const draft = await (await post(s, '/send-draft', { original: 'Traduce `haiku`', engine: { id: 'claude-haiku' } })).json()
+    assert.equal(draft.english, 'claude haiku answer')
+    assert.equal(s.lines.filter(m => m.type === 'haiku').length, 1)
+  } finally { s.parent.kill() }
+})
+
 test('asks an OpenAI-compatible engine: streamed, Hebrew intact across chunks, reasoning dropped, zero Claude quota', async () => {
   const s = await start({ settings: { askEngine: 'test' } })
   const w = await watch(s)

@@ -276,3 +276,54 @@ test('after a rejoin whose opening load failed, the next push replays every bloc
   ])
   await $.session.end({ reason: 'prompt_input_exit', sessionId: 's1' } as never)
 })
+
+test('a repeated Send submits once as the user and takes its uuid from the matching Sidechat prompt', async ($, on) => {
+  const text = 'Review the diff.'
+  const line = JSON.stringify({ type: 'send', id: 'send-1', session: 's1', text }) + '\n'
+  let deliver!: (lines: string) => void
+  const fake = fakeServer(on, { later: new Promise(r => { deliver = r }) })
+  const submitted: unknown[] = []
+  let resolveSubmit!: () => void
+  const held = new Promise<void>(r => { resolveSubmit = r })
+  on('prompt.submit', async (_, e) => {
+    submitted.push([e.text, e.origin])
+    await held
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  deliver(line + line)
+  for (let i = 0; i < 20 && !submitted.length; i++) await new Promise<void>(r => setTimeout(r, 5))
+  const origin = { kind: 'plugin' as const, name: 'sidechat', asUser: true }
+  for (const [uuid, name, content, agentId] of [
+    ['foreign', 'elsewhere', text], ['sub', 'sidechat', text, 'child'],
+    ['different', 'sidechat', 'Other text'], ['row-17', 'sidechat', text],
+  ] as const) {
+    await $.session.append({ uuid, door: 'prompt', agentId, origin: { ...origin, name },
+      message: { type: 'user', content: [{ type: 'text', text: content }] } } as never)
+  }
+  resolveSubmit()
+  await new Promise<void>(r => setTimeout(r, 50))
+  expect(submitted).toEqual([[text, origin]])
+  expect(fake.posts.filter(p => p.path === '/send-result').map(p => p.body)).toEqual([
+    { id: 'send-1', state: 'accepted', uuid: 'row-17' },
+  ])
+  fake.release()
+})
+
+test('without an append, the submit result reports acceptance or failure', async ($, on) => {
+  let deliver!: (lines: string) => void
+  const fake = fakeServer(on, { later: new Promise(r => { deliver = r }) })
+  on('prompt.submit', (_, e) => {
+    if (e.text === 'refused') return { drop: 'engine refused' }
+    return { text: e.text }
+  })
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await open($)
+  deliver(['ok', 'refused'].map(text => JSON.stringify({ type: 'send', session: 's1', id: text, text }) + '\n').join(''))
+  const results = () => fake.posts.filter(p => p.path === '/send-result').map(p => p.body)
+  for (let i = 0; i < 20 && results().length < 2; i++) await new Promise<void>(r => setTimeout(r, 5))
+  expect(results().find(x => x.id === 'ok')).toEqual({ id: 'ok', state: 'accepted' })
+  expect(results().find(x => x.id === 'refused')).toEqual({ id: 'refused', state: 'failed', reason: 'error' })
+  fake.release()
+})
