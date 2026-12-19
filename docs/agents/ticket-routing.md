@@ -8,7 +8,7 @@ Load the `ticket-routing` skill and make its worker choice before launching any 
 | --- | --- | --- | --- |
 | strong | `opus` | `astra` | `neon` |
 | medium | `sonnet` | `sol` | `carbon` |
-| cheap | `haiku` | `luna` | `hydrogen` |
+| cheap | `haiku` | `luna` | `helium` |
 
 On Antigravity, substitute `medium` or `high` from the route to select the model ID. For a ticket worked in the current session, use `/model` to select that ID.
 
