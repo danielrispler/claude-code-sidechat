@@ -6,9 +6,9 @@ Load the `ticket-routing` skill and make its worker choice before launching any 
 
 | Tier | Claude Code | Codex | Antigravity (`agy`) |
 | --- | --- | --- | --- |
-| strong | `opus` | `gpt-6.2-astra` | `gemini-4-neon-<effort>` |
-| medium | `sonnet` | `gpt-6.2-sol` | `gemini-4-carbon-<effort>` |
-| cheap | `haiku` | `gpt-6-luna` | `gemini-4-hydrogen-<effort>` |
+| strong | `opus` | `astra` | `neon` |
+| medium | `sonnet` | `sol` | `carbon` |
+| cheap | `haiku` | `luna` | `hydrogen` |
 
 On Antigravity, substitute `medium` or `high` from the route to select the model ID. For a ticket worked in the current session, use `/model` to select that ID.
 
